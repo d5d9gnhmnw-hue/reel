@@ -24,12 +24,38 @@ def sources(text):
     return (url.group(1) if url else None, checksum.group(1) if checksum else None, revision.group(1) if revision else None)
 
 
+def digest(path):
+    with open(path, "rb") as handle:
+        return hashlib.sha256(handle.read()).hexdigest()
+
+
+def addresses(text, url):
+    """The recipe's address first (GNU's own server instead of its mirrors, some of which have bad certificates), then its mirrors."""
+    found = [url] + re.findall(r'^  mirror "([^"]+)"', text, re.MULTILINE)
+    return list(dict.fromkeys(re.sub(r"^https?://ftpmirror\.gnu\.org/(?:gnu/)?", "https://ftp.gnu.org/gnu/", u) for u in found))
+
+
+def fetch(places, target, checksum):
+    for place in places:
+        part = target + ".part"
+        got = subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--proto", "=https", "--max-time", "600", "-o", part, place]).returncode == 0
+        if got and digest(part) == checksum:
+            os.replace(part, target)
+            return True
+        if got:
+            print("  not what the recipe names: " + place, file=sys.stderr)
+        if os.path.exists(part):
+            os.remove(part)
+    return False
+
+
 def main():
     arguments = sys.argv[1:]
     if arguments not in ([], ["--download"]):
         sys.exit("usage: tools/library-sources.sh [--download]")
     out = os.path.join(table.ROOT, "dist", "libraries")
-    shutil.rmtree(out, ignore_errors=True)
+    # Archives that are here already stay: package.sh keeps this folder, and nothing is fetched twice.
+    shutil.rmtree(os.path.join(out, "recipes"), ignore_errors=True)
     os.makedirs(os.path.join(out, "recipes"))
     packages = list(dict.fromkeys(r["package"] for r in table.rows() if r["source"]))
     lines = ["Source of the GPL and LGPL libraries in Reel. The build recipes (with any patches they name) are in recipes/.", ""]
@@ -44,7 +70,7 @@ def main():
         lines.append("  " + url)
         if checksum:
             lines.append("  sha256 " + checksum)
-            wanted.append((package, url, checksum))
+            wanted.append((package, addresses(text, url), checksum))
         else:
             lines.append("  git revision " + (revision or "(see the recipe)"))
             by_hand.append(package)
@@ -53,15 +79,14 @@ def main():
         handle.write("\n".join(lines))
     print("Listed %d libraries in dist/libraries/SOURCES.txt" % len(packages))
     if "--download" in arguments:
-        for package, url, checksum in wanted:
-            target = os.path.join(out, url.rsplit("/", 1)[1])
-            if subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--proto", "=https", "-o", target, url]).returncode != 0:
-                sys.exit("error: could not fetch the source of " + package)
-            with open(target, "rb") as handle:
-                if hashlib.sha256(handle.read()).hexdigest() != checksum:
-                    os.remove(target)
-                    sys.exit("error: the source of %s does not match the recipe's checksum" % package)
-            print("  fetched " + os.path.basename(target))
+        for package, places, checksum in wanted:
+            target = os.path.join(out, places[0].rsplit("/", 1)[1])
+            if os.path.isfile(target) and digest(target) == checksum:
+                print("  is here already: " + os.path.basename(target))
+            elif fetch(places, target, checksum):
+                print("  fetched " + os.path.basename(target))
+            else:
+                sys.exit("error: could not fetch the source of %s (or it does not match the recipe's checksum)" % package)
     else:
         print("Nothing was downloaded (--download fetches the archives).")
     for package in by_hand:

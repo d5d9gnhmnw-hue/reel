@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.7 — 2026-12-23
+
+- Changed: A small version to check that Reel can update itself. Everything else is the same as in 1.0.6.
+
 ## 1.0.6 — 2026-12-23
 
 - Added: When a drive takes longer than three seconds to answer a jump in an MKV, AVI, WebM or TS video, Reel says that it is waiting for the drive.

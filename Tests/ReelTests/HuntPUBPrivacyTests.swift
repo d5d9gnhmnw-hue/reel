@@ -1,3 +1,4 @@
+import CryptoKit
 import XCTest
 @testable import Reel
 
@@ -278,6 +279,33 @@ final class HuntPUBPrivacyTests: HuntPUBCase {
         let result = try run(["python3", "-B", tool, "2.0.0", log.path])
         XCTAssertEqual(result.output, "### Added\n\n- A feature.\n\n### Changed\n\n- A menu.\n\n### Fixed\n\n- A thing over two lines.\n")
         XCTAssertNotEqual(try run(["python3", "-B", tool, "3.0.0", log.path]).status, 0)
+    }
+
+    /// Shipping 1.0.6 emptied dist/ and with it the archives that go out beside a release.
+    func testArchivesOfTheLibrariesStayAndAreFetchedOnce() throws {
+        let project = temp.appendingPathComponent("project")
+        for file in ["tools/library-sources.sh", "tools/library-sources.py", "tools/licenses/table.py"] { try copy(file, to: project) }
+        try write("libx.\tx\tX\tGPL\tCOPYING\tyes\n", "tools/licenses/libraries.tsv", in: project)
+        let sum = SHA256.hash(data: Data("archive\n".utf8)).map { String(format: "%02x", $0) }.joined()
+        try write("class X\n  url \"https://ftpmirror.gnu.org/gnu/x/x-1.tar.gz\"\n  mirror \"https://example.org/x-1.tar.gz\"\n  sha256 \"\(sum)\"\nend\n", "opt/x/.brew/x.rb", in: temp)
+        // The first address answers with something else, the mirror with the archive.
+        try write("""
+        #!/bin/bash
+        for last; do :; done
+        echo "$last" >> "\(temp.path)/asked"
+        while [ "$1" != "-o" ]; do shift; done
+        case "$last" in *example.org*) echo archive > "$2" ;; *) echo sorry > "$2" ;; esac
+        """, "bin/curl", executable: true)
+        let environment = ["REEL_BREW_OPT": temp.appendingPathComponent("opt").path, "PATH": temp.appendingPathComponent("bin").path + ":/usr/bin:/bin:/opt/homebrew/bin"]
+        for _ in 1...2 {
+            let result = try run(["./tools/library-sources.sh", "--download"], in: project, environment: environment)
+            XCTAssertEqual(result.status, 0, result.output)
+        }
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("dist/libraries/x-1.tar.gz"), encoding: .utf8), "archive\n")
+        XCTAssertEqual(try String(contentsOf: temp.appendingPathComponent("asked"), encoding: .utf8), "https://ftp.gnu.org/gnu/x/x-1.tar.gz\nhttps://example.org/x-1.tar.gz\n", "each address once, nothing the second time")
+        let package = try String(contentsOf: Self.root.appendingPathComponent("package.sh"), encoding: .utf8)
+        XCTAssertFalse(package.contains("rm -rf \"$DIST\""))
+        XCTAssertTrue(package.contains("! -name libraries -exec rm -rf"))
     }
 
     func testLibrarySourcesAreListedWithoutDownloading() throws {

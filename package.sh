@@ -53,7 +53,8 @@ done
 VERSION="$(plist_value "$APP/Contents/Info.plist" CFBundleShortVersionString)"
 echo "  Reel $VERSION · $(lipo -archs "$APP/Contents/MacOS/Reel") · min macOS $(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$APP/Contents/Info.plist")"
 
-rm -rf "$DIST"; mkdir -p "$DIST"
+# dist/libraries holds the source archives of the libraries (tools/library-sources.sh): it stays.
+mkdir -p "$DIST"; find "$DIST" -mindepth 1 -maxdepth 1 ! -name libraries -exec rm -rf {} +
 [ -z "$SOURCES" ] || mv -f "$SOURCES" "$DIST/SOURCE.sums"
 
 echo "▸ Zipping…"
