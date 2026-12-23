@@ -1,0 +1,47 @@
+#!/bin/sh
+# reel: starts Reel from the command line.  Run "reel --help" for the options.
+#
+# This file lives inside Reel.app (Contents/Resources/reel). Reel never installs it anywhere by itself; Help > Install Command Line
+# Tool... in Reel shows the one command that links it into a folder on your PATH.
+
+self="$0"
+# Follow links, so "reel" in a folder on the PATH finds the app it points into.
+while [ -L "$self" ]; do
+    target="$(readlink "$self")"
+    case "$target" in
+        /*) self="$target" ;;
+        *) self="$(dirname "$self")/$target" ;;
+    esac
+done
+app="$(cd "$(dirname "$self")/../.." && pwd)"
+bin="$app/Contents/MacOS/Reel"
+if [ ! -x "$bin" ]; then
+    echo "reel: cannot find Reel next to this file ($app)" >&2
+    exit 1
+fi
+
+case "$1" in
+    --help|-h|--version)
+        exec "$bin" "$@"
+        ;;
+esac
+
+# Everything else starts (or talks to) the app. Its messages are kept in a temporary file for the first second: a wrong option makes the
+# program stop at once, and then they are shown here with its exit status; otherwise the app keeps running and this command ends.
+messages="$(mktemp -t reel)"
+"$bin" "$@" >"$messages" 2>&1 &
+pid=$!
+tries=0
+while [ "$tries" -lt 12 ]; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        wait "$pid"
+        status=$?
+        cat "$messages" >&2
+        rm -f "$messages"
+        exit "$status"
+    fi
+    sleep 0.1
+    tries=$((tries + 1))
+done
+rm -f "$messages"
+exit 0

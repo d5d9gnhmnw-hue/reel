@@ -1,0 +1,76 @@
+open address "@FIXTURE@"
+-----
+-- wait 45
+return (playing as text) & " | " & (duration of front player as text)
+-----
+play
+-----
+-- wait 3
+return playing as text
+-----
+set position of front player to 5
+-----
+return position of front player
+-----
+seek by 3
+-----
+return position of front player
+-----
+set audio volume to 55
+-----
+return audio volume
+-----
+set rate of front player to 2
+-----
+return rate of front player
+-----
+set muted to true
+-----
+return muted
+-----
+set muted to false
+-----
+seek to "abc"
+-----
+seek
+-----
+set audio volume to 500
+-----
+set position of front player to 1e12
+-----
+open address "javascript:alert(1)"
+-----
+open address "/etc/passwd"
+-----
+return count of players
+-----
+set f to file of front player
+return POSIX path of f
+-----
+set audio track of front player to "no such track"
+-----
+return subtitle track of front player
+-----
+next
+-----
+pause
+-----
+-- wait 2
+return playing as text
+-----
+stop
+-----
+return position of front player
+-----
+playpause
+
+-----
+set mini player of front player to true
+-----
+return mini player of front player
+-----
+set mini player of front player to "yes"
+-----
+set mini player of front player to false
+-----
+return mini player of front player

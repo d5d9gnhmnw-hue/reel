@@ -1,0 +1,101 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "automatic-gradient": "extended-srgb:0.9000,0.1200,0.5200,1.0000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Play",
+      "layers": [
+        {
+          "image-name": "play.svg",
+          "name": "Play",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              4,
+              0
+            ]
+          },
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.0000,1.0000,1.0000,1.0000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.4000,1.4000,1.4000,1.0000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.15
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "name": "Reel",
+      "layers": [
+        {
+          "image-name": "reel.svg",
+          "name": "Reel",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "opacity-specializations": [
+            {
+              "value": 0.42
+            }
+          ],
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.0000,1.0000,1.0000,1.0000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.5500,0.5500,0.5500,1.0000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.35
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.55
+      },
+      "specular": true,
+      "lighting": "individual"
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

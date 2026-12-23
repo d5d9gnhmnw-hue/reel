@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleExecutable</key><string>ReelPreview</string>
+	<key>CFBundleIdentifier</key><string>local.reel.app.ReelPreview</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>ReelPreview</string>
+	<key>CFBundlePackageType</key><string>XPC!</string>
+	<key>CFBundleShortVersionString</key><string>@VERSION@</string>
+	<key>CFBundleVersion</key><string>@BUILD@</string>
+	<key>LSMinimumSystemVersion</key><string>27.0</string>
+	<key>NSExtension</key>
+	<dict>
+		<key>NSExtensionPointIdentifier</key><string>com.apple.quicklook.preview</string>
+		<key>NSExtensionPrincipalClass</key><string>ReelPreviewProvider</string>
+		<key>NSExtensionAttributes</key>
+		<dict>
+			<key>QLSupportedContentTypes</key>
+			<array>
+			<string>org.matroska.mkv</string>
+			<string>org.webmproject.webm</string>
+			<string>public.avi</string>
+			<string>local.reel.ts</string>
+			<string>local.reel.m2ts</string>
+			<string>local.reel.mpg</string>
+			<string>local.reel.vob</string>
+			<string>local.reel.ogv</string>
+			<string>local.reel.divx</string>
+			<string>local.reel.rmvb</string>
+			<string>local.reel.mxf</string>
+			<string>com.adobe.flash.video</string>
+			</array>
+			<key>QLIsDataBasedPreview</key><true/>
+			<key>QLSupportsSearchableItems</key><false/>
+		</dict>
+	</dict>
+</dict>
+</plist>

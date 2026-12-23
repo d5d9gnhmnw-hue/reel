@@ -1,0 +1,84 @@
+import AppKit
+import SwiftUI
+
+/// Settings ▸ Convert and Record: where recordings go and how conversions behave.
+struct ExportSettingsPane: View {
+    @Bindable private var prefs = ExportPreferences.shared
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Folder") {
+                    HStack(spacing: 8) {
+                        Text(prefs.recordingFolder.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 190, alignment: .trailing)
+                            .accessibilityLabel("Recording folder")
+                        Button("Choose…") { choose() }
+                            .frame(width: 84)
+                        Button("Reset") { prefs.resetRecordingFolder() }
+                            .frame(width: 70)
+                            .disabled(prefs.isDefaultRecordingFolder)
+                    }
+                }
+                Picker("Live streams are saved as", selection: $prefs.liveContainer) {
+                    Text("Automatic").tag("auto")
+                    Text("Transport stream (.ts)").tag("ts")
+                    Text("Matroska (.mkv)").tag("mkv")
+                }
+                .accessibilityLabel("Live streams are saved as")
+                Picker("Stop recording after", selection: $prefs.recordStopMinutes) {
+                    ForEach(ExportPreferences.stopMinuteChoices, id: \.self) { Text($0 == 0 ? "No time limit" : ($0 >= 60 ? "\($0 / 60) h" : "\($0) min")).tag($0) }
+                }
+                .accessibilityLabel("Stop recording after this much time")
+                Picker("Or after this much", selection: $prefs.recordStopMegabytes) {
+                    ForEach(ExportPreferences.stopMegabyteChoices, id: \.self) { Text($0 == 0 ? "No size limit" : ($0 >= 1000 ? "\($0 / 1000) GB" : "\($0) MB")).tag($0) }
+                }
+                .accessibilityLabel("Stop recording after this much data")
+                Picker("Start a new file every", selection: $prefs.recordPartMinutes) {
+                    ForEach(ExportPreferences.partMinuteChoices, id: \.self) { Text($0 == 0 ? "Never (one file)" : ($0 >= 60 ? "\($0 / 60) h" : "\($0) min")).tag($0) }
+                }
+                .accessibilityLabel("Start a new file every")
+            } header: {
+                Text("Recording")
+            } footer: {
+                Text("Playback ▸ Recording ▸ Start Recording (⇧R) copies what is playing, untouched, into this folder, named with the date and time. A copy-protected stream cannot be recorded. Because nothing is re-encoded, Video Adjustments, rotation and crop are not applied to a recording; use Convert or Export Clip for that.")
+            }
+            Section {
+                labeledToggle("Show a notification when a conversion finishes", $prefs.notifyWhenDone)
+                LabeledContent("Starting quality") {
+                    HStack(spacing: 6) {
+                        Text("Smaller").font(.callout).foregroundStyle(.secondary)
+                        Slider(value: $prefs.defaultQuality, in: 0...1)
+                            .frame(width: 160)
+                            .accessibilityLabel("Starting quality")
+                        Text("Better").font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("Conversions")
+            } footer: {
+                Text("File ▸ Convert… and File ▸ Export run one at a time in the background (Window ▸ Conversions). Video is re-encoded with this Mac's hardware encoders.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func labeledToggle(_ title: String, _ binding: Binding<Bool>) -> some View {
+        Toggle(title, isOn: binding).accessibilityLabel(title)
+    }
+
+    private func choose() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = prefs.recordingFolder
+        panel.prompt = "Choose"
+        panel.message = "Choose the folder recordings are saved in"
+        if panel.runModal() == .OK, let url = panel.url { prefs.chooseRecordingFolder(url) }
+    }
+}

@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE dictionary SYSTEM "file://localhost/System/Library/DTDs/sdef.dtd">
+<dictionary title="Reel Terminology">
+
+	<!-- The standard open command: Reel's own Open handling (the same as double-clicking a file in the Finder). -->
+	<suite name="Standard Suite" code="????" description="Common classes and commands for all applications.">
+		<command name="open" code="aevtodoc" description="Open one or more files in Reel.">
+			<direct-parameter description="The files to open.">
+				<type type="file" list="yes"/>
+			</direct-parameter>
+		</command>
+		<command name="count" code="corecnte" description="Return the number of elements of a particular class within an object.">
+			<cocoa class="NSCountCommand"/>
+			<direct-parameter type="specifier" description="The objects to count."/>
+			<parameter name="each" code="kocl" type="type" optional="yes" description="The class of objects to be counted.">
+				<cocoa key="ObjectClass"/>
+			</parameter>
+			<result type="integer" description="The count."/>
+		</command>
+		<command name="quit" code="aevtquit" description="Quit Reel.">
+			<cocoa class="NSQuitCommand"/>
+		</command>
+	</suite>
+
+	<suite name="Reel Suite" code="Reel" description="Control the video player.">
+
+		<enumeration name="step direction" code="RLsd">
+			<enumerator name="forward" code="RLsf" description="The next frame."/>
+			<enumerator name="backward" code="RLsb" description="The previous frame."/>
+		</enumeration>
+
+		<class name="application" code="capp" description="The Reel application.">
+			<cocoa class="NSApplication"/>
+			<property name="playing" code="RLpg" type="boolean" access="r" description="Whether the front player is playing.">
+				<cocoa key="scriptingPlaying"/>
+			</property>
+			<property name="audio volume" code="RLvo" type="integer" description="The front player's volume in percent, 0 to 200 (100 is normal).">
+				<cocoa key="scriptingVolume"/>
+			</property>
+			<property name="muted" code="RLmu" type="boolean" description="Whether the front player's sound is off.">
+				<cocoa key="scriptingMuted"/>
+			</property>
+			<property name="front player" code="RLfp" type="player" access="r" description="The player window in front. Missing value when no player holds a video.">
+				<cocoa key="scriptingFrontPlayer"/>
+			</property>
+			<element type="player" access="r">
+				<cocoa key="scriptingPlayers"/>
+			</element>
+		</class>
+
+		<class name="player" plural="players" code="RLpl" description="A player window and the video in it.">
+			<cocoa class="ReelScriptPlayer"/>
+			<property name="id" code="ID  " type="text" access="r" description="A unique identifier for this player.">
+				<cocoa key="scriptingID"/>
+			</property>
+			<property name="name" code="pnam" type="text" access="r" description="The title of the video. For a network stream, the stream's own title or its host, never the address.">
+				<cocoa key="scriptingName"/>
+			</property>
+			<property name="file" code="RLfi" type="file" access="r" description="The video file on this Mac. Missing value for a stream.">
+				<cocoa key="scriptingFile"/>
+			</property>
+			<property name="position" code="RLps" type="real" description="Where the playhead is, in seconds. Setting it seeks.">
+				<cocoa key="scriptingPosition"/>
+			</property>
+			<property name="duration" code="RLdu" type="real" access="r" description="The length of the video in seconds. 0 when it has none (a live source).">
+				<cocoa key="scriptingDuration"/>
+			</property>
+			<property name="rate" code="RLra" type="real" description="The playback speed, 0.25 to 4 (1 is normal).">
+				<cocoa key="scriptingRate"/>
+			</property>
+			<property name="playing" code="RLpg" type="boolean" description="Whether the video is playing. Setting it plays or pauses.">
+				<cocoa key="scriptingPlaying"/>
+			</property>
+			<property name="full screen" code="RLfs" type="boolean" description="Whether the window is full screen.">
+				<cocoa key="scriptingFullScreen"/>
+			</property>
+			<property name="mini player" code="RLmp" type="boolean" description="Whether the window is the small always-on-top mini player (View, Mini Video Player).">
+				<cocoa key="scriptingMiniPlayer"/>
+			</property>
+			<property name="audio track" code="RLat" type="text" description="The title of the chosen audio track. Set it to the title of another track to switch.">
+				<cocoa key="scriptingAudioTrack"/>
+			</property>
+			<property name="subtitle track" code="RLst" type="text" description="The title of the chosen subtitle track, or &quot;Off&quot;. Set it to a track's title, or to &quot;Off&quot;, to switch.">
+				<cocoa key="scriptingSubtitleTrack"/>
+			</property>
+		</class>
+
+		<command name="play" code="RLcmPlay" description="Play the video. Does nothing if it is already playing.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="pause" code="RLcmPaus" description="Pause the video.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="playpause" code="RLcmPlPs" description="Play if paused, pause if playing.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="stop" code="RLcmStop" description="Pause and return to the start. The window stays open.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="seek" code="RLcmSeek" description="Jump to a time in the video, or by an amount from where it is.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+			<parameter name="to" code="RLto" type="real" optional="yes" description="The time to go to, in seconds.">
+				<cocoa key="to"/>
+			</parameter>
+			<parameter name="by" code="RLby" type="real" optional="yes" description="Seconds to move from the current position; negative goes back.">
+				<cocoa key="by"/>
+			</parameter>
+		</command>
+
+		<command name="step" code="RLcmStep" description="Step one frame while paused.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="step direction" optional="yes" description="forward (the default) or backward."/>
+		</command>
+
+		<command name="next" code="RLcmNext" description="Play the next item of the playlist or the next file in the folder.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="previous" code="RLcmPrev" description="Play the previous item of the playlist or the previous file in the folder.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+		</command>
+
+		<command name="snapshot" code="RLcmSnap" description="Save the picture on screen as a PNG file.">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="player" optional="yes" description="The player (the front one when omitted)."/>
+			<parameter name="to" code="RLtf" type="file" optional="yes" description="Where to save it: a new .png file in your home folder or on a mounted disk. Without it the file goes to your Pictures folder.">
+				<cocoa key="to"/>
+			</parameter>
+			<result type="file" description="The file that was saved."/>
+		</command>
+
+		<command name="open address" code="RLcmOpAd" description="Open a web or stream address, or the full path of a file. (The standard open location command is the system's own and opens addresses in the browser.)">
+			<cocoa class="ReelScriptCommand"/>
+			<direct-parameter type="text" description="The address or path."/>
+		</command>
+
+	</suite>
+</dictionary>

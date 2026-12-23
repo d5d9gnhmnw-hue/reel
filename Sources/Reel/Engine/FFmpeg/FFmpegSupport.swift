@@ -1,0 +1,172 @@
+import CFFmpeg
+import CoreMedia
+import Foundation
+
+/// Errors from the FFmpeg-backed engine, with FFmpeg's own message attached.
+struct FFmpegError: LocalizedError {
+    let code: Int32
+    let context: String
+
+    init(_ code: Int32, _ context: String) {
+        self.code = code
+        self.context = context
+    }
+
+    var errorDescription: String? { "\(context): \(FFmpeg.message(for: code))" }
+}
+
+enum FFmpeg {
+    /// One-time setup: FFmpeg logs warnings and errors only.
+    static let configure: Void = {
+        // The bundled OpenSSL looks for certificates where Homebrew keeps them, which a Mac without Homebrew does not have: it gets the file
+        // macOS ships. A value already set is left alone.
+        setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem", 0)
+        reel_configure_logging(AV_LOG_WARNING)
+        LogStore.installFFmpegCapture()
+    }()
+
+    static func message(for code: Int32) -> String {
+        var buffer = [CChar](repeating: 0, count: 256)
+        if av_strerror(code, &buffer, buffer.count) == 0 {
+            return String(cString: buffer)
+        }
+        return "error \(code)"
+    }
+
+    static func check(_ code: Int32, _ context: String) throws {
+        if code < 0 { throw FFmpegError(code, context) }
+    }
+
+    static func codecName(_ id: AVCodecID) -> String {
+        String(cString: avcodec_get_name(id))
+    }
+
+    static func codecLongName(_ id: AVCodecID) -> String? {
+        guard let descriptor = avcodec_descriptor_get(id), let long = descriptor.pointee.long_name else { return nil }
+        return String(cString: long)
+    }
+
+    static func dictionaryValue(_ dict: OpaquePointer?, _ key: String) -> String? {
+        guard let entry = av_dict_get(dict, key, nil, 0), let value = entry.pointee.value else { return nil }
+        let string = String(cString: value)
+        return string.isEmpty ? nil : string
+    }
+
+    /// Every entry of a dictionary with lower-case keys, long values cut at 200,000 characters (lyrics are the longest tag).
+    static func dictionary(_ dict: OpaquePointer?) -> [String: String] {
+        var result: [String: String] = [:]
+        var entry: UnsafePointer<AVDictionaryEntry>?
+        while let next = av_dict_iterate(dict, entry) {
+            entry = next
+            guard let k = next.pointee.key, let v = next.pointee.value else { continue }
+            let value = String(cString: v)
+            if !value.isEmpty { result[String(cString: k).lowercased()] = String(value.prefix(200_000)) }
+        }
+        return result
+    }
+
+    static func seconds(_ ts: Int64, _ tb: AVRational) -> Double? {
+        guard ts != REEL_AV_NOPTS_VALUE, tb.den != 0 else { return nil }
+        return Double(ts) * Double(tb.num) / Double(tb.den)
+    }
+
+    /// Exact conversion when the product fits, seconds otherwise.
+    static func cmTime(_ ts: Int64, _ tb: AVRational) -> CMTime {
+        let (value, overflow) = ts.multipliedReportingOverflow(by: Int64(tb.num))
+        if !overflow, tb.den > 0 {
+            return CMTime(value: value, timescale: tb.den)
+        }
+        return CMTime(seconds: seconds(ts, tb) ?? 0, preferredTimescale: 90_000)
+    }
+
+    static func rationalDouble(_ r: AVRational) -> Double {
+        r.den == 0 ? 0 : Double(r.num) / Double(r.den)
+    }
+
+    static func pixelFormatName(_ fmt: AVPixelFormat) -> String? {
+        guard let name = av_get_pix_fmt_name(fmt) else { return nil }
+        return String(cString: name)
+    }
+
+    static func channelLayoutDescription(_ layout: UnsafePointer<AVChannelLayout>) -> String {
+        var buffer = [CChar](repeating: 0, count: 128)
+        if av_channel_layout_describe(layout, &buffer, buffer.count) >= 0 {
+            return String(cString: buffer)
+        }
+        return "\(layout.pointee.nb_channels) ch"
+    }
+
+    static func colorName(_ raw: String?) -> String? {
+        guard let raw, raw != "unknown", raw != "reserved" else { return nil }
+        return raw
+    }
+}
+
+/// An `AVPacket` with Swift ownership.
+final class Packet {
+    let pointer: UnsafeMutablePointer<AVPacket>
+
+    init?() {
+        guard let p = av_packet_alloc() else { return nil }
+        pointer = p
+    }
+
+    deinit {
+        var p: UnsafeMutablePointer<AVPacket>? = pointer
+        av_packet_free(&p)
+    }
+
+    var streamIndex: Int { Int(pointer.pointee.stream_index) }
+    var pts: Int64 { pointer.pointee.pts }
+    var dts: Int64 { pointer.pointee.dts }
+    var duration: Int64 { pointer.pointee.duration }
+    var isKeyframe: Bool { pointer.pointee.flags & AV_PKT_FLAG_KEY != 0 }
+}
+
+/// An `AVFrame` with Swift ownership, reused across receive calls.
+final class Frame {
+    let pointer: UnsafeMutablePointer<AVFrame>
+
+    init?() {
+        guard let f = av_frame_alloc() else { return nil }
+        pointer = f
+    }
+
+    deinit {
+        var f: UnsafeMutablePointer<AVFrame>? = pointer
+        av_frame_free(&f)
+    }
+
+    func unref() { av_frame_unref(pointer) }
+}
+
+/// Lets a blocking FFmpeg read or connect be abandoned from another thread: the
+/// demuxer's interrupt callback reads this flag between I/O operations.
+final class IOInterruptToken: @unchecked Sendable {
+    let flag: UnsafeMutablePointer<Int32>
+
+    init() {
+        flag = .allocate(capacity: 1)
+        flag.initialize(to: 0)
+    }
+
+    deinit { flag.deallocate() }
+
+    func cancel() { reel_interrupt_store(flag, 1) }
+    func reset() { reel_interrupt_store(flag, 0) }
+    var isCancelled: Bool { reel_interrupt_load(flag) != 0 }
+}
+
+extension FFmpeg {
+    /// Double → Int64 without the trap on out-of-range or NaN values that corrupt timestamps produce.
+    static func clampedInt64(_ value: Double) -> Int64 {
+        if value.isNaN { return 0 }
+        if value >= 9.2e18 { return Int64.max }
+        if value <= -9.2e18 { return Int64.min }
+        return Int64(value)
+    }
+
+    static func clampedInt(_ value: Double) -> Int {
+        Int(clampedInt64(value))
+    }
+}

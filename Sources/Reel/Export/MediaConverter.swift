@@ -1,0 +1,612 @@
+import CFFmpeg
+import Foundation
+
+/// What a finished job reports.
+struct ConvertResult: Sendable {
+    var url: URL
+    var wallSeconds: Double
+    var mediaSeconds: Double
+    var bytes: Int64
+    var videoFrames = 0
+    /// nil when there was no picture to decode / encode.
+    var hardwareDecode: Bool?
+    var hardwareEncode: Bool?
+    /// Decoded pictures went to the encoder without being copied to memory.
+    var zeroCopy = false
+    var pathDescription = ""
+    var cpuPercent: Double?
+    var speed: Double { wallSeconds > 0 ? mediaSeconds / wallSeconds : 0 }
+}
+
+struct ConvertProgress: Sendable {
+    var seconds: Double
+    var total: Double
+    var wall: Double
+    var fraction: Double { total > 0 ? min(1, max(0, seconds / total)) : 0 }
+    /// Seconds of video handled per second of waiting ("× real time").
+    var speed: Double { wall > 0.2 ? seconds / wall : 0 }
+    var secondsLeft: Double? {
+        guard speed > 0.01, total > seconds else { return nil }
+        return (total - seconds) / speed
+    }
+}
+
+/// An output track under construction.
+final class OutTrack {
+    let inIndex: Int
+    let kind: StreamInfo.Kind
+    let stream: UnsafeMutablePointer<AVStream>
+    let action: TrackAction
+    /// Last decode timestamp written, in the output stream's base (for copy tracks that need it monotonic).
+    var lastDTS = Int64.min
+    /// The trim end passed (copy tracks).
+    var finished = false
+    var pipe: ConvertPipe?
+
+    init(inIndex: Int, kind: StreamInfo.Kind, stream: UnsafeMutablePointer<AVStream>, action: TrackAction) {
+        self.inIndex = inIndex
+        self.kind = kind
+        self.stream = stream
+        self.action = action
+    }
+}
+
+protocol ConvertPipe: AnyObject {
+    /// A source packet (nil: the source is finished).
+    func send(_ packet: UnsafeMutablePointer<AVPacket>?) throws
+    /// Drains everything still inside.
+    func finish() throws
+}
+
+/// Converts one file into another in process: stream copy through libavformat, or decode → (filter, Core Image) → encode with the
+/// hardware encoders. Runs on the calling thread until it ends; `cancel()` may come from any thread.
+final class MediaConverter: @unchecked Sendable {
+    let request: ConvertRequest
+    let plan: ConvertPlan
+    let info: MediaInfo
+    let interrupt: IOInterruptToken
+    /// Set by the queue: a paused job waits here between packets.
+    var pauseGate: PauseGate?
+    /// Keeps the Mac awake while the job runs; given up while it is paused.
+    private var awake: KeepAwake.Token?
+
+    var onProgress: (@Sendable (ConvertProgress) -> Void)?
+    /// Test hook: a packet count at which a read error is simulated (for the "source went away" path).
+    var simulatedReadFailureAfter: Int?
+    /// Test hook: where the run stops with a cancel, for "cancel at every stage".
+    enum Stage: String, CaseIterable { case opened, headerWritten, firstPacket, midway, beforeTrailer }
+    var stageHook: (@Sendable (Stage) -> Void)?
+
+    private(set) var demuxer: Demuxer!
+    private(set) var oc: UnsafeMutablePointer<AVFormatContext>?
+    private var tracks: [Int: OutTrack] = [:]
+    private var order: [OutTrack] = []
+    private(set) var headerWritten = false
+    private var queued: [(packet: UnsafeMutablePointer<AVPacket>, base: AVRational, track: OutTrack)] = []
+    private var tempURL: URL?
+    private var started = Date()
+    private var lastProgress = Date.distantPast
+    private(set) var processedSeconds = 0.0
+    /// How far the first picture's presentation time lies after its decode time (the frame reordering delay). A file's stated length
+    /// does not count it (it becomes the start of the picture's edit), so the length that was really written is the last packet's end minus this.
+    private var videoReorderDelay: Double?
+    /// Seconds of the source timeline (absolute stream time) where the output begins.
+    private(set) var cutStart = 0.0
+    private var cutEnd: Double?
+    var cutEndSeconds: Double? { cutEnd }
+    private var videoFrames = 0
+    /// Some picture or sound that plays was written (not only an encoder's lead-in).
+    private var wroteContent = false
+    private(set) var hardwareDecode: Bool?
+    private(set) var hardwareEncode: Bool?
+    private(set) var zeroCopy = false
+    private(set) var pathDescription = ""
+    private var colorStage: ColorStage?
+    func noteStage(_ stage: ColorStage?) { colorStage = stage }
+    /// What the Video Adjustments stage did over the whole job ("" when none was asked for).
+    var adjustmentSummary: String { colorStage?.adjustmentSummary ?? "" }
+
+    init(request: ConvertRequest, info: MediaInfo, plan: ConvertPlan, interrupt: IOInterruptToken = IOInterruptToken()) {
+        self.interrupt = interrupt
+        self.request = request
+        self.info = info
+        self.plan = plan
+    }
+
+    func cancel() { interrupt.cancel() }
+
+    /// A short note for the report ("videotoolbox decode → videotoolbox encode, no copy").
+    func notePath(decode: Bool, encode: Bool, zeroCopy: Bool, text: String) {
+        hardwareDecode = decode
+        hardwareEncode = encode
+        self.zeroCopy = zeroCopy
+        pathDescription = text
+    }
+
+    func countFrame() { videoFrames += 1 }
+
+    // MARK: Running
+
+    func run() throws -> ConvertResult {
+        _ = FFmpeg.configure
+        if let why = plan.blocker { throw ConvertError.cannot(why) }
+        let dest = request.destination
+        if ConvertNaming.sameFile(request.source, dest) { throw ConvertError.wouldOverwriteSource }
+        try ExportTarget.refuseFolder(dest)
+        let folder = dest.deletingLastPathComponent()
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw ConvertError.failed("The folder \(folder.lastPathComponent) does not exist.")
+        }
+        guard FileManager.default.isWritableFile(atPath: folder.path) else {
+            throw ConvertError.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder.")
+        }
+        // "Important usage" counts space the system could free, but reads 0 on small or removable volumes; the plain figure is what is really free.
+        if let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]),
+           let free = [values.volumeAvailableCapacityForImportantUsage, values.volumeAvailableCapacity.map(Int64.init)].compactMap({ $0 }).max() {
+            let needed = plan.isPureCopy ? plan.estimatedBytes : min(plan.estimatedBytes, free + 1)
+            if free < 20_000_000 || (plan.isPureCopy && free < needed) {
+                throw ConvertError.failed("There is not enough free space on the disk (\(ConvertEstimate.describe(bytes: free)) free, about \(ConvertEstimate.describe(bytes: plan.estimatedBytes)) needed).")
+            }
+        }
+        awake = KeepAwake.shared.hold()
+        defer { awake?.release(); awake = nil }
+        started = Date()
+        let temp = folder.appendingPathComponent(".\(dest.lastPathComponent).reel-partial-\(UUID().uuidString.prefix(8))")
+        tempURL = temp
+        // Listed while it exists, so that the next start can remove it if this process never gets to.
+        PartialFiles.add(temp)
+        defer { PartialFiles.remove(temp) }
+        // Only the file that was there when the job was agreed to may be replaced.
+        let replaceable = request.replaceable ?? .now(dest)
+        let original = SourceGuard(request.source)
+        let saved: URL
+        do {
+            try execute(to: temp)
+            if !original.isStillWhole { throw ConvertError.failed(SourceGuard.message) }
+            saved = try finalize(temp: temp, destination: dest, replaceable: replaceable)
+        } catch {
+            teardown()
+            try? FileManager.default.removeItem(at: temp)
+            if interrupt.isCancelled { throw ConvertError.cancelled }
+            throw error
+        }
+        teardown()
+        let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        return ConvertResult(url: saved, wallSeconds: Date().timeIntervalSince(started), mediaSeconds: max(0, processedSeconds - (videoReorderDelay ?? 0)), bytes: bytes,
+                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy,
+                             pathDescription: pathDescription + (adjustmentSummary.isEmpty ? "" : " · " + adjustmentSummary))
+    }
+
+    /// Moves the finished file into place and says where it went. An existing file at the destination is replaced only because the save panel
+    /// (or the caller) already agreed to it; any other file found there is left alone and the new one gets the next free name.
+    private func finalize(temp: URL, destination: URL, replaceable: Replaceable) throws -> URL {
+        if interrupt.isCancelled { throw ConvertError.cancelled }
+        let folder = destination.deletingLastPathComponent()
+        var isDirectory: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
+            throw ConvertError.failed("The folder \(folder.lastPathComponent) is gone, so the new file could not be saved.")
+        }
+        if FileManager.default.fileExists(atPath: destination.path) {
+            if replaceable != .nothing, replaceable == .now(destination) {
+                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp, backupItemName: nil, options: [])
+                return destination
+            }
+            let free = ConvertNaming.uniqueURL(in: folder, base: destination.deletingPathExtension().lastPathComponent, ext: destination.pathExtension)
+            try FileManager.default.moveItem(at: temp, to: free)
+            return free
+        }
+        try FileManager.default.moveItem(at: temp, to: destination)
+        return destination
+    }
+
+    private func teardown() {
+        for item in queued { var p: UnsafeMutablePointer<AVPacket>? = item.packet; av_packet_free(&p) }
+        queued.removeAll()
+        for t in order { t.pipe = nil }
+        if let oc {
+            if let pb = oc.pointee.pb, oc.pointee.oformat.pointee.flags & AVFMT_NOFILE == 0 {
+                avio_closep(&oc.pointee.pb)
+                _ = pb
+            }
+            avformat_free_context(oc)
+            self.oc = nil
+        }
+        demuxer = nil
+    }
+
+    // MARK: Setup
+
+    private func execute(to temp: URL) throws {
+        demuxer = try Demuxer(url: request.source, interrupt: interrupt, sharesNetworkSession: false)
+        demuxer.joinTimeline(readingThrough: true)
+        demuxer.dropsLeadingPictures = true
+        // A file of several songs in a row is jumped in by opening it again, which frees what was open: done before anything points into it.
+        let chained = demuxer.isChainedAudioOgg
+        if chained, let trim = plan.trimStart { try demuxer.seek(to: trim) }
+        let ic = demuxer.context
+        stageHook?(.opened)
+        if interrupt.isCancelled { throw ConvertError.cancelled }
+
+        var out: UnsafeMutablePointer<AVFormatContext>?
+        try FFmpeg.check(avformat_alloc_output_context2(&out, nil, plan.container.formatName, temp.path), "Could not create the \(plan.container.title) file")
+        guard let oc = out else { throw ConvertError.failed("Could not create the \(plan.container.title) file.") }
+        self.oc = oc
+        oc.pointee.interrupt_callback.callback = reel_interrupt_callback
+        oc.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(interrupt.flag)
+
+        let startOffset = demuxer.startOffsetSeconds
+        cutStart = startOffset + (plan.trimStart ?? 0)
+        cutEnd = plan.trimEnd.map { $0 + startOffset }
+        // Cutting without re-encoding starts at the key frame at or before the chosen time: find it first so every track and the
+        // chapters share one start.
+        if let trim = plan.trimStart, let copyVideo = plan.keptTracks.first(where: { $0.kind == .video && ($0.action == .copy || { if case .copyRetagged = $0.action { true } else { false } }($0)) && !isAttachedPicture($0.sourceIndex) }) {
+            demuxer.setActiveStreams([copyVideo.sourceIndex])
+            try demuxer.seek(to: trim)
+            if let k = firstPacketSeconds(of: copyVideo.sourceIndex) { cutStart = min(cutStart, k) }
+        }
+
+        // Streams, in source order.
+        for track in plan.keptTracks { try addTrack(track, ic: ic) }
+        guard !order.isEmpty else { throw ConvertError.failed("Nothing is left to write with these choices.") }
+        copyContainerMetadata(ic: ic, oc: oc)
+        copyChapters(ic: ic, oc: oc)
+
+        try FFmpeg.check(avio_open2(&oc.pointee.pb, temp.path, AVIO_FLAG_WRITE, &oc.pointee.interrupt_callback, nil), "Could not write \(request.destination.lastPathComponent)")
+        // Everything read must come from what was chosen.
+        demuxer.setActiveStreams(Set(order.map(\.inIndex)))
+
+        demuxer.setActiveStreams(Set(order.map(\.inIndex)))
+        if !chained, let trim = plan.trimStart { try demuxer.seek(to: trim) }
+        let needsEncoderFirst = order.contains { $0.pipe is VideoPipe }
+        if !needsEncoderFirst { try writeHeader() }
+
+        try mainLoop(ic: ic)
+        if interrupt.isCancelled { throw ConvertError.cancelled }
+        for t in order { try t.pipe?.send(nil) }
+        for t in order { try t.pipe?.finish() }
+        if !headerWritten {
+            throw ConvertError.failed("No picture could be decoded from this video, so there is nothing to write.")
+        }
+        if !wroteContent, order.contains(where: { ($0.kind == .video || $0.kind == .audio) && $0.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0 }) {
+            throw ConvertError.failed("There is nothing in that part of the file to save.")
+        }
+        stageHook?(.beforeTrailer)
+        if interrupt.isCancelled { throw ConvertError.cancelled }
+        let trailer = av_write_trailer(oc)
+        try check(trailer, "Could not finish the file")
+        if let pb = oc.pointee.pb, oc.pointee.oformat.pointee.flags & AVFMT_NOFILE == 0 {
+            _ = pb
+            let closed = avio_closep(&oc.pointee.pb)
+            try check(closed, "Could not finish the file")
+        }
+        reportProgress(force: true)
+    }
+
+    private func isAttachedPicture(_ index: Int) -> Bool {
+        guard let s = demuxer.context.pointee.streams[index] else { return false }
+        return s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0
+    }
+
+    /// Time of the first packet of a stream from the current read position (decode time when it has one).
+    private func firstPacketSeconds(of index: Int) -> Double? {
+        for _ in 0..<4000 {
+            guard case .packet(let p) = demuxer.readPacket() else { return nil }
+            guard p.streamIndex == index else { continue }
+            let tb = demuxer.timeBase(index)
+            let t = p.pointer.pointee.dts != REEL_AV_NOPTS_VALUE ? p.pointer.pointee.dts : p.pointer.pointee.pts
+            return FFmpeg.seconds(t, tb)
+        }
+        return nil
+    }
+
+    private func addTrack(_ plan: TrackPlan, ic: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard let oc, plan.sourceIndex < Int(ic.pointee.nb_streams), let src = ic.pointee.streams[plan.sourceIndex],
+              let out = avformat_new_stream(oc, nil) else { throw ConvertError.failed("Could not add a track to the new file.") }
+        let kind = plan.kind
+        let track = OutTrack(inIndex: plan.sourceIndex, kind: kind, stream: out, action: plan.action)
+        _ = av_dict_copy(&out.pointee.metadata, src.pointee.metadata, 0)
+        out.pointee.disposition = src.pointee.disposition
+        out.pointee.sample_aspect_ratio = src.pointee.sample_aspect_ratio
+
+        switch plan.action {
+        case .copy, .copyRetagged:
+            try FFmpeg.check(avcodec_parameters_copy(out.pointee.codecpar, src.pointee.codecpar), "Could not copy a track's settings")
+            out.pointee.codecpar.pointee.codec_tag = 0
+            if case .copyRetagged(let tag) = plan.action {
+                out.pointee.codecpar.pointee.codec_tag = tag == "dvh1" ? 0x3168_7664 : 0x3163_7668
+            }
+            out.pointee.time_base = src.pointee.time_base
+            out.pointee.avg_frame_rate = src.pointee.avg_frame_rate
+            out.pointee.r_frame_rate = src.pointee.r_frame_rate
+            if src.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 {
+                av_packet_unref(&out.pointee.attached_pic)
+                if src.pointee.attached_pic.size > 0 { av_packet_ref(&out.pointee.attached_pic, &src.pointee.attached_pic) }
+            }
+            // Packets of a stream whose first packets precede the others keep their place: nothing to do here.
+        case .encodeVideo(let encode):
+            track.pipe = try VideoPipe(owner: self, track: track, source: src, encode: encode, request: request)
+        case .encodeAudio(let encode):
+            track.pipe = try AudioPipe(owner: self, track: track, source: src, encode: encode)
+        case .convertSubtitle(let name):
+            track.pipe = try SubtitlePipe(owner: self, track: track, source: src, encoderName: name)
+        case .burnIn, .drop:
+            return
+        }
+        tracks[plan.sourceIndex] = track
+        order.append(track)
+    }
+
+    private func copyContainerMetadata(ic: UnsafeMutablePointer<AVFormatContext>, oc: UnsafeMutablePointer<AVFormatContext>) {
+        _ = av_dict_copy(&oc.pointee.metadata, ic.pointee.metadata, 0)
+        for key in ["major_brand", "minor_version", "compatible_brands", "encoder", "ENCODER"] { av_dict_set(&oc.pointee.metadata, key, nil, 0) }
+    }
+
+    private func copyChapters(ic: UnsafeMutablePointer<AVFormatContext>, oc: UnsafeMutablePointer<AVFormatContext>) {
+        guard plan.container.isAppleBox || plan.container.isMatroska else { return }
+        let start = cutStart
+        let end = cutEnd
+        var made: [UnsafeMutablePointer<AVChapter>] = []
+        // The chapters FFmpeg found in the file; a disc keeps its own table, which the disc reader hands over with the stream info.
+        var listed: [(start: Double, end: Double, title: String?)] = []
+        for i in 0..<Int(ic.pointee.nb_chapters) {
+            guard let c = ic.pointee.chapters[i], let a = FFmpeg.seconds(c.pointee.start, c.pointee.time_base), let b = FFmpeg.seconds(c.pointee.end, c.pointee.time_base) else { continue }
+            listed.append((a, b, FFmpeg.dictionaryValue(c.pointee.metadata, "title")))
+        }
+        if listed.isEmpty { listed = demuxer.info.chapters.map { ($0.start, $0.end, $0.title) } }
+        for entry in listed {
+            var a = entry.start, b = entry.end
+            if b <= start { continue }
+            if let end, a >= end { continue }
+            a = max(a, start)
+            if let end { b = min(b, end) }
+            if b <= a { continue }
+            guard let raw = av_mallocz(MemoryLayout<AVChapter>.size) else { continue }
+            let chapter = raw.assumingMemoryBound(to: AVChapter.self)
+            chapter.pointee.id = Int64(made.count)
+            chapter.pointee.time_base = AVRational(num: 1, den: 1000)
+            chapter.pointee.start = Int64(((a - start) * 1000).rounded())
+            chapter.pointee.end = Int64(((b - start) * 1000).rounded())
+            if let title = entry.title { av_dict_set(&chapter.pointee.metadata, "title", title, 0) }
+            made.append(chapter)
+        }
+        guard !made.isEmpty, let list = av_malloc_array(made.count, MemoryLayout<UnsafeMutablePointer<AVChapter>?>.stride) else { return }
+        let typed = list.assumingMemoryBound(to: UnsafeMutablePointer<AVChapter>?.self)
+        for (i, c) in made.enumerated() { typed[i] = c }
+        oc.pointee.chapters = typed
+        oc.pointee.nb_chapters = UInt32(made.count)
+    }
+
+    // MARK: Header and writing
+
+    /// Called once every encoder is open (or at the start when none needs the first picture).
+    func writeHeader() throws {
+        guard let oc, !headerWritten else { return }
+        // Dolby Vision boxes in MP4 / MOV count as unofficial extensions to FFmpeg's muxer.
+        if plan.container.isAppleBox, info.videoStreams.contains(where: { $0.hdr.dolbyVisionProfile != nil }) {
+            oc.pointee.strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL
+        }
+        let r = avformat_write_header(oc, nil)
+        try check(r, "Could not start the new file")
+        headerWritten = true
+        stageHook?(.headerWritten)
+        let backlog = queued
+        queued.removeAll()
+        for item in backlog { try write(item.packet, base: item.base, track: item.track) }
+    }
+
+    /// An encoder opened for this track (called by pipes); writes the header when none is outstanding.
+    func pipeOpened() throws {
+        if order.allSatisfy({ !($0.pipe is VideoPipe) || ($0.pipe as! VideoPipe).isOpen }) { try writeHeader() }
+    }
+
+    /// Queues the packet until the header is written, then hands it to the muxer. Takes ownership of `packet`.
+    func emit(_ packet: UnsafeMutablePointer<AVPacket>, base: AVRational, track: OutTrack) throws {
+        if !headerWritten {
+            guard let copy = av_packet_clone(packet) else { throw ConvertError.failed("Out of memory.") }
+            av_packet_unref(packet)
+            queued.append((copy, base, track))
+            return
+        }
+        try write(packet, base: base, track: track)
+    }
+
+    private func write(_ packet: UnsafeMutablePointer<AVPacket>, base: AVRational, track: OutTrack) throws {
+        if interrupt.isCancelled {
+            var p: UnsafeMutablePointer<AVPacket>? = packet
+            if queued.contains(where: { $0.packet == packet }) { av_packet_free(&p) }
+            throw ConvertError.cancelled
+        }
+        guard let oc else { throw ConvertError.cancelled }
+        packet.pointee.stream_index = track.stream.pointee.index
+        av_packet_rescale_ts(packet, base, track.stream.pointee.time_base)
+        // Timestamps a muxer will accept: decode times strictly increasing within a track.
+        if track.kind != .subtitle {
+            // Pictures shown in another order than they are stored, with no time that says which: a copy would play them jumping back and forth.
+            if track.kind == .video, track.pipe == nil, packet.pointee.pts == REEL_AV_NOPTS_VALUE, track.stream.pointee.codecpar.pointee.video_delay > 0,
+               [AV_CODEC_ID_H264, AV_CODEC_ID_HEVC].contains(track.stream.pointee.codecpar.pointee.codec_id) {
+                throw ConvertError.cannot("This file does not say when its pictures are shown, so it cannot be copied. Use Apple Devices (HEVC).")
+            }
+            if packet.pointee.dts == REEL_AV_NOPTS_VALUE { packet.pointee.dts = packet.pointee.pts }
+            if packet.pointee.pts == REEL_AV_NOPTS_VALUE { packet.pointee.pts = packet.pointee.dts }
+            if packet.pointee.dts != REEL_AV_NOPTS_VALUE, track.lastDTS != Int64.min, packet.pointee.dts <= track.lastDTS {
+                let fixed = track.lastDTS + 1
+                if packet.pointee.pts != REEL_AV_NOPTS_VALUE, packet.pointee.pts < fixed { packet.pointee.pts = fixed }
+                packet.pointee.dts = fixed
+            }
+            if packet.pointee.dts != REEL_AV_NOPTS_VALUE { track.lastDTS = packet.pointee.dts }
+        }
+        if track.kind == .video, videoReorderDelay == nil, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0,
+           packet.pointee.pts != REEL_AV_NOPTS_VALUE, packet.pointee.dts != REEL_AV_NOPTS_VALUE {
+            videoReorderDelay = max(0, FFmpeg.seconds(packet.pointee.pts - packet.pointee.dts, track.stream.pointee.time_base) ?? 0)
+        }
+        let end = packet.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointee.pts + max(0, packet.pointee.duration) : REEL_AV_NOPTS_VALUE
+        let seconds = FFmpeg.seconds(end, track.stream.pointee.time_base)
+        let starts = packet.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointee.pts >= 0 || end > 0 : true
+        let r = av_interleaved_write_frame(oc, packet)
+        try check(r, "Could not write to the new file")
+        if starts, track.kind == .video || track.kind == .audio, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0 { wroteContent = true }
+        if track.kind == .video || track.kind == .audio, let seconds, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+            processedSeconds = max(processedSeconds, min(seconds, plan.duration > 0 ? plan.duration : seconds))
+            reportProgress(force: false)
+        }
+    }
+
+    func reportProgress(force: Bool) {
+        let now = Date()
+        guard force || now.timeIntervalSince(lastProgress) > 0.2 else { return }
+        lastProgress = now
+        onProgress?(ConvertProgress(seconds: processedSeconds, total: plan.duration, wall: max(0.001, now.timeIntervalSince(started) - (pauseGate?.pausedSeconds ?? 0))))
+    }
+
+    func check(_ code: Int32, _ context: String) throws {
+        guard code < 0 else { return }
+        if interrupt.isCancelled || code == REEL_AVERROR_EXIT { throw ConvertError.cancelled }
+        throw ConvertError.failed("\(context): \(Self.plainMessage(code))")
+    }
+
+    static func plainMessage(_ code: Int32) -> String {
+        switch -code {
+        case ENOSPC: return "the disk is full."
+        case EDQUOT: return "the disk quota is used up."
+        case EACCES, EPERM: return "Reel is not allowed to write there."
+        case EROFS: return "the disk is read-only."
+        case ENOENT: return "a file or folder is missing."
+        case EIO: return "the disk reported an error."
+        case ENODEV, ENXIO: return "the disk is no longer there."
+        default: return FFmpeg.message(for: code)
+        }
+    }
+
+    // MARK: Main loop
+
+    private func mainLoop(ic: UnsafeMutablePointer<AVFormatContext>) throws {
+        var count = 0
+        var announcedFirst = false
+        var passed = Set<Int>()
+        let trimmedCopyOnly = plan.trimStart != nil || plan.trimEnd != nil
+        /// Copied pictures: the time of the key picture each track starts with, and the pictures past the end that are still waiting to be needed.
+        var firstKey: [Int: Double] = [:]
+        var held: [Int: [Packet]] = [:]
+        var farPast: [Int: Int] = [:]
+        // Pictures are shown up to 16 frames out of file order: more than a second when there are very few of them.
+        let heldSeconds = max(1, 16 / max(info.primaryVideo?.frameRate ?? 25, 1))
+        /// Shifts a copied packet onto the new file's clock and writes it.
+        func copy(_ pkt: Packet, track: OutTrack, tb: AVRational, time: Double?) throws {
+            let pktPtr = pkt.pointer
+            let shift = av_rescale_q(Int64((cutStart * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb)
+            if pktPtr.pointee.pts != REEL_AV_NOPTS_VALUE { pktPtr.pointee.pts -= shift }
+            if pktPtr.pointee.dts != REEL_AV_NOPTS_VALUE { pktPtr.pointee.dts -= shift }
+            pktPtr.pointee.pos = -1
+            // A subtitle that would show past the end of the cut stops at the end.
+            if track.kind == .subtitle, let end = cutEnd, let time, time + (FFmpeg.seconds(pktPtr.pointee.duration, tb) ?? 0) > end {
+                pktPtr.pointee.duration = max(1, av_rescale_q(Int64(((end - time) * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb))
+            }
+            try emit(pktPtr, base: tb, track: track)
+        }
+        // Some files (AVI, some DVDs) give pictures only a decode time: for copied pictures the presentation times are worked out from
+        // what follows. Re-encoded ones have the decoder's own.
+        let times = PresentationTimes { [tracks] index in
+            guard let track = tracks[index], track.kind == .video, track.pipe == nil, index < Int(ic.pointee.nb_streams) else { return nil }
+            return PresentationTimes.video(ic.pointee.streams[index])
+        }
+        while true {
+            if interrupt.isCancelled { throw ConvertError.cancelled }
+            if let gate = pauseGate, gate.isPaused {
+                awake?.release()
+                gate.waitWhilePaused { interrupt.isCancelled }
+                awake = KeepAwake.shared.hold()
+            }
+            if interrupt.isCancelled { throw ConvertError.cancelled }
+            guard let (pkt, r) = times.next({ readSource(ic) }) else { throw ConvertError.failed("Out of memory.") }
+            if r == REEL_AVERROR_EOF { break }
+            count += 1
+            if let fail = simulatedReadFailureAfter, count > fail { throw ConvertError.failed("The original could not be read any more. Is its disk still connected?") }
+            if r < 0 {
+                if interrupt.isCancelled { throw ConvertError.cancelled }
+                throw ConvertError.failed("The original could not be read any more (\(FFmpeg.message(for: r))). Is its disk still connected?")
+            }
+            if !announcedFirst { announcedFirst = true; stageHook?(.firstPacket) }
+            if count == 200 { stageHook?(.midway) }
+            let index = Int(pkt.pointer.pointee.stream_index)
+            guard let track = tracks[index], !demuxer.leavesOut(pkt) else { continue }
+            let tb = ic.pointee.streams[index]!.pointee.time_base
+            let time = FFmpeg.seconds(pkt.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? pkt.pointer.pointee.pts : pkt.pointer.pointee.dts, tb)
+            if let pipe = track.pipe {
+                // Re-encoded tracks are cut exactly by their filters; stop reading once a track is past the end.
+                if let end = cutEnd, let time, time > end + 2, track.kind != .subtitle {
+                    passed.insert(index)
+                    if allPassed(passed) { break }
+                    continue
+                }
+                try pipe.send(pkt.pointer)
+                continue
+            }
+            // Copied track.
+            if trimmedCopyOnly, track.kind == .video, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0 {
+                guard let time else { continue }
+                // Pictures of an open group that are shown before the key picture the cut starts with are built on pictures the cut does not have.
+                if plan.trimStart != nil {
+                    if let key = firstKey[index] { if time < key - 0.0005 { continue } }
+                    else if pkt.pointer.pointee.flags & AV_PKT_FLAG_KEY != 0 { firstKey[index] = time }
+                }
+                if let end = cutEnd {
+                    // A picture past the end is kept back: it is written only if a picture before the end follows it in the file, which is then
+                    // built on it (B-pictures).
+                    if time >= end {
+                        if time < end + heldSeconds, (held[index]?.count ?? 0) < 64 { held[index, default: []].append(pkt); continue }
+                        // One wild time does not end the picture: only a run of them far past the end does.
+                        farPast[index, default: 0] += 1
+                        if farPast[index, default: 0] >= 8 {
+                            held[index] = nil
+                            passed.insert(index)
+                            if allPassed(passed) { break }
+                        }
+                        continue
+                    }
+                    farPast[index] = nil
+                    passed.remove(index)
+                    for earlier in held[index] ?? [] { try copy(earlier, track: track, tb: tb, time: nil) }
+                    held[index] = nil
+                }
+                try copy(pkt, track: track, tb: tb, time: time)
+                continue
+            }
+            if trimmedCopyOnly, let time {
+                if let end = cutEnd, time >= end {
+                    if !track.finished { track.finished = true; passed.insert(index) }
+                    if allPassed(passed) { break }
+                    continue
+                }
+                if time < cutStart - 0.0005, track.kind != .video {
+                    continue   // sound and subtitles before the first kept key frame
+                }
+            }
+            try copy(pkt, track: track, tb: tb, time: time)
+        }
+    }
+
+    /// The next packet of the source and FFmpeg's result code. A disc title is read through the disc reader, which puts its clips and
+    /// VOBs on one timeline and drops the placeholder packets; a file is read as it is.
+    private func readSource(_ ic: UnsafeMutablePointer<AVFormatContext>) -> (Packet, Int32)? {
+        // (A chain of songs goes through the reader too: it carries each song's clock on from the one before.)
+        if demuxer.disc != nil || demuxer.isChainedAudioOgg {
+            switch demuxer.readPacket() {
+            case .packet(let packet): return (packet, 0)
+            case .endOfStream: return Packet().map { ($0, REEL_AVERROR_EOF) }
+            case .failure(let code): return Packet().map { ($0, code) }
+            }
+        }
+        guard let packet = Packet() else { return nil }
+        let code = av_read_frame(ic, packet.pointer)
+        // Here, not later: with the clock jumps gone, the times worked out from the packets that follow are right across a join too.
+        if code >= 0 { demuxer.moveOntoTimeline(packet) }
+        return (packet, code)
+    }
+
+    private func allPassed(_ passed: Set<Int>) -> Bool {
+        order.allSatisfy { $0.kind == .subtitle || $0.kind == .attachment || $0.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 || passed.contains($0.inIndex) }
+    }
+}
+
+let REEL_AVERROR_EXIT: Int32 = -0x5449_5845 // AVERROR_EXIT: FFERRTAG('E','X','I','T')

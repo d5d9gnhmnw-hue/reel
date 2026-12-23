@@ -1,0 +1,4 @@
+module CDisc {
+    header "shim.h"
+    export *
+}

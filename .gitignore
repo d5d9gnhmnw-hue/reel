@@ -1,0 +1,22 @@
+.build/
+Reel.app/
+dist/
+Fixtures/
+.DS_Store
+*.xcodeproj
+.swiftpm/
+# Private working files, media and keys. Publishing copies from an allow list (tools/export-source.py); this is the second line.
+.signing-password
+LOOP-STATE.md
+BACKLOG*.md
+/*.mkv
+/*.mp4
+/*.mov
+*.p12
+*.pem
+*.key
+*.keychain
+*.keychain-db
+*update-key*
+__pycache__/
+.published-files

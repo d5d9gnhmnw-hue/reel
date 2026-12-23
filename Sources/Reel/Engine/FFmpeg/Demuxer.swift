@@ -1,0 +1,856 @@
+import CFFmpeg
+import Foundation
+
+/// libavformat wrapper: opens a file, describes its streams, hands out packets
+/// and seeks. Not thread-safe: one reader thread at a time owns it, and seeks
+/// happen while no reader runs.
+final class Demuxer {
+    let url: URL
+    private(set) var context: UnsafeMutablePointer<AVFormatContext>
+    let info: MediaInfo
+    /// Timeline offset: the first timestamp of the file, so playback starts at 0.
+    let startOffsetSeconds: Double
+
+    enum ReadResult {
+        case packet(Packet)
+        case endOfStream
+        case failure(Int32)
+    }
+
+    /// What the decoders and the reader dropped on this file because it was damaged (statistics).
+    let damage = DamageCounter()
+
+    /// Cancels blocking I/O (network connects, stalled reads) from any thread.
+    let interrupt: IOInterruptToken
+
+    /// The disc this demuxer reads (a DVD title or a Blu-ray playlist); nil for ordinary files. See Engine/Disc.
+    private(set) var disc: DiscStream?
+    private var discBox: DiscAVIOBox?
+    private var discContext: UnsafeMutablePointer<AVIOContext>?
+    /// Where in the disc's byte stream each stream's last packet with a position began (see `adjustForDisc`).
+    private var discPositions: [Int32: Int64] = [:]
+
+    /// Protocols a local file may pull in. No network: a playlist on disk cannot phone home.
+    static let localProtocols = "file,crypto,data"
+    /// Protocols a stream may pull in. No `file`: a remote playlist cannot read the disk
+    /// (the classic HLS/concat local-file disclosure), and no `concat`/`subfile` tricks.
+    static let remoteProtocols = "http,https,tls,tcp,udp,rtp,rtsp,rtmp,rtmps,srtp,crypto,data,ftp,mmsh,mmst"
+    /// A local `.sdp` file describes an RTP stream to receive, so it (and only it) may open `udp` and `rtp` sockets.
+    static let sdpProtocols = "file,crypto,data,udp,rtp"
+    /// Give up on a silent server after this long (microseconds); the Network cache setting overrides it per stream.
+    static let networkTimeout = "20000000"
+
+    /// A local transport or program stream's clock jumps (TimelineMap.swift); nil until `joinTimeline()` and for other files.
+    var timeline: TimelineMap?
+    /// The same for a live stream, from the packets as they come.
+    var continuity: TimelineContinuity?
+    /// Where in the file the latest packet that said so began, and how much longer a seek may wait for the file to be read through.
+    var lastPacketByte: Int64 = 0
+    /// Packets are moved onto the joined timeline. Settled where a run starts, so labels never change in the middle of one.
+    var usesTimeline = false
+    /// How many parts of the file the packets of this run may belong to; nil until the first of them is read. A join found later, in what was not read
+    /// through yet when the run began, counts from the next jump on.
+    var runParts: Int? { didSet { if runParts == nil { runStart = -1; streamBytes = [:] } } }
+    /// Where in the file the latest packet of each stream began, in this run.
+    var streamBytes: [Int: Int64] = [:]
+    /// Where in the file the first packet of this run began; -1 until it is read.
+    var runStart: Int64 = -1
+
+    /// Telemetry of a network source (Network/NetworkTelemetry.swift); nil for local files.
+    let network: NetworkSession?
+
+    /// True when `url` is not a local file that can be read from start to end without waiting on anyone: a named pipe,
+    /// socket or device file in a folder (a "Movie.srt" or "Episode 2.mkv" that is a pipe nobody writes to) would block
+    /// open(2) for good, and the interrupt token cannot reach a call that has not started reading yet.
+    static func isUnreadableSpecialFile(_ url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        var status = stat()
+        guard stat(url.path, &status) == 0 else { return false }   // missing files fail in the normal way
+        return (status.st_mode & S_IFMT) != S_IFREG && (status.st_mode & S_IFMT) != S_IFDIR
+    }
+
+    /// Opens a file, a stream URL, or a disc (a VIDEO_TS or BDMV folder, a disc image, a mounted disc; see DiscRouter).
+    /// `sharesNetworkSession: false` is for a second reader of an address that is playing (Record, Convert): its reconnects are counted apart and it
+    /// never takes over the session the player window and its stall watcher read.
+    /// `shift` asks for a pause-and-rewind buffer (Shift/): it applies only to a live network stream, and the player's own open is the only caller that passes it.
+    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false) throws {
+        let token = interrupt ?? IOInterruptToken()
+        if let stream = try DiscRouter.openStream(for: url, interrupt: token) {
+            try self.init(disc: stream, url: url, token: token)
+        } else if VCDSectorSource.mightBeSectorFile(url), let sectors = VCDSectorSource(url: url, interrupt: token) {
+            try self.init(sectors: sectors, url: url, token: token)
+        } else {
+            if follow, GrowthFollower.looksActive(url), GrowthFollower.confirmsGrowth(url), let follower = GrowthFollower(url: url, interrupt: token) {
+                try self.init(growing: follower, url: url, token: token)
+            } else {
+                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift)
+            }
+        }
+    }
+
+    /// The pause-and-rewind buffer of a live stream, nil for everything else (files, discs, finished streams, Settings Off).
+    private(set) var shift: TimeShiftBuffer?
+    private var shiftGate: ShiftInterruptGate?
+    /// A file that is still being written (Growth/): the demuxer waits at its end while the file grows.
+    private(set) var growth: GrowthFollower?
+
+    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil) throws {
+        _ = FFmpeg.configure
+        if Self.isUnreadableSpecialFile(url) { throw FFmpegError(-1, "\(url.lastPathComponent) is not a regular file") }
+        self.url = url
+        self.interrupt = token
+        let isSDP = url.isFileURL && url.pathExtension.lowercased() == "sdp"
+        var networkEntry: NetworkSource.Entry?
+        if !url.isFileURL {
+            switch NetworkSource.decision(for: url) {
+            case .allowed(let entry): networkEntry = entry
+            case .unavailable(let why), .refused(let why): throw FFmpegError(NetworkError.protocolNotFound, why)
+            }
+        }
+        let path = url.isFileURL ? url.path : NetworkSource.address(for: url)
+        guard let allocated = avformat_alloc_context() else { throw FFmpegError(-1, "Could not allocate the demuxer") }
+        let wantsShift = policy != nil && networkEntry != nil && !isSDP
+        let gate = wantsShift ? ShiftInterruptGate(opener: token) : nil
+        if let gate {
+            allocated.pointee.interrupt_callback.callback = ShiftInterruptGate.callback
+            allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(gate.flags)
+        } else {
+            allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
+            allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(token.flag)
+        }
+        var options: OpaquePointer? = nil
+        if let networkEntry {
+            NetworkOptions.apply(to: &options, url: url, entry: networkEntry)
+            network = NetworkRegistry.shared.begin(url: url, protocolLabel: networkEntry.id == "web" ? NetworkSource.scheme(of: url).uppercased() : networkEntry.label,
+                                                   mode: NetworkSettings.shared.cacheMode, keepCounts: NetworkRetry.isRetrying(url), registered: registered)
+        } else {
+            network = nil
+            av_dict_set(&options, "protocol_whitelist", isSDP ? Self.sdpProtocols : Self.localProtocols, 0)
+        }
+        // An AVI whose index points at the wrong bytes is opened as if it ended where the index starts (see AVIIndexCheck).
+        var repairedIO: UnsafeMutablePointer<AVIOContext>?
+        var repairedHandle: OpaquePointer?
+        if url.isFileURL, let cut = AVIIndexCheck.check(url, interrupt: token).cutAt, let io = reel_limited_file_open(path, cut, &repairedHandle) {
+            allocated.pointee.pb = io
+            allocated.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
+            repairedIO = io
+            damage.setNote("The AVI index is damaged; playing without it (seeking is approximate)")
+        }
+        func releaseRepair() { if repairedIO != nil { reel_limited_file_close(&repairedIO, repairedHandle) } }
+        var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
+        // On failure libavformat frees the context it was handed.
+        let openResult = avformat_open_input(&ctx, path, nil, &options)
+        av_dict_free(&options)
+        _ = ReconnectLog.take()
+        if openResult < 0 { releaseRepair() }
+        try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
+        guard let opened = ctx else { releaseRepair(); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
+        let infoResult = avformat_find_stream_info(opened, nil)
+        if infoResult < 0 {
+            var c: UnsafeMutablePointer<AVFormatContext>? = opened
+            avformat_close_input(&c)
+            releaseRepair()
+            throw FFmpegError(infoResult, "Could not read stream information")
+        }
+        self.repairedIO = repairedIO
+        self.repairedHandle = repairedHandle
+        context = opened
+        network?.noteReconnects(ReconnectLog.take())
+        network?.noteOpened()
+        Self.limitReconnectForFiniteUnseekable(opened, session: network)
+        Self.readStationHeaders(opened, into: network)
+        info = MediaProbe.info(from: opened, url: url)
+        activeStreams = Set(0..<Int(opened.pointee.nb_streams))
+        startOffsetSeconds = Self.startOffset(of: opened, local: url.isFileURL)
+        if let gate, let policy, let session = network, Self.isShiftCandidate(opened, session: session) {
+            gate.releaseOpener()
+            shiftGate = gate
+            let offset = startOffsetSeconds
+            let buffer = TimeShiftBuffer(context: opened, startOffset: offset, policy: policy, gate: gate) { result, packet in
+                Self.noteRead(session, context: opened, startOffset: offset, result: result, packet: packet, cancelled: { [gate] in gate.pumpCancelled })
+            }
+            shift = buffer
+            buffer.start()
+        } else if let gate {
+            // No buffer after all (a finished file, a stream with a length): the player's token goes on governing every read
+            // (the gate still passes the player's token on to every read; it only has to outlive the connection)
+            shiftGate = gate
+        }
+    }
+
+    /// A file somebody is still writing: read through `GrowthFollower`'s byte source, which does not report the end while the file grows.
+    private init(growing follower: GrowthFollower, url: URL, token: IOInterruptToken) throws {
+        _ = FFmpeg.configure
+        self.url = url
+        self.interrupt = token
+        network = nil
+        guard let io = follower.avio, let allocated = avformat_alloc_context() else { follower.releaseAVIO(); throw FFmpegError(-1, "Could not allocate the demuxer") }
+        allocated.pointee.pb = io
+        allocated.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
+        allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
+        allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(token.flag)
+        var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
+        let openResult = avformat_open_input(&ctx, url.path, nil, nil)
+        if openResult < 0 { follower.releaseAVIO() }
+        try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
+        guard let opened = ctx else { follower.releaseAVIO(); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
+        let infoResult = avformat_find_stream_info(opened, nil)
+        if infoResult < 0 {
+            var c: UnsafeMutablePointer<AVFormatContext>? = opened
+            avformat_close_input(&c)
+            follower.releaseAVIO()
+            throw FFmpegError(infoResult, "Could not read stream information")
+        }
+        context = opened
+        growth = follower
+        follower.openFinished()
+        if follower.source.reviveIfGrown() { Self.clearGrowthEOF(opened) }
+        info = MediaProbe.info(from: opened, url: url)
+        activeStreams = Set(0..<Int(opened.pointee.nb_streams))
+        startOffsetSeconds = Self.startOffset(of: opened, local: true)
+    }
+
+    /// The file's first timestamp. Negative ones are dropped, except in a transport or program stream, where they are what libavformat
+    /// makes of a clock that wraps early in the file: the file starts there.
+    private static func startOffset(of context: UnsafeMutablePointer<AVFormatContext>, local: Bool) -> Double {
+        guard context.pointee.start_time != REEL_AV_NOPTS_VALUE else { return 0 }
+        let start = Double(context.pointee.start_time) / Double(AV_TIME_BASE)
+        if start >= 0 { return start }
+        let name = context.pointee.iformat?.pointee.name.map { String(cString: $0) } ?? ""
+        return local && ["mpegts", "mpeg"].contains(name) ? start : 0
+    }
+
+    /// A Video CD track (AVSEQ01.DAT in CD-XA sectors): the MPEG stream is cut out of the sectors and handed to FFmpeg's MPEG demuxer.
+    private(set) var sectorSource: VCDSectorSource?
+    private var sectorContext: UnsafeMutablePointer<AVIOContext>?
+
+    private init(sectors source: VCDSectorSource, url: URL, token: IOInterruptToken) throws {
+        _ = FFmpeg.configure
+        self.url = url
+        self.interrupt = token
+        network = nil
+        guard let io = source.makeContext(), let allocated = avformat_alloc_context() else { throw FFmpegError(-1, "Could not allocate the disc reader") }
+        allocated.pointee.pb = io
+        allocated.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
+        allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
+        allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(token.flag)
+        guard let format = av_find_input_format("mpeg") else { DiscAVIO.free(io); avformat_free_context(allocated); throw FFmpegError(-1, "FFmpeg has no MPEG demuxer") }
+        var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
+        let openResult = avformat_open_input(&ctx, nil, format, nil)
+        if openResult < 0 { DiscAVIO.free(io) }
+        try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
+        guard let opened = ctx else { DiscAVIO.free(io); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
+        let infoResult = avformat_find_stream_info(opened, nil)
+        if infoResult < 0 {
+            var c: UnsafeMutablePointer<AVFormatContext>? = opened
+            avformat_close_input(&c)
+            DiscAVIO.free(io)
+            throw FFmpegError(infoResult, "Could not read stream information")
+        }
+        context = opened
+        sectorSource = source
+        sectorContext = io
+        info = MediaProbe.info(from: opened, url: url)
+        activeStreams = Set(0..<Int(opened.pointee.nb_streams))
+        startOffsetSeconds = opened.pointee.start_time != REEL_AV_NOPTS_VALUE ? max(0, Double(opened.pointee.start_time) / Double(AV_TIME_BASE)) : 0
+    }
+
+    /// A disc title: FFmpeg demuxes the byte stream the disc layer hands out (a DVD program stream, a BDAV transport stream)
+    /// through a custom AVIO context. Timestamps are moved onto the title's own timeline as packets are read, and seeks go
+    /// through the disc (libdvdnav and libbluray know where a time is; the byte stream has no index).
+    private init(disc stream: DiscStream, url: URL, token: IOInterruptToken) throws {
+        _ = FFmpeg.configure
+        self.url = url
+        self.interrupt = token
+        self.disc = stream
+        network = nil
+        let box = DiscAVIOBox(stream: stream, interrupt: token)
+        discBox = box
+        guard let allocated = avformat_alloc_context() else { throw FFmpegError(-1, "Could not allocate the demuxer") }
+        guard let io = DiscAVIO.makeContext(box: box, bufferSize: 32 * 1024) else {
+            avformat_free_context(allocated)
+            throw FFmpegError(-1, "Could not allocate the disc reader")
+        }
+        discContext = io
+        allocated.pointee.pb = io
+        allocated.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
+        allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
+        allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(token.flag)
+        guard let format = av_find_input_format(stream.kind.containerName) else {
+            avformat_free_context(allocated)
+            throw FFmpegError(-1, "FFmpeg has no \(stream.kind.containerName) demuxer")
+        }
+        var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
+        // A disc is read from the start and never needs to probe a long way: the structure is known.
+        let openResult = avformat_open_input(&ctx, nil, format, nil)
+        // On failure libavformat frees the context it was handed (the custom AVIO context stays ours).
+        try FFmpeg.check(openResult, "Could not open the disc")
+        guard let opened = ctx else { throw FFmpegError(-1, "Could not open the disc") }
+        opened.pointee.probesize = 4 * 1024 * 1024
+        opened.pointee.max_analyze_duration = Int64(AV_TIME_BASE) * 3
+        let infoResult = avformat_find_stream_info(opened, nil)
+        if infoResult < 0 {
+            var c: UnsafeMutablePointer<AVFormatContext>? = opened
+            avformat_close_input(&c)
+            throw FFmpegError(infoResult, "Could not read the disc's streams")
+        }
+        context = opened
+        // A held still (a menu) ended the data for the probe above; the disc goes on from here.
+        io.pointee.eof_reached = 0
+        io.pointee.error = 0
+        (stream as? DVDStream)?.openingFinished()
+        DiscStreamBuilder.patch(opened, with: stream.layout.streams, palette: stream.layout.subpicturePalette)
+        var described = MediaProbe.info(from: opened, url: url)
+        described = DiscInfoBuilder.apply(stream, to: described, context: opened)
+        info = described
+        activeStreams = Set(0..<Int(opened.pointee.nb_streams))
+        // Timestamps are rewritten onto the title's timeline as they are read.
+        startOffsetSeconds = 0
+    }
+
+    /// The cut-off file behind an AVI opened without its damaged index (nil for every other file).
+    private var repairedIO: UnsafeMutablePointer<AVIOContext>?
+    private var repairedHandle: OpaquePointer?
+
+    deinit {
+        shift?.stop()
+        timeline?.release()
+        // The rewind buffer's thread may still be inside a read of this connection: then it closes it, when it is back.
+        let connection = context, gate = shiftGate
+        let close = {
+            var c: UnsafeMutablePointer<AVFormatContext>? = connection
+            withExtendedLifetime(gate) { avformat_close_input(&c) }
+        }
+        if let shift { shift.whenPumpEnded(close) } else { close() }
+        growth?.releaseAVIO()
+        if sectorContext != nil { DiscAVIO.free(sectorContext) }
+        if discContext != nil { DiscAVIO.free(discContext) }
+        disc?.close()
+        if repairedIO != nil { reel_limited_file_close(&repairedIO, repairedHandle) }
+    }
+
+    var streamCount: Int { Int(context.pointee.nb_streams) }
+
+    func stream(_ index: Int) -> UnsafeMutablePointer<AVStream> {
+        context.pointee.streams[index]!
+    }
+
+    func codecParameters(_ index: Int) -> UnsafeMutablePointer<AVCodecParameters> {
+        stream(index).pointee.codecpar
+    }
+
+    func timeBase(_ index: Int) -> AVRational {
+        stream(index).pointee.time_base
+    }
+
+    func averageFrameRate(_ index: Int) -> Double {
+        let s = stream(index)
+        let guessed = av_guess_frame_rate(context, s, nil)
+        let rate = FFmpeg.rationalDouble(guessed)
+        return rate > 0 ? rate : FFmpeg.rationalDouble(s.pointee.avg_frame_rate)
+    }
+
+    private(set) var activeStreams: Set<Int> = []
+
+    /// Tells libavformat which streams to bother with; others are skipped cheaply.
+    func setActiveStreams(_ indices: Set<Int>) {
+        activeStreams = indices
+        if shift != nil { return }   // a buffered stream is read whole, so a track chosen later has its past too
+        for i in 0..<streamCount {
+            stream(i).pointee.discard = indices.contains(i) ? AVDISCARD_DEFAULT : AVDISCARD_ALL
+        }
+    }
+
+    func readPacket() -> ReadResult {
+        if let packet = pushedBack { pushedBack = nil; return .packet(packet) }
+        if let shift { return shift.next(interrupt: interrupt) }
+        if relabel != nil { return readRelabeled() }
+        while true {
+            let result = readRaw()
+            if case .packet(let packet) = result, leavesOut(packet) { continue }
+            return result
+        }
+    }
+
+    /// Whether a packet read after a jump is a picture nothing can be made of; the sound beside it can be used. That is one before the key picture the jump
+    /// chose, and one that follows the key picture in the file but is shown before it (an open group of pictures): it is built on pictures from before the
+    /// jump, and after such a one a new hardware decoder gives no picture for seconds. Callers that read the packets themselves must ask too.
+    func leavesOut(_ packet: Packet) -> Bool {
+        // A jump through an index lands on a key picture: what follows it in the file but is shown before it is left out as well.
+        if let video = awaitsLanding, packet.streamIndex == video {
+            awaitsLanding = nil
+            if let key = Self.keyPictureStamp(packet) { landedOn = (video, key) }
+            return false
+        }
+        if let video = heldUntilKey {
+            guard packet.streamIndex == video else { return false }
+            guard let key = Self.keyPictureStamp(packet) else { return true }
+            heldUntilKey = nil
+            landedOn = (video, key)
+            return false
+        }
+        guard let landed = landedOn, packet.streamIndex == landed.stream else { return false }
+        if packet.isKeyframe { landedOn = nil; return false }
+        return packet.pts != REEL_AV_NOPTS_VALUE && packet.pts < landed.key
+    }
+
+    /// Tests only: called before every read (a drive that does not answer is stood in for here).
+    nonisolated(unsafe) static var beforeRead: (@Sendable () -> Void)?
+    /// Tests only: called before every jump, on the thread that makes it.
+    nonisolated(unsafe) static var beforeSeek: (@Sendable () -> Void)?
+    /// The jump in hand and the run after it stay on the file's own clock, although its true length became known since: the place was asked for by that clock.
+    private var staysOnFileClock = false
+
+    private func readRaw() -> ReadResult {
+        guard let packet = Packet() else { return .failure(-1) }
+        Self.beforeRead?()
+        var r = av_read_frame(context, packet.pointer)
+        if r == REEL_AVERROR_EOF, let growth, growth.source.reviveIfGrown() {
+            // The writer was only slow: the "end" was not final.
+            Self.clearGrowthEOF(context)
+            r = av_read_frame(context, packet.pointer)
+        }
+        if let network, noteNetworkRead(network, result: r, packet: packet) { return .failure(Self.connectionGaveUp) }
+        // The disc's synthetic one-byte packets (see DiscStreamBuilder) only exist to make FFmpeg list a stream.
+        while r == 0, disc != nil, packet.pointer.pointee.size <= Int32(DiscStreamBuilder.syntheticPayloadSize) {
+            av_packet_unref(packet.pointer)
+            r = av_read_frame(context, packet.pointer)
+        }
+        // A drive or share that goes away must not read as the end of the file. libavformat's Matroska reader reports the read
+        // error once at most and "end of file" from then on; what the reads failed with stays on the I/O context.
+        if url.isFileURL, disc == nil, let pb = context.pointee.pb, pb.pointee.error != 0 {
+            if r != 0, r != REEL_AVERROR_EAGAIN, ResilienceWording.isDriveGone(code: pb.pointee.error) { return .failure(pb.pointee.error) }
+            // A read that went through again (after a seek) clears an earlier, passing error.
+            if r == 0, pb.pointee.eof_reached == 0 { pb.pointee.error = 0 }
+        }
+        if r == 0 {
+            if disc != nil { adjustForDisc(packet) }
+            if timeline != nil || continuity != nil { moveOntoTimeline(packet) }
+            if isOggFile { Self.dropImpossibleTimes(packet) }
+            if isChainedAudioOgg { continueLabels(of: packet) }
+            if let growth { noteGrowth(growth, packet) }
+            return .packet(packet)
+        }
+        if r == REEL_AVERROR_EOF { return .endOfStream }
+        return .failure(r)
+    }
+
+    // MARK: Ogg seek labels
+
+    /// An Ogg seek lands on the start of the page that holds the target, but libavformat labels the packets of that first page from
+    /// an index entry or the seek target, up to a page too late; the page after it carries the true time (its granule position), so the
+    /// labels jump backwards there. Until that jump (a page is at most 64 KB), packets are held back, then the held packets of the
+    /// stream are shifted by the size of the jump. Other containers are untouched.
+    private final class Relabel {
+        var held: [Packet] = []
+        var terminal: ReadResult?
+        var bytes = 0
+        var settled: Set<Int> = []
+        var perStream: [Int: (lastEnd: Int64?, bytes: Int, indices: [Int], lastDuration: Int64)] = [:]
+        var finished = false
+        var endChecked = false
+    }
+    private var relabel: Relabel?
+    private static let oggPageLimit = 70_000
+    private static let relabelTotalLimit = 1_500_000
+
+    private var isOgg: Bool {
+        guard let name = context.pointee.iformat?.pointee.name else { return false }
+        return String(cString: name) == "ogg"
+    }
+
+    private lazy var isOggFile = isOgg
+
+    /// A page of a damaged or badly made Ogg file can give any time; sums with one near the largest number there is would stop the app. 2^55 is thousands of years.
+    private static func dropImpossibleTimes(_ packet: Packet) {
+        let p = packet.pointer
+        if p.pointee.pts.magnitude > 1 << 55 { p.pointee.pts = REEL_AV_NOPTS_VALUE }
+        if p.pointee.dts.magnitude > 1 << 55 { p.pointee.dts = REEL_AV_NOPTS_VALUE }
+        p.pointee.duration = min(max(0, p.pointee.duration), 1 << 40)
+    }
+
+    private func beginRelabel() { relabel = isOgg ? Relabel() : nil }
+
+    // MARK: Chained Ogg files
+
+    /// A packet read ahead by a chained seek, returned by the next read.
+    private var pushedBack: Packet?
+    private var chainedState: Bool?
+
+    /// An audio-only Ogg file made of several files one after the other (a chain). libavformat's Ogg seek only works inside the link it is
+    /// reading: after a play-through, or a seek into a later link, a seek to an earlier time lands in the wrong link and the labels restart
+    /// from that link's own start. Found by one pass over the page headers, once.
+    var isChainedAudioOgg: Bool {
+        if let known = chainedState { return known }
+        guard isOgg, url.isFileURL else { chainedState = false; return false }
+        var audioOnly = true
+        for i in 0..<streamCount where stream(i).pointee.codecpar.pointee.codec_type != AVMEDIA_TYPE_AUDIO { audioOnly = false }
+        let chained = audioOnly && OggPages.isChained(url, cancelled: { [interrupt] in interrupt.isCancelled })
+        // A look that was stopped has no answer.
+        guard chained || !interrupt.isCancelled else { return false }
+        chainedState = chained
+        return chained
+    }
+
+    /// Where each stream's labels end so far, and what is added to the labels of the link being read (in the stream's time base).
+    private var chainEnd: [Int: Int64] = [:]
+    private var chainShift: [Int: Int64] = [:]
+
+    /// libavformat labels each link of a chain from its own start. The packets of a later link get the end of the link before added, so the
+    /// labels run on from one link to the next as they do in one file (a drop of more than a second marks a new link).
+    private func continueLabels(of packet: Packet) {
+        let stream = packet.streamIndex
+        let p = packet.pointer
+        let raw = p.pointee.pts != REEL_AV_NOPTS_VALUE ? p.pointee.pts : p.pointee.dts
+        guard raw != REEL_AV_NOPTS_VALUE else { return }
+        let tb = timeBase(stream)
+        let second = Int64(max(1, tb.den)) / Int64(max(1, tb.num))
+        var shift = chainShift[stream] ?? 0
+        if let end = chainEnd[stream], raw &+ shift < end &- second {
+            shift = end &- raw
+            chainShift[stream] = shift
+        }
+        if shift != 0 {
+            if p.pointee.pts != REEL_AV_NOPTS_VALUE { p.pointee.pts &+= shift }
+            if p.pointee.dts != REEL_AV_NOPTS_VALUE { p.pointee.dts &+= shift }
+        }
+        chainEnd[stream] = max(chainEnd[stream] ?? Int64.min, raw &+ shift &+ max(0, p.pointee.duration))
+    }
+
+    /// Opens the file again, at its first packet, with libavformat's Ogg state fresh (the old context is closed). The streams keep their numbers.
+    private func reopenForChain() throws {
+        pushedBack = nil
+        relabel = nil
+        chainEnd = [:]
+        chainShift = [:]
+        guard let allocated = avformat_alloc_context() else { throw FFmpegError(-1, "Could not allocate the demuxer") }
+        allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
+        allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(interrupt.flag)
+        var options: OpaquePointer? = nil
+        av_dict_set(&options, "protocol_whitelist", Self.localProtocols, 0)
+        var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
+        let result = avformat_open_input(&ctx, url.path, nil, &options)
+        av_dict_free(&options)
+        try FFmpeg.check(result, "Could not open \(url.lastPathComponent) again")
+        guard let opened = ctx else { throw FFmpegError(-1, "Could not open \(url.lastPathComponent) again") }
+        guard Int(opened.pointee.nb_streams) >= streamCount else {
+            var c: UnsafeMutablePointer<AVFormatContext>? = opened
+            avformat_close_input(&c)
+            throw FFmpegError(-1, "The file changed while it was playing")
+        }
+        var old: UnsafeMutablePointer<AVFormatContext>? = context
+        context = opened
+        avformat_close_input(&old)
+        for i in 0..<Int(opened.pointee.nb_streams) { stream(i).pointee.discard = activeStreams.contains(i) ? AVDISCARD_DEFAULT : AVDISCARD_ALL }
+    }
+
+    /// The seek of a chained file: start again from the first link and read ahead, without decoding, to a little before the time (the decoders
+    /// need a run-up). The labels come out exactly as a straight read gives them. Costs the read of the file up to the time (no decoding).
+    private func chainedSeek(to fileSeconds: Double) throws {
+        try reopenForChain()
+        let runUp = 0.25
+        while true {
+            switch readRaw() {
+            case .packet(let packet):
+                let raw = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
+                guard raw != REEL_AV_NOPTS_VALUE else { continue }
+                let tb = timeBase(packet.streamIndex)
+                if Double(raw) * Double(tb.num) / Double(max(1, tb.den)) >= fileSeconds - runUp { pushedBack = packet; return }
+            case .endOfStream: return
+            case .failure(let code): throw FFmpegError(code, "Seek failed")
+            }
+        }
+    }
+
+    private func readRelabeled() -> ReadResult {
+        guard let state = relabel else { return readRaw() }
+        while !state.finished {
+            let result = readRaw()
+            guard case .packet(let packet) = result else { state.terminal = result; state.finished = true; break }
+            state.held.append(packet)
+            state.bytes += Int(packet.pointer.pointee.size)
+            let stream = packet.streamIndex
+            guard !state.settled.contains(stream) else { continue }
+            var entry = state.perStream[stream] ?? (nil, 0, [], 0)
+            let raw = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
+            let index = state.held.count - 1
+            if let end = entry.lastEnd, raw != REEL_AV_NOPTS_VALUE {
+                let slack = max(1, packet.duration / 8)
+                if abs(raw - end) > slack {
+                    fixLabels(of: stream, indices: entry.indices, anchor: raw, expectedNext: end, in: state)
+                    state.settled.insert(stream)
+                    state.perStream[stream] = nil
+                    if state.settled.count >= activeStreams.count { state.finished = true }
+                    continue
+                }
+            }
+            entry.indices.append(index)
+            entry.bytes += Int(packet.pointer.pointee.size)
+            // The last packet of an Ogg stream can carry a nonsense duration (a wrapped value); trust it only when it is near the one before.
+            var duration = packet.duration
+            if entry.lastDuration > 0, duration <= 0 || duration > entry.lastDuration * 8 { duration = entry.lastDuration }
+            entry.lastDuration = duration
+            entry.lastEnd = raw != REEL_AV_NOPTS_VALUE && duration > 0 ? raw + duration : nil
+            state.perStream[stream] = entry
+            if entry.bytes > Self.oggPageLimit { state.settled.insert(stream); state.perStream[stream] = nil }
+            if state.settled.count >= activeStreams.count || state.bytes > Self.relabelTotalLimit { state.finished = true }
+        }
+        if case .endOfStream? = state.terminal, !state.endChecked {
+            state.endChecked = true
+            // The whole tail came from one page and no later page revealed the true time: the end of the stream (its last granule position)
+            // is the reference, and the last packet must end there.
+            for (stream, entry) in state.perStream where !state.settled.contains(stream) {
+                guard entry.indices.last != nil, let end = entry.lastEnd else { continue }
+                let st = context.pointee.streams[stream]!.pointee
+                guard st.duration != REEL_AV_NOPTS_VALUE, st.duration > 0 else { continue }
+                let target = st.duration &+ (st.start_time != REEL_AV_NOPTS_VALUE ? st.start_time : 0)
+                guard target.magnitude <= 1 << 55 else { continue }
+                let slack = max(1, entry.lastDuration)
+                if end - target > slack { fixLabels(of: stream, indices: entry.indices, anchor: target, expectedNext: end, in: state) }
+            }
+        }
+        if !state.held.isEmpty { return .packet(state.held.removeFirst()) }
+        relabel = nil
+        return state.terminal ?? readRaw()
+    }
+
+    private func fixLabels(of stream: Int, indices: [Int], anchor: Int64, expectedNext: Int64, in state: Relabel) {
+        let shift = anchor - expectedNext
+        guard shift != 0, let first = indices.first else { return }
+        let packet = state.held[first]
+        let start = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
+        let tb = timeBase(stream)
+        // A first label that would land before the start of the file is a new chained stream, not a late label: leave it.
+        guard start != REEL_AV_NOPTS_VALUE, Double(start + shift) * Double(tb.num) / Double(max(1, tb.den)) > -1 else { return }
+        for i in indices {
+            let p = state.held[i].pointer
+            if p.pointee.pts != REEL_AV_NOPTS_VALUE { p.pointee.pts += shift }
+            if p.pointee.dts != REEL_AV_NOPTS_VALUE { p.pointee.dts += shift }
+        }
+    }
+
+    /// When the first video picture of the file is due, in AV_TIME_BASE units (nil when the container does not say).
+    private var firstVideoStart: Int64? {
+        var earliest: Int64?
+        for i in 0..<streamCount {
+            let s = stream(i)
+            guard s.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO,
+                  s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0,
+                  s.pointee.start_time != REEL_AV_NOPTS_VALUE else { continue }
+            let t = av_rescale_q(s.pointee.start_time, s.pointee.time_base, AVRational(num: 1, den: Int32(AV_TIME_BASE)))
+            earliest = min(earliest ?? t, t)
+        }
+        return earliest
+    }
+
+    /// MPEG-TS, program streams and FLV: no dependable index (an FLV from ffmpeg has none, and a seek by time then lands on a
+    /// later keyframe or fails), timestamps may start anywhere.
+    private var isUnindexedStream: Bool {
+        guard let name = context.pointee.iformat?.pointee.name else { return false }
+        return ["mpegts", "mpeg", "flv"].contains(String(cString: name))
+    }
+
+    /// Back to the first packet of the file. Byte position 0 for transport streams (exact, and independent of
+    /// timestamps that start anywhere, such as 1.4 s or 10 hours; other containers keep an index or a header there that
+    /// a byte seek would break); everything else seeks to the file's start time.
+    func rewind() throws {
+        heldUntilKey = nil
+        landedOn = nil
+        awaitsLanding = nil
+        if let shift { _ = shift.seek(to: -.infinity); return }
+        clearStickyReadError()
+        if let disc { try seekDisc { disc.restart() }; return }
+        if isChainedAudioOgg { try reopenForChain(); return }
+        lastPacketByte = 0
+        runParts = nil
+        usesTimeline = !staysOnFileClock && timeline?.wasReadThrough == true
+        if isUnindexedStream, avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE) >= 0 { return }
+        let start = context.pointee.start_time != REEL_AV_NOPTS_VALUE ? context.pointee.start_time : 0
+        try seekAt(start)
+    }
+
+    /// Seeks so that decoding restarts at the keyframe at or before `seconds` (timeline seconds, offset applied).
+    /// `onFileClock`: `seconds` counts on the file's own clock (see `staysOnFileClock`).
+    func seek(to seconds: Double, onFileClock: Bool = false) throws {
+        Self.beforeSeek?()
+        staysOnFileClock = onFileClock
+        heldUntilKey = nil
+        landedOn = nil
+        awaitsLanding = nil
+        if let shift {
+            guard shift.seek(to: seconds) else { throw FFmpegError(-1, "Nothing is buffered yet") }
+            return
+        }
+        clearStickyReadError()
+        growth?.source.looksAhead = true
+        defer { growth?.source.looksAhead = false }
+        if let disc {
+            // A place after the end is the last picture, as in a file: a DVD refuses it, and a Blu-ray stays where it is and says nothing.
+            let length = disc.layout.duration
+            try seekDisc { disc.seek(toSeconds: max(0, length > 0 ? min(seconds, length - 0.05) : seconds)) }
+            return
+        }
+        usesTimeline = !onFileClock && timeline?.wasReadThrough == true
+        runParts = nil
+        defer { runParts = nil }   // the packets looked at here are not the run
+        let target = FFmpeg.clampedInt64((seconds + startOffsetSeconds) * Double(AV_TIME_BASE))
+        // A target before the first video keyframe has no keyframe "at or before" it, and libavformat then
+        // jumps to a later one (transport streams: audio often starts before the first picture, and a
+        // broadcast file may hold a single GOP). Start over from the top instead.
+        if isUnindexedStream, let firstVideo = firstVideoStart, target <= firstVideo, (try? rewind()) != nil { return }
+        // The live end of a recording in progress: a jump looks at what is written, it does not wait for the writer's next key picture.
+        let growing = isUnindexedStream ? growth : nil
+        growing?.source.neverWaits = true
+        defer { if let growing { growing.source.neverWaits = false; Self.clearGrowthEOF(context) } }
+        if try seekOnTimeline(to: seconds) { return }
+        relabel = nil
+        if isChainedAudioOgg { try chainedSeek(to: seconds + startOffsetSeconds); return }
+        try seekAt(target)
+        try landOnKeyframe(target)
+        beginRelabel()
+        if dropsLeadingPictures, !isUnindexedStream { awaitsLanding = readVideoStream }
+    }
+
+    /// A read that the interrupt cut short (a session stopped while its reader was inside a read, or at the last buffer
+    /// of a small file) leaves AVIOContext with `error = AVERROR_EXIT` and `eof_reached` set, and a seek that stays inside
+    /// the buffered bytes does not clear either: every later read of the new session then fails with "Immediate exit
+    /// requested" although the interrupt is down. The caller has lowered the interrupt and no reader is running.
+    private func clearStickyReadError() {
+        guard !interrupt.isCancelled, let pb = context.pointee.pb else { return }
+        pb.pointee.error = 0
+        pb.pointee.eof_reached = 0
+    }
+
+    private func seekAt(_ target: Int64) throws {
+        let r = avformat_seek_file(context, -1, Int64.min, target, target, AVSEEK_FLAG_BACKWARD)
+        if r < 0 {
+            // Some demuxers only implement the older entry point.
+            try FFmpeg.check(av_seek_frame(context, -1, target, AVSEEK_FLAG_BACKWARD), "Seek failed")
+        }
+    }
+
+    /// The video stream whose pictures are held back until its next key picture (after a seek without an index).
+    private var heldUntilKey: Int?
+    /// The key picture a jump landed on (its stream and time), until the next one.
+    private var landedOn: (stream: Int, key: Int64)?
+    /// Set by readers that start a new decoder where they jump to (GIF export, converting): the leading pictures of an open
+    /// group are left out after every jump. The player's window does not set it: its decoder is already running and shows them.
+    var dropsLeadingPictures = false
+    /// The video stream whose first picture after a jump through an index names the key picture.
+    private var awaitsLanding: Int?
+
+    /// Holds the pictures of `stream` back until its next key picture (a jump that lands between key pictures).
+    func holdPicturesUntilKey(_ stream: Int) { heldUntilKey = stream }
+
+    /// The first video stream that is being read (cover art apart).
+    private var readVideoStream: Int? {
+        (0..<streamCount).first { index in
+            let s = stream(index)
+            return s.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO && activeStreams.contains(index)
+                && s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0
+        }
+    }
+
+    /// MPEG-TS has no index: libavformat bisects on packet timestamps and nearly always stops between two key pictures,
+    /// where a decoder outputs nothing until the next one. Reads on to that key picture: when it is not after the target,
+    /// playback starts there; otherwise tries earlier targets (1, 2, 4... s back) and finally the start of the file.
+    private func landOnKeyframe(_ target: Int64) throws {
+        guard isUnindexedStream, let video = readVideoStream else { return }
+        let until = Date().addingTimeInterval(3)
+        var back: Int64 = 0
+        var sawPicture = false
+        for _ in 0..<8 where Date() < until {
+            let (anyPicture, key) = nextKeyPicture(stream: video, until: until)
+            sawPicture = sawPicture || anyPicture
+            if let key, key <= target {
+                try seekAt(target - back)   // the look-ahead consumed packets: go back to them
+                heldUntilKey = video
+                return
+            }
+            back = back == 0 ? Int64(AV_TIME_BASE) : back * 2
+            if target - back <= (firstVideoStart ?? 0) { break }
+            try seekAt(target - back)
+        }
+        if sawPicture { try rewind() } else { try seekAt(target) }   // only sound is left there
+    }
+
+    private static let probeLimit = 4000
+
+    /// The time of a key picture that has one (program streams leave some without); nil for every other packet.
+    private static func keyPictureStamp(_ packet: Packet) -> Int64? {
+        let stamp = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
+        return packet.isKeyframe && stamp != REEL_AV_NOPTS_VALUE ? stamp : nil
+    }
+
+    /// Reads ahead (consuming packets): whether any picture of `stream` follows, and when the next key picture is shown
+    /// (AV_TIME_BASE units; nil when there is none within reach).
+    private func nextKeyPicture(stream: Int, until: Date) -> (any: Bool, key: Int64?) {
+        var any = false
+        for _ in 0..<Self.probeLimit {
+            guard case .packet(let p) = readPacket() else { break }
+            guard p.streamIndex == stream else { continue }
+            any = true
+            guard let stamp = Self.keyPictureStamp(p) else { if Date() < until { continue }; break }
+            return (true, av_rescale_q(stamp, timeBase(stream), AVRational(num: 1, den: Int32(AV_TIME_BASE))))
+        }
+        return (any, nil)
+    }
+}
+
+
+// MARK: - Discs
+
+extension Demuxer {
+    /// Moves a packet's timestamps onto the disc title's timeline (discs restart their clocks at every clip or VOB).
+    fileprivate func adjustForDisc(_ packet: Packet) {
+        guard let disc, let box = discBox else { return }
+        let p = packet.pointer
+        // Of several frames cut from one packet of the disc only the first says where it began. The others belong there too, not to
+        // what was read last, which at a join is already the next clip.
+        if p.pointee.pos >= 0 { discPositions[p.pointee.stream_index] = p.pointee.pos }
+        let position = p.pointee.pos >= 0 ? p.pointee.pos : discPositions[p.pointee.stream_index] ?? box.delivered
+        let offset = disc.timelineOffset(atBytePosition: position)
+        guard offset != 0 else { return }
+        let tb = stream(Int(p.pointee.stream_index)).pointee.time_base
+        guard tb.num > 0, tb.den > 0 else { return }
+        let ticks = FFmpeg.clampedInt64(offset * Double(tb.den) / Double(tb.num))
+        if p.pointee.pts != REEL_AV_NOPTS_VALUE { p.pointee.pts = p.pointee.pts &+ ticks }
+        if p.pointee.dts != REEL_AV_NOPTS_VALUE { p.pointee.dts = p.pointee.dts &+ ticks }
+    }
+
+    /// Moves the disc, then forgets everything FFmpeg had read from the old place.
+    fileprivate func seekDisc(_ move: () -> Bool) throws {
+        guard move() else { throw FFmpegError(-1, "Seek failed: the disc cannot go there") }
+        discPositions.removeAll()
+        avformat_flush(context)
+        if let io = discContext { DiscAVIO.discardBuffered(io) }
+    }
+}
+
+/// The pages of an Ogg file, read from their headers only.
+enum OggPages {
+    /// True when a logical stream starts after the data of another has begun: the file is several Ogg files in a row. A multiplexed file
+    /// (video and sound) starts all its streams at the top and is not a chain. Reads the headers with ordinary reads: a share that goes away then is an error,
+    /// where a mapped page that cannot be read ends the app.
+    static func isChained(_ url: URL, limit: Int64 = 2 << 30, cancelled: () -> Bool = { false }) -> Bool {
+        let file = Darwin.open(url.path, O_RDONLY)
+        guard file >= 0 else { return false }
+        defer { Darwin.close(file) }
+        var st = stat()
+        guard fstat(file, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Int64(st.st_size) <= limit else { return false }
+        var bytes = [UInt8](repeating: 0, count: 1 << 20)
+        var base: Int64 = 0, held = 0
+        var offset: Int64 = 0
+        var sawData = false
+        while !cancelled() {
+            if offset + 27 + 255 > base + Int64(held) { base = offset; held = max(0, pread(file, &bytes, bytes.count, offset)) }
+            let at = Int(offset - base)
+            guard held - at >= 27, bytes[at] == 0x4F, bytes[at + 1] == 0x67, bytes[at + 2] == 0x67, bytes[at + 3] == 0x53 else { return false }
+            if bytes[at + 5] & 0x02 != 0 { if sawData { return true } } else { sawData = true }
+            let segments = Int(bytes[at + 26])
+            guard held - at >= 27 + segments else { return false }
+            offset += Int64(27 + segments + bytes[at + 27..<at + 27 + segments].reduce(0) { $0 + Int($1) })
+        }
+        return false
+    }
+}

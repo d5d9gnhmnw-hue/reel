@@ -1,0 +1,66 @@
+import Foundation
+
+@MainActor
+extension HybridEngine {
+    var liveTimeline: LiveTimeline? { demuxer.liveTimeline }
+
+    /// The clock's own observer does not fire while it is stopped (paused), but the buffer goes on growing: tell the player a few times a second.
+    func startFollowTimer() {
+        guard demuxer.shift != nil || demuxer.growth != nil, followTimer == nil else { return }
+        followTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.isPlaying else { return }
+                self.delegate?.engine(self, timeDidChange: self.currentTime)
+            }
+        }
+    }
+
+    /// Playback ▸ Go to Live (a buffered stream) and Go to End (a file still being written): the newest picture there is.
+    func goToLiveEdge() {
+        guard let timeline = demuxer.liveTimeline else { return }
+        if demuxer.shift != nil {
+            seek(to: timeline.end)
+        } else {
+            seek(to: max(0, timeline.end - 0.5))
+        }
+        if !isPlaying { play() }
+    }
+
+    /// The "Time shift" and "Growing file" rows.
+    var sourceStatisticsRows: [PlaybackStatistics.Row] {
+        var rows: [PlaybackStatistics.Row] = []
+        if let shift = demuxer.shift {
+            rows.append(.init(label: "Time shift", value: ShiftText.summary(shift.store.readout(), playhead: currentTime, lostCount: shift.cursorLostCount)))
+        }
+        if let growth = demuxer.growth { rows.append(.init(label: "Growing file", value: growth.summary(playhead: currentTime))) }
+        if let sectors = demuxer.sectorSource {
+            rows.append(.init(label: "CD sectors", value: "\(sectors.sectorCount) sectors of 2352 bytes · \(ShiftText.bytes(sectors.deliveredBytes)) of MPEG data read · \(sectors.damagedSectors) damaged (replaced by empty data)"))
+        }
+        return rows
+    }
+}
+
+/// Plain-words text for the statistics row and `--shift-report`.
+enum ShiftText {
+    static func summary(_ r: ShiftReadout, playhead: Double, lostCount: Int = 0) -> String {
+        var parts = ["\(seconds(r.seconds)) held (\(bytes(r.bytesHeld)): \(bytes(r.memoryBytes)) in memory, \(bytes(r.diskBytes)) on disk)"]
+        let limit = r.maxSeconds >= 60 ? "\(Int(r.maxSeconds / 60)) min" : "\(Int(r.maxSeconds)) s"
+        parts.append("keeps up to \(limit) / \(bytes(r.maxBytes))")
+        parts.append("\(seconds(max(0, r.endTime - playhead))) behind live")
+        if r.diskFailed { parts.append("disk unavailable, memory only") }
+        if r.epochs > 0 { parts.append("\(r.epochs) restart\(r.epochs == 1 ? "" : "s") of the stream's clock") }
+        if lostCount > 0 { parts.append("playback position dropped off the start \(lostCount)×") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func seconds(_ s: Double) -> String {
+        s >= 90 ? String(format: "%d min %02d s", Int(s) / 60, Int(s) % 60) : String(format: "%.1f s", s)
+    }
+
+    static func bytes(_ n: Int64) -> String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        f.allowsNonnumericFormatting = false
+        return f.string(fromByteCount: n)
+    }
+}

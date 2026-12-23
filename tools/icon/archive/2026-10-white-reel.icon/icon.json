@@ -1,0 +1,180 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.8000,0.1100,0.5300,1.0000",
+          "extended-srgb:0.3800,0.0300,0.3600,1.0000"
+        ]
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "linear-gradient": [
+          "extended-srgb:0.4800,0.0700,0.4600,1.0000",
+          "extended-srgb:0.2000,0.0200,0.2600,1.0000"
+        ]
+      }
+    }
+  ],
+  "groups": [
+    {
+      "name": "Play",
+      "layers": [
+        {
+          "image-name": "play.svg",
+          "name": "Play",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              -6,
+              0
+            ]
+          },
+          "fill-specializations": [
+            {
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.4400,0.0600,0.3900,1.0000",
+                  "extended-srgb:0.2500,0.0000,0.2200,1.0000"
+                ]
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "linear-gradient": [
+                  "extended-srgb:0.3800,0.0400,0.3400,1.0000",
+                  "extended-srgb:0.2200,0.0000,0.2000,1.0000"
+                ]
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.0000,0.0000,0.0000,1.0000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "layer-color",
+        "opacity": 0.6
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.0
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "name": "Reel",
+      "layers": [
+        {
+          "image-name": "reel.svg",
+          "name": "Reel",
+          "glass": true,
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:1.0000,1.0000,1.0000,1.0000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:1.0000,0.9000,0.9800,1.0000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:1.3000,1.3000,1.3000,1.0000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.2
+      },
+      "specular": true,
+      "lighting": "individual"
+    },
+    {
+      "name": "Back",
+      "layers": [
+        {
+          "image-name": "back.svg",
+          "name": "Back",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          },
+          "opacity-specializations": [
+            {
+              "value": 0.75
+            },
+            {
+              "appearance": "tinted",
+              "value": 1.0
+            }
+          ],
+          "fill-specializations": [
+            {
+              "value": {
+                "solid": "extended-srgb:0.8600,0.5200,0.8600,1.0000"
+              }
+            },
+            {
+              "appearance": "dark",
+              "value": {
+                "solid": "extended-srgb:0.7900,0.4700,0.8300,1.0000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "extended-srgb:0.7200,0.7200,0.7200,1.0000"
+              }
+            }
+          ]
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.3
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.5
+      },
+      "specular": false,
+      "lighting": "individual"
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS"
+    ]
+  }
+}

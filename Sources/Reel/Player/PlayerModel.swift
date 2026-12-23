@@ -1,0 +1,1726 @@
+import AppKit
+import Foundation
+import Observation
+
+/// One window's playback state: which file, which engine, where we are, what
+/// the controls show. Owns the engine and relays its callbacks to the views.
+@MainActor
+@Observable
+final class PlayerModel: PlaybackEngineDelegate {
+    enum Status: Equatable {
+        case empty, loading, ready
+        case failed(String)
+    }
+
+    struct HUDMessage: Equatable {
+        var symbol: String
+        var text: String?
+    }
+
+    struct ExternalSubtitle: Identifiable, Equatable {
+        let id: String
+        let url: URL
+        let track: SubtitleTrack
+        /// What the menu shows instead of the file name (generated subtitles have no file beside the video).
+        var title: String? = nil
+        /// How the file's text was decoded (PlayerModel+SubtitleEncoding.swift); nil for tracks made on this Mac and picture formats.
+        var decoded: DecodedText? = nil
+        /// A track of a picture format found beside the video that has not been read yet: which track of the file it is.
+        var pendingStream: Int? = nil
+        /// The file as it was when its lines were read.
+        var stamp: SubtitleFileStamp? = nil
+        var name: String { title ?? url.lastPathComponent }
+        static func == (a: ExternalSubtitle, b: ExternalSubtitle) -> Bool { a.id == b.id }
+    }
+
+    let id = UUID()
+    private(set) var url: URL?
+    private(set) var info: MediaInfo?
+    private(set) var engine: (any PlaybackEngine)? {
+        didSet {
+            // The numbers belong to the engine that made them: another file's panel never shows the last file's, not even until the next refresh.
+            if oldValue !== engine, statistics != nil { statistics = nil }
+        }
+    }
+    private(set) var engineKind: EngineKind?
+    private(set) var status: Status = .empty
+    private(set) var isPlaying = false
+    /// The viewer (or the sleep timer) paused: Play/Pause shows Play, and a retry or a login opens the stream paused. Observed on
+    /// purpose: the other things `playIsWanted` reads (the engine's queues, the retry) cannot redraw a button.
+    var pausedByViewer = false
+    private(set) var currentTime: Double = 0 { didSet { refreshPlayheadMarks() } }
+    var duration: Double = 0
+    /// A live stream with a rewind buffer, or a file still being written (Shift/ and Growth/): what part of the timeline exists right now.
+    var liveTimeline: LiveTimeline?
+    @ObservationIgnored var lastTimelineRefresh = Date.distantPast
+    var naturalSize: CGSize = .zero
+    private(set) var audioTracks: [TrackOption] = []
+    private(set) var embeddedSubtitleTracks: [TrackOption] = []
+    private(set) var selectedAudioTrackID: String?
+    private(set) var selectedEmbeddedSubtitleID: String?
+    var chapters: [ChapterInfo] = [] { didSet { refreshPlayheadMarks() } }
+    var externalSubtitles: [ExternalSubtitle] = []
+    private(set) var activeExternalSubtitleID: String?
+    private(set) var activeCues: [SubtitleCue] = []
+    /// The second subtitle track, drawn at the same time (PlayerModel+SecondSubtitle.swift), and what is on screen of it now.
+    var second = SecondSubtitleState()
+    var secondCues: [SubtitleCue] = []
+    /// Subtitles made on this Mac from the sound (PlayerModel+GeneratedSubtitles.swift).
+    var generated = GeneratedSubtitlesState()
+    /// Subtitles ▸ Export Captions… (PlayerModel+CaptionExport.swift).
+    var captionExportState = CaptionExportState()
+    var captionExportCancel: CaptionExportCancel?
+    @ObservationIgnored var generationTask: Task<Void, Never>?
+    @ObservationIgnored var generationToken = 0
+    /// The complete list that was in the window when a new run started, and how many subtitle picks the viewer had made by then.
+    @ObservationIgnored var generationPrevious: (cues: [GeneratedCue], language: String?)?
+    @ObservationIgnored var generationPicksAtStart = 0
+    @ObservationIgnored var subtitlePickCount = 0
+    @ObservationIgnored var speechTranscriber: any SpeechTranscribing = GuardedSpeechTranscriber(SystemSpeechTranscriber())
+    @ObservationIgnored var generatedStore: GeneratedSubtitleStore = .shared
+    /// The language sheet of Subtitles ▸ Generate Subtitles….
+    var showsGenerateSheet = false
+    /// Subtitles ▸ Find Subtitles Online… (PlayerModel+OnlineSubtitles.swift).
+    var showsOnlineSearch = false
+    var online = OnlineSubtitleState()
+    @ObservationIgnored var onlineEnv = OnlineSubtitleEnvironment()
+    /// Subtitles translated on this Mac (PlayerModel+TranslatedSubtitles.swift).
+    var translated = TranslatedSubtitlesState()
+    @ObservationIgnored var translationTask: Task<Void, Never>?
+    @ObservationIgnored var translationToken = 0
+    @ObservationIgnored var translationInterrupt: IOInterruptToken?
+    @ObservationIgnored var translationPrevious: TranslatedSubtitlesState.Track?
+    @ObservationIgnored var translationPicksAtStart = 0
+    /// The pick count when a chained translation (generate first, then translate) was asked for; the owner's picks in between stay.
+    @ObservationIgnored var translationChainPicks: Int?
+    @ObservationIgnored var subtitleTranslator: any SubtitleTranslating = GuardedSubtitleTranslator(SystemSubtitleTranslator())
+    /// The sheet of Subtitles ▸ Translate Subtitles….
+    var showsTranslateSheet = false
+    /// Subtitles lined up with the sound (PlayerModel+SubtitleSync.swift).
+    var subtitleSync = SubtitleSyncState()
+    /// The correction of the selected subtitle's cue times, found by Sync Subtitles to Sound: a cue stated at c shows at
+    /// rate * c + shift + delay on the video's clock, where `delay` is the viewer's own (Subtitles menu, within a minute either way) and the shift
+    /// is part of the correction (up to ten minutes). Both are 1 and 0 when nothing is synced.
+    var subtitleRate = 1.0
+    var subtitleShift = 0.0
+    /// This video's bookmarks, in time order (PlayerModel+Bookmarks.swift), the code they are stored under, and whether that code has been worked out.
+    var bookmarks: [Bookmark] = [] { didSet { refreshPlayheadMarks() } }
+    /// What the clock is at, as the menus show it: stored, and written only when it changes, so the menu bar and the lyrics are not
+    /// built again 30 times a second (see `refreshPlayheadMarks`).
+    private(set) var currentChapterIndex: Int?
+    /// The bookmark Remove Bookmark would take away.
+    private(set) var bookmarkAtPlayhead: Bookmark?
+    /// The synced lyrics line at the playhead.
+    private(set) var lyricLine: Int?
+    @ObservationIgnored var bookmarkKey: String?
+    var bookmarksReady = false
+    /// The small sheets of Playback ▸ Go to Time… and Add Bookmark with Name….
+    var showsGoToTime = false
+    var showsBookmarkName = false
+    /// A translation carried over from the last episode that found a sync running: it starts when the sync's turn ends.
+    @ObservationIgnored var carriedTranslationAfterSync: (source: String, target: String, generation: Int)?
+    /// Whether the language spoken in this video has a speech model on this Mac (checked when a file opens).
+    var syncLanguage = SyncLanguageState.unknown
+    /// Seconds between asks while the speech service does not answer (tests shorten it).
+    var syncLanguageRetryDelay = 15.0
+    /// The ids of the subtitle files found beside this video, in name order, and the one the last episode's choice names (PlayerModel+Sidecars.swift).
+    @ObservationIgnored var sidecarOrder: [String] = []
+    @ObservationIgnored var carriedSidecarID: String?
+    @ObservationIgnored var sidecarLanguages: [String: String] = [:]
+    /// The sheet of Subtitles ▸ Sync Subtitles to Sound….
+    var showsSyncSheet = false
+    @ObservationIgnored var syncTask: Task<Void, Never>?
+    @ObservationIgnored var syncToken = 0
+    /// Counts model checks; only the newest one may set `syncLanguage` (an older answer about another sound track must not replace it).
+    @ObservationIgnored var syncLanguageCheck = 0
+    @ObservationIgnored var syncRunningKey: String?
+    @ObservationIgnored var syncInterrupt: IOInterruptToken?
+    private(set) var hud: HUDMessage?
+    /// Retries, stall watcher and title observer of a network source (PlayerModel+Network.swift).
+    @ObservationIgnored var networkPlayback = NetworkPlayback()
+    /// The sleep timer's fade: the share of the viewer's volume that is audible (1 = all of it). The volume setting itself is never touched.
+    var sleepFade = 1.0 { didSet { if sleepFade != oldValue { engine?.volume = handOverVolume } } }
+    /// The last minute of a sleep timer, after a key or click: "Keep Watching" is on offer.
+    var sleepOfferVisible = false
+    /// Skip Intro / Recap / Credits (see PlayerModel+SkipMarkers.swift): what the pill shows now, and the skip the Playback menu can do.
+    var skipPill: SkipPillContent?
+    var skipOffer: SkipOffer?
+    @ObservationIgnored var skipTracker = SkipMarkerTracker()
+    @ObservationIgnored var skipMarkerCache: (chapters: [ChapterInfo], duration: Double, markers: [Int: SkipMarker])?
+    @ObservationIgnored var skipRefreshTimer: Timer?
+    /// The clock the pill's timing reads (tests move it).
+    @ObservationIgnored var skipClock: () -> Date = Date.init
+    /// The engine's reason Night Mode / Dialogue Boost cannot change this video's sound (nil when they can).
+    private(set) var enhancementEngineNote: String?
+    private(set) var loadGeneration = 0 { didSet { stopSubtitleReads() } }
+    /// The reads of a whole subtitle track that are under way, one per use, so that each can be stopped.
+    @ObservationIgnored var subtitleReads: [String: IOInterruptToken] = [:]
+    var playlist = Playlist() { didSet { playlistDidChange() } }
+    /// The rows of the playlist search, kept between the panel's several asks in one drawing.
+    @ObservationIgnored let visibleRows = VisiblePlaylistRows()
+    /// What the playlist panel lists (all rows, or the search's rows worked out in the background); see PlaylistRows.swift.
+    @ObservationIgnored let panelRows = PlaylistPanelRows()
+    /// The media files next to the opened one, in Finder order, kept out of the playlist (the setting "queue the following
+    /// files" is off) so Previous and Next can still step through the folder. See PlayerModel+FolderWalk.swift.
+    var folderWalk: [URL] = []
+    /// The playlist panel: shown or not, selected rows, keyboard focus (see PlayerModel+Playlist.swift).
+    var listPanel = PlaylistPanelState() { didSet { panelRows.update(items: playlist.items, filter: listPanel.filter) } }
+    /// The transcript panel (PlayerModel+Transcript.swift); it and the playlist share the trailing slot.
+    let transcript = TranscriptPanel()
+    /// 360 / 3D: what the file says, what the viewer chose, where they look (Engine/Projection).
+    let projection = ProjectionController()
+    /// Tags, picture, lyrics and CUE sheet of the music file that is playing (Music/PlayerModel+Music.swift).
+    var music = MusicState() { didSet { refreshPlayheadMarks() } }
+    var loopEnabled = false
+    /// Command-line options this window was opened with (CommandLine/LaunchSession.swift); nil for an ordinary window.
+    var launchSession: LaunchSession?
+    /// A–B loop markers (see PlayerModel+Loop.swift).
+    var abLoop = ABLoop()
+    /// Timeline hover preview and its generator (see PlayerModel+Loop.swift).
+    var hoverThumbnail: CGImage?
+    var thumbnailProvider: ThumbnailProvider?
+    /// Snapshot gate only: shows the hover preview at this timeline fraction without a pointer.
+    var pinnedHoverFraction: Double?
+    var controlsVisible = true { didSet { if controlsVisible != oldValue { refreshSkipMarkers() } } }
+    var isHoveringControls = false
+    /// The pointer is over the open side panel (set with `panelHoverChanged`).
+    @ObservationIgnored var sidePanelHovered = false
+    var isScrubbing = false { didSet { refreshPlayheadMarks() } }
+    var scrubTime: Double = 0 { didSet { refreshPlayheadMarks() } }
+    var isFullScreen = false
+    /// The window is the mini player (View ▸ Mini Video Player). Set by PlayerWindowController.
+    var isMiniPlayer = false
+    /// One of the player window's own sheets is up or coming up.
+    var anySheetShown: Bool {
+        showsMediaInfo || showsGenerateSheet || showsTranslateSheet || showsSyncSheet || showsOnlineSearch || showsGoToTime || showsCaptureSheet || showsStreamSheet || showsBookmarkName
+    }
+    /// A sheet that was closed with the keyboard leaves no mouse movement behind: the countdown to hide the controls starts again here.
+    var isPresentingSheet = false { didSet { if oldValue, !isPresentingSheet { scheduleHide() } } }
+    /// The DVD menu on screen (buttons, selection); empty for everything else. See PlayerModel+DiscMenu.swift.
+    var discMenu = DVDMenuState()
+    /// The disc stream of the demuxer that plays (not a preview's or a conversion's). See PlayerModel+Disc.swift.
+    @ObservationIgnored weak var playingDiscStream: DiscStream?
+    /// Whether the open address is a disc, looked up once per open: the Disc menu asks many times each time it is built.
+    @ObservationIgnored var discLookup: (url: URL, source: DiscSource?)?
+    /// The open under way whose drive has not answered yet. See PlayerModel+DriveWait.swift.
+    @ObservationIgnored var driveWait: DriveWait?
+    /// A live source in this window (camera, capture card, microphone, screen); nil for a file. See PlayerModel+Live.swift.
+    var live: LiveSession?
+    /// File ▸ Open Other ▸ Capture Device… and Playback ▸ Stream to Network… (the sheets, and the stream this window sends).
+    var showsCaptureSheet = false
+    var showsStreamSheet = false
+    @ObservationIgnored let streamState = StreamWindowState()
+    /// Controls in the player window that have keyboard focus right now (see AccessibilitySupport.swift).
+    private(set) var focusedControls: [String: ControlFocusKind] = [:]
+    var showsMediaInfo = false
+    /// File ▸ Edit Details… opens Media Info with the editor already showing (Metadata/MediaInfoExtras.swift).
+    var editsDetailsOnOpen = false
+    /// The file Edit Details has open for editing right now. While it is set, no hand-over to a next track is prepared, so the track under edit
+    /// can neither end into one nor be left behind it.
+    var detailsEditingURL: URL?
+    /// What the last look at the open file said about editing it, and the look under way (Metadata/DetailsEditRefusals.swift).
+    var editFileCheck: EditFileCheck?
+    @ObservationIgnored var editFileCheckPending: EditFileCheck.Key?
+    var showsStatistics = false { didSet { updateStatisticsTimer() } }
+    /// Set by the window that shows this model (tests replace it).
+    @ObservationIgnored var windowCanBeSeen: () -> Bool = { true }
+    private(set) var statistics: PlaybackStatistics?
+    private(set) var system: SystemMonitor.Sample?
+    private let monitor = SystemMonitor()
+    private var statisticsTimer: Timer?
+    /// How many readouts have been taken (tests).
+    @ObservationIgnored private(set) var statisticsSampleCount = 0
+
+    /// A seam for `--hdr-ui-report` and the tests: puts readouts and times on screen without an engine.
+    func showSampleReadouts(statistics: PlaybackStatistics?, system: SystemMonitor.Sample?, time: Double, duration: Double) {
+        self.statistics = statistics
+        self.system = system
+        currentTime = time
+        self.duration = duration
+    }
+    weak var windowController: PlayerWindowController?
+    /// The Edit Details sheet open over this window, so that closing the window ends its work.
+    @ObservationIgnored weak var detailsEditor: EditDetailsModel?
+
+    let preferences: Preferences
+    var pendingPlay = false
+    /// The engine reported the end of the file; Play must start over even if the clock stopped short of `duration`.
+    var reachedEnd = false
+    /// The file ended while the timeline was being dragged.
+    @ObservationIgnored private var endedWhileScrubbing = false
+    @ObservationIgnored private var lastPlaceSave = Date.distantPast
+    /// How often a playing file's place is written. Tests shorten it.
+    nonisolated(unsafe) static var placeSaveInterval: TimeInterval = 30
+    var pendingSeek: Double?
+    /// A saved place behind the length a recording gives for itself. It is kept until the recording has been read through and its true length is known
+    /// (TimelineMap.swift): then playback goes there, unless the viewer has gone somewhere else meanwhile.
+    @ObservationIgnored private var awaitedPlace: Double?
+    /// Where the native engine stopped when the extended one takes over. Unlike a resume point it applies at any position:
+    /// the 5 s floor and the last-10-seconds rule of resuming are about old sessions, not a file playing right now.
+    var fallbackSeek: Double?
+    /// The window is gone (nothing may be opened in this player any more).
+    @ObservationIgnored private(set) var hasShutDown = false
+    private var triedExtendedFallback = false
+    private var hideTimer: Timer?
+    private var hudTimer: Timer?
+    private var lastScrubSeek = Date.distantPast
+    // Remembered track choices (see TrackMemory.swift).
+    var rememberedForFile: RememberedTracks?
+    /// Equalizer, stereo mode, Normalize Volume, output device and pass-through for this window (PlayerModel+AudioStage.swift).
+    @ObservationIgnored lazy var audioStage = AudioStageCoordinator(model: self)
+    /// Subtitle and audio timing offsets in seconds, positive = later (see PlayerModel+Timing.swift).
+    var subtitleDelay = 0.0
+    var audioDelay = 0.0
+    /// How surround sound is folded for this video, and the extra audio delay of the output device it plays on (PlayerModel+AudioChoices.swift).
+    var downmixMode = DownmixMode.automatic
+    var deviceAudioDelay = 0.0
+    /// The picture variant chosen from an HLS master playlist (a stream index); nil is Automatic, the best one offered.
+    var videoVariantChoice: Int?
+    @ObservationIgnored var audioDelayTask: Task<Void, Never>?
+    /// How the picture sits in the window (see PlayerModel+Framing.swift); Fit for every new video.
+    var framing = Framing()
+    /// The Video menu: picture adjustments, rotation, flips, crop, deinterlacing (see PlayerModel+Video.swift); neutral for every new video.
+    var look = VideoLook()
+    /// What Crop ▸ Remove Black Bars is doing or last said.
+    var barDetection = BarDetectionState.idle
+    @ObservationIgnored var barDetectionTask: Task<Void, Never>?
+    @ObservationIgnored var pausedRefreshTask: Task<Void, Never>?
+    @ObservationIgnored var rememberVideoTask: Task<Void, Never>?
+    var userPickedAudio = false
+    var userPickedSubtitle = false
+    private var audioChoicesApplied = false
+    private var subtitleChoicesApplied = false
+    /// The language preference picked an embedded subtitle; sidecar files must not take over afterwards.
+    var subtitleChosenByPreference = false
+    /// Why the subtitle track that is showing was chosen without the viewer's pick (the Subtitles menu says it); nil after any pick of their own.
+    var subtitleWhy: SubtitleWhy?
+    /// The viewer's own audio and subtitle picks, carried to the extended engine when the native one gives up mid-play
+    /// (track ids differ between the engines, so they are matched by language and title like a remembered pick).
+    private var carriedAudioChoice: TrackChoice?
+    private var carriedSubtitleChoice: TrackChoice?
+    /// What the previous episode from this folder left behind (SeriesMemory.swift), what of it this file took, and whether that was said.
+    var seriesCarry: SeriesChoices?
+    var seriesCarried = SeriesMatching.Carried()
+    /// Set by Next and Previous (and the automatic move to the next file) for the one open that follows: the file belongs to the same run as the last.
+    var openedAsNext = false
+    /// +1 / -1 while the open that is under way was reached by Next / Previous (or the automatic move to the next file), 0 when the viewer chose the file.
+    /// A file reached that way which cannot be opened is skipped (`failedToOpen`).
+    private(set) var openStep = 0
+    var pendingStep = 0
+    private var skipsInARow = 0
+    /// The engine that is fading out under a crossfade: the window's next shutdown leaves it playing (Music/PlayerModel+MusicQueue.swift).
+    @ObservationIgnored var crossfadeOut: (any PlaybackEngine)?
+    /// Tests: holds an open back before it takes effect (a slow share), and looks at an engine the moment a hand-over adopts it.
+    @ObservationIgnored var openHoldForTests: (@Sendable () async -> Void)?
+    @ObservationIgnored var adoptionProbeForTests: ((any PlaybackEngine) -> Void)?
+    var seriesAnnounced = false
+    var applyingSeriesRate = false
+    /// Gestures (PlayerModel+Gestures.swift): what a scroll, pinch or swipe in progress started from, and the parts of the window that own their own scrolling.
+    var gestureRuntime = GestureRuntime()
+    /// Counts opens, so a gesture that began on the previous file can tell.
+    var gestureEpoch = 0
+    var gestureBlockers = Set<String>()
+    /// Seeks sent to the engine while a drag or a gesture scrubs (tests count them; at most one per throttle interval).
+    private(set) var liveSeekCount = 0
+    private var lastNowPlayingUpdate = Date.distantPast
+    /// Aborts a connect or probe still in flight when the user moves on.
+    private var pendingInterrupt: IOInterruptToken?
+
+    init(preferences: Preferences? = nil) {
+        let prefs = preferences ?? Preferences.shared
+        self.preferences = prefs
+        volume = prefs.volume
+        showsStatistics = prefs.showStatistics
+        transcript.width = CGFloat(prefs.transcriptWidth)
+        transcript.isShown = prefs.transcriptShown
+        projection.rememberChoices = { prefs.rememberTracks }
+        titlesObserver = NotificationCenter.default.addObserver(forName: PlaylistMetadata.titlesChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { guard let self else { return }; self.panelRows.titlesChanged(items: self.playlist.items, filter: self.listPanel.filter) }
+        }
+    }
+
+    @ObservationIgnored private var titlesObserver: NSObjectProtocol?
+    deinit { if let titlesObserver { NotificationCenter.default.removeObserver(titlesObserver) } }
+
+    // MARK: - Statistics overlay
+
+    func toggleStatistics() { showsStatistics.toggle() }
+
+    private func updateStatisticsTimer() {
+        statisticsTimer?.invalidate()
+        statisticsTimer = nil
+        guard showsStatistics else { statistics = nil; system = nil; engine?.releaseStatistics(); return }
+        _ = monitor.sample()   // primes the delta counters
+        sampleStatistics()
+        statisticsTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Nothing to show in an empty window. A window nobody can see is handled in sampleStatistics, which also lets the counter go.
+                guard let self, self.engine != nil else { return }
+                self.sampleStatistics()
+            }
+        }
+    }
+
+    private func sampleStatistics() {
+        // A minimized or hidden window shows nobody anything: nothing is read, so nothing is counted for it.
+        guard windowCanBeSeen() else { engine?.releaseStatistics(); return }
+        statisticsSampleCount += 1
+        system = monitor.sample()
+        statistics = engine?.statistics()
+        if let engine, statistics != nil { statistics?.sourceRows = engine.sourceStatisticsRows + opticalStatisticsRows }
+        statistics?.audioStageRows = audioStage.statisticsRows() + streamChoiceStatisticsRows
+        statistics?.audioDelayLine = audioDelayStatistics
+        statistics?.videoVariant = variantStatistics
+    }
+
+    // MARK: - Derived state
+
+    var hasMedia: Bool { engine != nil }
+    /// Play and Pause also work while a file or address is still being opened (the menu, the media keys, scripts).
+    var canPlayPause: Bool { hasMedia || status == .loading }
+    /// View ▸ Actual Size, Half Size, Double Size and Fit to Screen: they resize the window around the picture.
+    var canResizeWindow: Bool { hasMedia && !isAudioOnly && naturalSize.width > 0 && !isFullScreen }
+    /// Playback ▸ Previous Frame / Next Frame.
+    var canStepFrames: Bool { hasMedia && !isAudioOnly && live == nil }
+    /// View ▸ Picture in Picture.
+    var canPictureInPicture: Bool { hasMedia && !isAudioOnly && live == nil }
+    var title: String { live?.title ?? Self.streamTitle(for: url) ?? url.flatMap { OpticalTitles.shared.title(for: $0) } ?? info?.displayTitle ?? url?.deletingPathExtension().lastPathComponent ?? "Reel" }
+    var displayTime: Double { isScrubbing ? scrubTime : currentTime }
+    var remainingTime: Double { max(0, duration - displayTime) }
+    var progress: Double { duration > 0 ? min(1, max(0, displayTime / duration)) : 0 }
+    var isAudioOnly: Bool { live?.isAudioOnly ?? info?.isAudioOnly ?? false }
+    var usesHardwareDecoding: Bool? { engine?.usesHardwareDecoding }
+    var decoderDescription: String { engine?.decoderDescription ?? "" }
+
+    var subtitleTracks: [TrackOption] {
+        embeddedSubtitleTracks + externalSubtitles.map { TrackOption(id: "ext:\($0.id)", title: $0.name) }
+    }
+
+    var selectedSubtitleTrackID: String? {
+        if let activeExternalSubtitleID { return "ext:\(activeExternalSubtitleID)" }
+        return selectedEmbeddedSubtitleID
+    }
+
+    private func refreshPlayheadMarks() {
+        let chapter = ChapterList.index(at: displayTime, in: chapters)
+        if chapter != currentChapterIndex { currentChapterIndex = chapter }
+        let bookmark = BookmarkList.atOrBefore(displayTime, in: bookmarks)
+        if bookmark != bookmarkAtPlayhead { bookmarkAtPlayhead = bookmark }
+        let line = music.lyrics?.currentLine(at: displayTime)
+        if line != lyricLine { lyricLine = line }
+    }
+
+    var rate: Float = 1 {
+        didSet {
+            engine?.rate = rate
+            if rate != oldValue { NowPlayingController.shared.update(for: self) }
+            if rate != oldValue { flash(symbol: rate > 1 ? "forward" : (rate < 1 ? "backward" : "speedometer"), text: Self.rateLabel(rate)) }
+            if rate != oldValue, !applyingSeriesRate { recordSeriesSpeed() }
+            if rate != oldValue { rememberBookSpeed() }
+        }
+    }
+
+    /// The volume goes from 0 to 200 %: up to 100 % it is the system's own volume for the player, above it the boost (see AudioDynamics).
+    nonisolated static let maxVolume = AudioDynamicsDefaults.maxVolumeBoost
+    /// Within one percent of 100 % counts as 100 %: a mouse cannot drop the slider on the mark, and a hair above it would install the boost
+    /// (and restart the sound) while the slider still read "100 percent".
+    nonisolated static func clampedVolume(_ value: Double) -> Double {
+        guard value.isFinite else { return 1 }
+        let clamped = min(maxVolume, max(0, value))
+        return abs(clamped - 1) < 0.01 ? 1 : clamped
+    }
+    /// The loudest level this window can reach: 100 % where the engine found it cannot add gain (streams the system's player gives no
+    /// audio track of); the remembered level above that is kept for the next video.
+    var volumeCeiling: Double { enhancementEngineNote == nil ? Self.maxVolume : 1 }
+    /// The level the viewer hears and sees: the setting, held to what this window can do.
+    var effectiveVolume: Double { min(volume, volumeCeiling) }
+
+    var volume: Double {
+        didSet {
+            let clamped = Self.clampedVolume(volume)
+            if clamped != volume { volume = clamped; return }
+            engine?.volume = handOverVolume
+            preferences.volume = volume
+            if volume > 0, isMuted { isMuted = false }
+        }
+    }
+
+    var isMuted = false {
+        didSet {
+            engine?.isMuted = isMuted
+            handOverEngines.forEach { $0.isMuted = isMuted }
+        }
+    }
+
+    nonisolated static func rateLabel(_ rate: Float) -> String {
+        let text = rate == rate.rounded() ? String(format: "%.0f", rate) : String(format: "%.2f", rate).replacingOccurrences(of: "0+$", with: "", options: .regularExpression)
+        return "\(text)×"
+    }
+
+    // MARK: - Opening
+
+    /// `word`: what the drive has said about the file already. Without it the drive is asked, in the background: one that is awake answers at once and the open
+    /// goes on in this turn; for one that takes its time the window shows its opening state and the open goes on when the answer is there (`driveWait`).
+    func open(_ requested: URL, playlist: Playlist? = nil, autoplay: Bool = true, word: DriveWord? = nil) {
+        let requested = requested.ownAddress
+        let look: FileLook?
+        var question: (any DriveQuestion)?, own: DriveAnswer<FileLook>?
+        switch word {
+        case .known(let known)?: look = known
+        case .pending(let asked)?: look = nil; question = asked
+        case nil where !requested.isFileURL || isPrepared(requested): look = FileLook(plain: requested)
+        case nil:
+            let answer = DriveQuestions.ask(about: requested.path) { FileLook.of(requested) }
+            look = answer.now()
+            if look == nil { own = answer; question = answer }
+        }
+        if let cue = look?.cue { openCue(cue, autoplay: autoplay); return }
+        // A Finder alias is a small file that points at the media; play what it points at.
+        // A login typed into a network address moves into the vault; nothing that is kept or shown carries it (Network/).
+        var url = NetworkLogin.adopt(look?.url ?? requested)
+        let listBefore = self.playlist, asNext = openedAsNext
+        let preparedOpen = takePreparedOpen(for: url)
+        openStep = pendingStep
+        pendingStep = 0
+        if openStep == 0 { skipsInARow = 0 }
+        shutdownEngine(savePosition: true)
+        if let question {
+            driveWait = DriveWait(question: question, requested: requested, given: playlist != nil, before: listBefore, asNext: asNext)
+            discLookup = (url, nil)
+        } else {
+            // A whole disc resumes at the title it was left at; the title it plays is remembered for next time.
+            if let resume = discResumeTarget(for: url, look: look) { url = resume }
+            noteDiscOpened(url, look: look)
+        }
+        discMenu = DVDMenuState()
+        playingDiscStream = nil
+        loadGeneration += 1
+        enhancementEngineNote = nil
+        SleepTimer.shared.videoDidLoad(in: self)
+        self.url = url
+        hasShutDown = false
+        RecordingRegistry.shared.playerLeft(self)
+        networkWillOpen(url)
+        info = nil
+        status = .loading
+        currentTime = 0
+        duration = 0
+        naturalSize = .zero
+        chapters = []
+        audioTracks = []
+        embeddedSubtitleTracks = []
+        externalSubtitles = []
+        sidecarOrder = []
+        carriedSidecarID = nil
+        sidecarLanguages = [:]
+        activeExternalSubtitleID = nil
+        activeCues = []
+        resetSecondSubtitle()
+        resetGeneratedSubtitles()
+        resetTranslatedSubtitles()
+        resetSubtitleSync()
+        dropOnlineSearch()
+        EndOfPlaylistAction.shared.windowMovedOn(self)
+        loadBookmarks()
+        resetMusic(for: url)
+        abLoop.clear()
+        resetSkipMarkers()
+        triedExtendedFallback = false
+        cancelVideoWork()
+        reachedEnd = false
+        userPickedAudio = false
+        userPickedSubtitle = false
+        audioChoicesApplied = false
+        subtitleChoicesApplied = false
+        subtitleChosenByPreference = false
+        subtitleWhy = nil
+        carriedAudioChoice = nil
+        carriedSubtitleChoice = nil
+        rememberedForFile = preferences.rememberTracks ? preferences.rememberedTracks(for: url) : nil
+        loadSeriesCarry(for: url)
+        loadRememberedTiming(rememberedForFile)
+        loadRememberedDownmix(rememberedForFile)
+        videoVariantChoice = nil
+        loadRememberedFraming(rememberedForFile)
+        loadRememberedVideo(rememberedForFile)
+        loadSeriesSpeed()
+        // A scrub still in progress belongs to the previous file; it must not seek this one.
+        isScrubbing = false
+        endedWhileScrubbing = false
+        lastPlaceSave = Date()
+        resetGestures()
+        pendingPlay = autoplay
+        pendingSeek = preferences.resumePlayback ? preferences.savedPosition(for: url) : nil
+        if let launchSession { pendingSeek = launchSession.resumePosition(saved: pendingSeek) }
+        let opened = url
+        onceTheDriveAnswers { LibraryHistory.shared.noteOpened(opened) }
+        fallbackSeek = nil
+        controlsVisible = true
+        adoptPlaylist(playlist, for: url)
+        driveWait?.items = self.playlist.items
+        windowController?.updateTitle()
+        if question == nil { readFile(url, prepared: preparedOpen) } else if let own { waitForDrive(own) }
+    }
+
+    /// The background part of an open: reads the file's head and starts the engine that suits it.
+    func readFile(_ url: URL, prepared preparedOpen: (demuxer: Demuxer, info: MediaInfo)? = nil) {
+        let generation = loadGeneration
+        pendingInterrupt?.cancel()
+        let interrupt = IOInterruptToken()
+        pendingInterrupt = interrupt
+        let shiftPolicy = ShiftPolicy.fromSettings()
+        let followPolicy = !url.isFileURL ? false : GrowthFollower.isEnabled
+        let openHold = openHoldForTests
+        let wantedSidecar = SubtitleSidecars.Wanted(series: seriesCarry?.subtitle, preferred: preferences.preferredSubtitleLanguage)
+        Task.detached(priority: .userInitiated) { [preferences] in
+            await openHold?()
+            // Opening can block (network connect, slow disk, probe decode); never on the main thread.
+            let probe = preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy); o.demuxer.joinTimeline(); return o }
+            let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.pendingInterrupt = nil
+                switch probe {
+                case .success(let opened):
+                    let sidecars = SubtitleSidecars.ordered(found, wanted: wantedSidecar)
+                    self.noteSidecars(found, first: sidecars.first)
+                    self.start(with: opened.info, demuxer: opened.demuxer)
+                    self.loadSidecars(sidecars)
+                    self.loadSavedGeneratedSubtitles()
+                    self.loadSavedTranslatedSubtitles()
+                    self.refreshSyncLanguage()
+                case .failure(let error):
+                    if self.networkOpenFailed(error, url: url) { return }
+                    // FFmpeg could not read it; AVFoundation gets a chance before giving up.
+                    if (url.isFileURL && self.discSource == nil) || url.scheme?.hasPrefix("http") == true {
+                        self.triedExtendedFallback = true
+                        self.startEngine(kind: .native, info: nil)
+                    } else {
+                        self.failedToOpen(error.localizedDescription)
+                    }
+                }
+            }
+        }
+    }
+
+    /// A live source takes the window (see PlayerModel+Live.swift for the callers): the same resets as opening a file, then the live engine.
+    func startLiveSource(_ liveEngine: LiveEngine, session: LiveSession) {
+        networkShutdown()   // a stream that was waiting to reconnect is over; its wait must not hold Play back
+        dropAdoptedTrack()
+        shutdownEngine(savePosition: true)
+        loadGeneration += 1
+        enhancementEngineNote = nil
+        SleepTimer.shared.videoDidLoad(in: self)
+        url = nil
+        RecordingRegistry.shared.playerLeft(self)
+        info = nil
+        live = session
+        pausedByViewer = false
+        status = .loading
+        currentTime = 0
+        duration = 0
+        naturalSize = .zero
+        chapters = []
+        audioTracks = []
+        embeddedSubtitleTracks = []
+        externalSubtitles = []
+        activeExternalSubtitleID = nil
+        activeCues = []
+        resetGeneratedSubtitles()
+        resetTranslatedSubtitles()
+        resetSubtitleSync()
+        dropOnlineSearch()
+        EndOfPlaylistAction.shared.windowMovedOn(self)
+        bookmarks = []
+        bookmarkKey = nil
+        bookmarksReady = false
+        abLoop.clear()
+        resetSkipMarkers()
+        reachedEnd = false
+        rememberedForFile = nil
+        seriesCarry = nil
+        isScrubbing = false
+        resetGestures()
+        pendingPlay = true
+        pendingSeek = nil
+        fallbackSeek = nil
+        controlsVisible = true
+        rate = 1
+        liveEngine.delegate = self
+        liveEngine.volume = Float(min(1, volume * sleepFade))
+        liveEngine.isMuted = isMuted
+        engine = liveEngine
+        engineKind = .extended
+        liveEngine.load()
+        windowController?.updateTitle()
+    }
+
+    private func start(with info: MediaInfo, demuxer: Demuxer?) {
+        self.info = info
+        attachDiscMenu(demuxer?.disc)
+        // The disc is open now, so which of its titles is the main one is known.
+        if demuxer?.disc != nil { loadBookmarks() }
+        // A subtitle file (or any file with neither picture nor sound) opens without an error but has nothing to play.
+        if info.primaryVideo == nil, info.audioStreams.isEmpty {
+            failedToOpen("No video or audio found in this file")
+            return
+        }
+        var kind = networkEngineKind(EngineSelector.choose(for: info, mode: preferences.engineMode, needsPicturePipeline: look.activePicture != nil && Self.pictureStageSupports(info)), info: info)
+        // A disc is a byte stream only the extended engine's demuxer can read (the disc layer feeds it); AVFoundation cannot open a disc folder,
+        // whatever Settings ▸ Video says.
+        if demuxer?.disc != nil { kind = .extended }
+        startEngine(kind: kind, info: info, demuxer: demuxer)
+    }
+
+    /// Clearings of this window's earlier layers that are still going on; the next extended file waits for these, and only these.
+    private var closedLayerClearings: Set<Int> = []
+    /// Tests: how many clearings this window still remembers.
+    var closedClearingCount: Int { closedLayerClearings.count }
+
+    private func startEngine(kind: EngineKind, info: MediaInfo?, demuxer: Demuxer? = nil) {
+        guard let url else { return }
+        if let prepared = music.gapless.adopted, prepared.url == url {
+            // Gapless / crossfade: the next track's engine is already loaded and playing (or about to); take it over without a restart.
+            music.gapless.adopted = nil
+            let engine = prepared.engine
+            engine.delegate = self
+            engine.volume = handOverVolume
+            engine.isMuted = isMuted
+            engine.rate = rate
+            engine.setAudioEnhancement(night: preferences.nightMode, dialogue: preferences.dialogueBoost)
+            // `open` asked for playback; a pause while the probe task was on its way took that back.
+            let held = !pendingPlay
+            if held { engine.pause() }
+            self.engine = engine
+            engineKind = prepared.kind
+            adoptChapters(from: engine)
+            isPlaying = engine.isPlaying
+            pendingPlay = !held && !engine.isPlaying
+            // The prepared engine was already moved to the saved resume point; the open must not seek it again.
+            let resumedAt = prepared.resumedAt
+            pendingSeek = nil
+            // A delay carried over from the previous track (not saved for this file) is applied now; a saved one is already in.
+            applyTiming(to: engine)
+            applyDownmix(to: engine)   // a no-op when the prepared engine already folds the way this song remembers
+            windowController?.updateTitle()
+            NowPlayingController.shared.attach(self)
+            adoptionProbeForTests?(engine)
+            engineDidBecomeReady(engine)
+            if let resumedAt {
+                currentTime = resumedAt
+                flash(symbol: "clock.arrow.circlepath", text: "Resumed at \(TimeFormatting.clock(resumedAt))")
+            }
+            return
+        }
+        let engine: any PlaybackEngine
+        switch kind {
+        case .extended:
+            guard let demuxer, demuxer.url == url else {
+                // Fallback after AVFoundation refused the file: open again, off the main thread.
+                openExtendedInBackground(info: info)
+                return
+            }
+            // The previous file's layer may still be clearing (a playlist advance opens the next file right away): wait for it,
+            // so the window keeps one layer instead of making a second whenever the open wins the race.
+            let waitingFor = DisplayLayerPool.shared.stillPending(closedLayerClearings)
+            closedLayerClearings = waitingFor
+            if !waitingFor.isEmpty, DisplayLayerPool.waitsForRelease {
+                let generation = loadGeneration
+                Task { @MainActor [weak self] in
+                    await DisplayLayerPool.shared.settled(waitingFor)
+                    self?.closedLayerClearings.subtract(waitingFor)
+                    guard let self, self.loadGeneration == generation, self.url == url, self.engine == nil else { return }
+                    self.startEngine(kind: .extended, info: info, demuxer: demuxer)
+                }
+                return
+            }
+            engine = HybridEngine(demuxer: demuxer, options: preferences.engineOptions, info: info)
+        case .native:
+            engine = NativeEngine(url: url, info: info)
+        }
+        engine.delegate = self
+        engine.volume = Float(volume * sleepFade)
+        engine.isMuted = isMuted
+        engine.rate = rate
+        applyTiming(to: engine)
+        applyDownmix(to: engine)
+        engine.setAudioEnhancement(night: preferences.nightMode, dialogue: preferences.dialogueBoost)
+        engine.setPictureAdjustments(look.activePicture)
+        engine.setDeinterlace(look.deinterlace)
+        applyRememberedStreams(to: engine)
+        self.engine = engine
+        audioStage.engineStarting()
+        engineKind = kind
+        projection.onSetupChange = { [weak self] in self?.projectionSetupChanged() }
+        projection.engineStarted(engine, url: url)
+        adoptChapters(from: engine)
+        engine.load()
+        windowController?.updateTitle()
+        NowPlayingController.shared.attach(self)
+    }
+
+    private func openExtendedInBackground(info: MediaInfo?) {
+        guard let url else { return }
+        let generation = loadGeneration
+        pendingInterrupt?.cancel()
+        let interrupt = IOInterruptToken()
+        pendingInterrupt = interrupt
+        Task.detached(priority: .userInitiated) {
+            let result = Result { let o = try MediaProbe.open(url, interrupt: interrupt); o.demuxer.joinTimeline(); return o }
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                self.pendingInterrupt = nil
+                switch result {
+                case .success(let opened):
+                    if self.info == nil { self.info = opened.info }
+                    self.startEngine(kind: .extended, info: info ?? opened.info, demuxer: opened.demuxer)
+                case .failure(let error):
+                    self.failedToOpen(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// A file could not be opened. One the viewer chose stays on its card. One reached by Next, Previous or the automatic move is skipped
+    /// (as VLC does): the list goes on in the same direction and a line says which file was left out. A list with nothing to play ends on the
+    /// last card, never in a loop.
+    private func failedToOpen(_ message: String) {
+        status = .failed(message)
+        let step = openStep
+        guard step != 0, let name = url?.lastPathComponent, skipsInARow < max(1, playlist.count) else { return }
+        let canGo = step > 0 ? (playlist.hasNext || folderNeighbor(offset: 1) != nil) : (playlist.hasPrevious || folderNeighbor(offset: -1) != nil)
+        guard canGo else { return }
+        skipsInARow += 1
+        controlsVisible = true
+        flash(symbol: "exclamationmark.triangle", text: "Skipped \(name), it could not be opened", duration: 3)
+        // A pause (or the sleep timer) given while the broken one opened holds for the entry after it.
+        let wanted = pendingPlay
+        openingByItself { if step > 0 { openNext(autoplay: wanted) } else { openPrevious(autoplay: wanted) } }
+        if !wanted { pausedByViewer = true }
+    }
+
+    /// Ends the load with a plain message (the network code's way to fail a window).
+    func failLoad(_ message: String) {
+        status = .failed(message)
+        isPlaying = false
+        controlsVisible = true
+    }
+
+    /// Opens the next playlist entry that is there (see `PlayerModel+PlaylistSkip.swift`).
+    func openNext(autoplay: Bool = true) {
+        prepareNextShuffleRound()
+        stepInPlaylist(forward: true, autoplay: autoplay)
+    }
+
+    func openPrevious(autoplay: Bool = true) { stepInPlaylist(forward: false, autoplay: autoplay) }
+
+    func openInPlaylist(_ url: URL) {
+        playlist.jump(to: url)
+        open(url, playlist: playlist)
+    }
+
+    func close() {
+        // A file still being opened in the background must not start in a window that has nothing to play.
+        loadGeneration += 1
+        networkShutdown()
+        dropAdoptedTrack()
+        shutdownEngine(savePosition: true)
+        abLoop.clear()
+        url = nil
+        RecordingRegistry.shared.playerLeft(self)
+        info = nil
+        status = .empty
+        activeCues = []
+        windowController?.updateTitle()
+        NowPlayingController.shared.update(for: self)
+    }
+
+    /// Remembers where this video stands so the next open can resume there (nothing within the last 10 seconds).
+    func saveResumePoint() {
+        guard engine != nil, status == .ready, let url, !placeIsStillAhead else { return }
+        // A file cut short ends well before its stated length: its end is not a place to come back to.
+        let finished = reachedEnd || (duration > 0 && currentTime > duration - 10)
+        preferences.savePosition(finished ? nil : currentTime, for: url, duration: duration)
+    }
+
+    /// The place is otherwise written only when a file is closed or Reel quits, so a crash or a power cut would lose all of it.
+    private func keepPlaceWhilePlaying() {
+        guard isPlaying, !isScrubbing, !reachedEnd, Date().timeIntervalSince(lastPlaceSave) >= Self.placeSaveInterval else { return }
+        lastPlaceSave = Date()
+        saveResumePoint()
+    }
+
+    /// The saved place is still to be reached, so it is the one to remember.
+    private var placeIsStillAhead: Bool {
+        guard let place = awaitedPlace, currentTime < place, let engine = engine as? HybridEngine else { return false }
+        return engine.awaitsTimeline || place < engine.duration - 10
+    }
+
+    /// Goes to the saved place once the true length is known (true when it did). A recording that is really shorter, or has been played past the place,
+    /// goes on where it is.
+    private func reachAwaitedPlace() -> Bool {
+        guard let place = awaitedPlace, let engine = engine as? HybridEngine, !engine.awaitsTimeline else { return false }
+        let goes = placeIsStillAhead
+        awaitedPlace = nil
+        guard goes else { return false }
+        seek(to: place)
+        flash(symbol: "clock.arrow.circlepath", text: "Resumed at \(TimeFormatting.clock(place))")
+        return true
+    }
+
+    private func shutdownEngine(savePosition: Bool) {
+        // Before the clock is reset: a recording of this file needs to know where it stood.
+        RecordingRegistry.shared.notePosition(self)
+        live = nil
+        stopStreamForEngineChange()
+        cancelPreparedTrack()
+        if crossfadeOut == nil { finishFade() }
+        releaseThumbnails()
+        pendingInterrupt?.cancel()
+        pendingInterrupt = nil
+        takeDriveWait()?.question.callOff()
+        if let engine {
+            windowController?.pictureInPicture.engineWillClose()
+            projection.engineClosing()
+            // A 360 view turned dragging by the picture off; whatever comes next is dragged as usual.
+            windowController?.window?.isMovableByWindowBackground = true
+            // Before the engine is ready the clock still reads 0; that would erase the saved resume point.
+            if savePosition { saveResumePoint() }
+            // The HDR report (Help ▸ HDR Test Pattern) keeps the last video's facts after its window is gone.
+            if status == .ready { LastPlayedVideo.record(fileName: url?.lastPathComponent ?? "unknown", engine: engine.kind, hdr: engine.hdrStatus) }
+            if crossfadeOut === engine { engine.delegate = nil } else { engine.shutdown() }
+            if let token = (engine as? HybridEngine)?.releaseToken { closedLayerClearings.insert(token) }
+        }
+        audioStage.engineStopped()
+        awaitedPlace = nil
+        engine = nil
+        engineKind = nil
+        isPlaying = false
+        hideTimer?.invalidate()
+    }
+
+    func shutdown() {
+        detailsEditor?.cancel()
+        carriedTranslationAfterSync = nil
+        cancelGeneratingSubtitles(announce: false)
+        cancelTranslatingSubtitles(announce: false)
+        cancelSubtitleSync(announce: false)
+        // The window is closing: a file whose probe is still running must not start an engine in it afterwards.
+        loadGeneration += 1
+        networkShutdown()
+        dropAdoptedTrack()
+        shutdownEngine(savePosition: true)
+        hasShutDown = true
+        RecordingRegistry.shared.playerLeft(self, closing: true)
+        statisticsTimer?.invalidate()
+        statisticsTimer = nil
+        NowPlayingController.shared.detach(self)
+    }
+
+    // MARK: - Transport
+
+    /// Not playing yet, but about to by itself: the file is still opening or filling its queues, or a stream is waiting to reconnect.
+    var isWaitingToPlay: Bool {
+        // Read before anything that cannot be observed, so a pause draws the button again.
+        guard !isPlaying, !pausedByViewer else { return false }
+        if status == .loading, pendingPlay { return true }
+        if networkPlayback.isAwaitingRetry { return true }
+        return engine?.isAboutToPlay == true
+    }
+    /// What the Play/Pause button stands for.
+    var playIsWanted: Bool { isPlaying || isWaitingToPlay }
+
+    func togglePlayPause() {
+        if playIsWanted {
+            guard engine != nil || status == .loading else { return }
+            pause()
+            flash(symbol: "pause.fill")
+        } else {
+            pausedByViewer = false
+            if status == .loading { pendingPlay = true; flash(symbol: "play.fill"); return }
+            if networkPlayback.isAwaitingRetry { flash(symbol: "play.fill"); return }
+            guard let engine else { return }
+            if reachedEnd || (duration > 0 && currentTime >= duration - 0.05 && liveTimeline?.isFinished != false) { seek(to: 0) }
+            engine.play()
+            flash(symbol: "play.fill")
+        }
+    }
+
+    func play() {
+        pausedByViewer = false
+        if status == .loading { pendingPlay = true; return }
+        if networkPlayback.isAwaitingRetry { return }
+        guard let engine else { return }
+        guard status == .ready else { pendingPlay = true; return }
+        if reachedEnd { seek(to: 0) }
+        engine.play()
+    }
+
+    /// Pause, in any state: it is kept while a file is opening or filling its queues, and while a stream reconnects.
+    func pause() {
+        pendingPlay = false
+        pausedByViewer = true
+        pauseHandOver()
+        engine?.pause()
+    }
+
+    /// The sleep timer's pause.
+    func pauseForSleep() { pause() }
+
+    func seek(to seconds: Double) {
+        guard let engine, seconds.isFinite else { return }
+        awaitedPlace = nil
+        let target = min(max(liveTimeline?.start ?? 0, seconds), duration > 0 ? duration : seconds)
+        currentTime = target
+        reachedEnd = false
+        projection.wake()
+        engine.seek(to: target)
+        windowController?.pictureInPicture.playbackJumped()
+        refreshCues(at: target)
+        refreshSkipMarkers()
+        NowPlayingController.shared.update(for: self)
+    }
+
+    func seek(by delta: Double) {
+        seek(to: displayTime + delta)
+        flash(symbol: delta < 0 ? "gobackward" : "goforward", text: "\(delta < 0 ? "−" : "+")\(Int(abs(delta))) s")
+    }
+
+    func skipForward() { seek(by: preferences.skipInterval) }
+    func skipBackward() { seek(by: -preferences.skipInterval) }
+
+    func stepFrame(forward: Bool) {
+        projection.wake()
+        engine?.stepFrame(forward: forward)
+        flash(symbol: forward ? "forward.frame" : "backward.frame")
+    }
+
+    func increaseRate() { rate = Self.nextRate(from: rate, up: true) }
+    func decreaseRate() { rate = Self.nextRate(from: rate, up: false) }
+    func resetRate() { rate = 1 }
+
+    nonisolated static let rateSteps: [Float] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 3, 4]
+
+    nonisolated static func nextRate(from rate: Float, up: Bool) -> Float {
+        if up { return rateSteps.first { $0 > rate + 0.001 } ?? rate }
+        return rateSteps.last { $0 < rate - 0.001 } ?? rate
+    }
+
+    func toggleMute() {
+        // Unmuting at volume 0 would stay silent; give it an audible level (setting it also unmutes).
+        if isMuted, volume == 0 { volume = 0.5 } else { isMuted.toggle() }
+        flash(symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", text: isMuted ? "Muted" : Self.volumeText(effectiveVolume))
+    }
+
+    /// "75%", "150%": the number the center message and the accessibility value show.
+    nonisolated static func volumeText(_ volume: Double) -> String { "\(Int((clampedVolume(volume) * 100).rounded()))%" }
+
+    func adjustVolume(by delta: Double, announce: Bool = true) {
+        // The receiver owns the volume while a track passes through untouched (PlayerModel+AudioStage.swift).
+        if passingThrough { if announce { flash(symbol: "hifispeaker", text: "The receiver sets the volume") }; return }
+        // Rounded to a thousandth: sums of 0.05 drift (0.3 minus six steps is 5e-17, twenty steps up from zero is 1.0000000000000002).
+        let stepped = ((effectiveVolume + delta) * 1000).rounded() / 1000
+        volume = min(Self.clampedVolume(stepped), volumeCeiling)
+        guard announce else { return }
+        flash(symbol: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", text: Self.volumeText(volume), repeating: true)
+    }
+
+    func toggleLoop() {
+        loopEnabled.toggle()
+        flash(symbol: loopEnabled ? "repeat" : "repeat", text: loopEnabled ? "Loop on" : "Loop off")
+    }
+
+    // MARK: - Scrubbing
+
+    func beginScrub() {
+        endedWhileScrubbing = false
+        awaitedPlace = nil
+        isScrubbing = true
+        scrubTime = currentTime
+    }
+
+    func scrub(to seconds: Double) {
+        guard isScrubbing else { return }
+        scrubTime = min(max(0, seconds), duration)
+        // Live preview while dragging; the extended engine restarts its pipeline per seek but holds newer requests until the previous one shows a frame.
+        let interval: TimeInterval = engineKind == .native ? 0.05 : 0.08
+        if Date().timeIntervalSince(lastScrubSeek) > interval {
+            lastScrubSeek = Date()
+            liveSeekCount += 1
+            projection.wake()
+            engine?.seek(to: scrubTime)
+        }
+    }
+
+    func endScrub() {
+        guard isScrubbing else { return }
+        isScrubbing = false
+        let ended = endedWhileScrubbing
+        endedWhileScrubbing = false
+        // Let go at the end: the file ends now. Dragged back: it plays on from there.
+        if ended, let engine, scrubTime >= duration - 0.1 {
+            currentTime = scrubTime   // the engine stands at the end and reports no more times: the knob stays where it was let go
+            engineDidReachEnd(engine)
+            return
+        }
+        seek(to: scrubTime)
+        if ended { engine?.play() }
+    }
+
+    /// The drag is called off (a swipe the system took back): back to the place from before it, and a file that reached its end under the drag plays on.
+    func cancelScrub(to seconds: Double) {
+        guard isScrubbing else { return }
+        isScrubbing = false
+        let ended = endedWhileScrubbing
+        endedWhileScrubbing = false
+        seek(to: seconds)
+        if ended { engine?.play() }
+    }
+
+    // MARK: - Tracks
+
+    /// A pick from the menus or keys: applied and remembered with the file.
+    func selectAudioTrack(_ id: String?) {
+        userPickedAudio = true
+        setAudioTrack(id, announce: true)
+        rememberPick(audio: true, id: id)
+    }
+
+    func selectSubtitleTrack(_ id: String?) {
+        userPickedSubtitle = true
+        subtitleWhy = nil
+        subtitlePickCount += 1
+        setSubtitleTrack(id, announce: true)
+        rememberPick(audio: false, id: id)
+    }
+
+    func setAudioTrack(_ id: String?, announce: Bool) {
+        engine?.selectAudioTrack(id)
+        // Which language the sound is in decides whether Sync Subtitles to Sound has a speech model to use.
+        if hasMedia, !subtitleSync.isRunning { refreshSyncLanguage() }
+        if announce, let id, let track = audioTracks.first(where: { $0.id == id }) { flash(symbol: "waveform", text: track.title) }
+    }
+
+    func setSubtitleTrack(_ id: String?, announce: Bool) {
+        if let id, id.hasPrefix("ext:") {
+            activeExternalSubtitleID = String(id.dropFirst(4))
+            readPendingSubtitle(String(id.dropFirst(4)))
+            engine?.selectSubtitleTrack(nil)
+            if announce, let track = subtitleTracks.first(where: { $0.id == id }) { flash(symbol: "captions.bubble", text: track.title) }
+        } else {
+            activeExternalSubtitleID = nil
+            engine?.selectSubtitleTrack(id)
+            if announce {
+                if let id, let track = subtitleTracks.first(where: { $0.id == id }) { flash(symbol: "captions.bubble", text: track.title) }
+                else { flash(symbol: "captions.bubble", text: "Subtitles off") }
+            }
+        }
+        subtitleSelectionDidChange()
+        refreshCues(at: displayTime)
+    }
+
+    // MARK: Remembered choices and language preferences
+
+    func seriesCandidates(audio: Bool) -> [TrackCandidate] { candidates(audio: audio) }
+
+    private func candidates(audio: Bool) -> [TrackCandidate] {
+        let tracks = audio ? audioTracks : embeddedSubtitleTracks.filter { $0.disabledReason == nil }
+        let streams = audio ? info?.audioStreams : info?.subtitleStreams
+        return tracks.map { track in
+            var language: String? = track.language
+            var forced = track.isForced
+            var channels = 0
+            var hearingImpaired = track.title.contains("SDH")
+            if engineKind == .extended, track.id.hasPrefix("s:"), let index = Int(track.id.dropFirst(2)), let stream = streams?.first(where: { $0.index == index }) {
+                language = language ?? stream.language
+                forced = stream.isForced
+                channels = stream.channels
+                hearingImpaired = stream.isHearingImpaired
+            } else if engineKind == .native, audio, let probed = streams, probed.count == tracks.count, let position = tracks.firstIndex(of: track) {
+                // The system player lists its audio options in the file's own order; only trusted when the two lists have the same length.
+                channels = probed[position].channels
+            }
+            return TrackCandidate(id: track.id, title: track.title, language: TrackMatching.normalizeLanguage(language) ?? TrackMatching.languageFromTitle(track.title), isForced: forced,
+                                  channels: channels, isHearingImpaired: hearingImpaired)
+        }
+    }
+
+    private func rememberPick(audio: Bool, id picked: String?) {
+        guard preferences.rememberTracks, let url else { return }
+        // A "(synced)" copy exists only in this window: what is remembered is the track it was made from (the correction is kept by itself).
+        let id = audio ? picked : Self.sourceOfSyncedCopy(picked)
+        var choice: TrackChoice
+        if !audio, id == GeneratedSubtitlesState.trackMenuID {
+            choice = TrackChoice(kind: .external, id: GeneratedSubtitlesState.trackID, title: generated.trackTitle)
+        } else if !audio, let id, id.hasPrefix("ext:") {
+            let fileURL = String(id.dropFirst(4))
+            choice = TrackChoice(kind: .external, id: fileURL, title: externalSubtitles.first { $0.id == fileURL }?.name)
+        } else {
+            choice = TrackMatching.choice(for: id, in: candidates(audio: audio))
+        }
+        if audio && choice.kind == .off { return }
+        recordSeriesPick(audio: audio, id: id)
+        preferences.updateRememberedTracks(for: url) { entry in
+            if audio { entry.audio = choice } else { entry.subtitle = choice }
+        }
+        rememberedForFile = preferences.rememberedTracks(for: url)
+    }
+
+    /// Reapplies remembered picks, or the language preferences when nothing is remembered, once tracks are known.
+    /// Explicit picks made in the meantime win. Called when the engine is ready and again when its tracks change.
+    private func applyTrackChoices(final: Bool) {
+        guard status == .ready, engine != nil else { return }
+        if !audioChoicesApplied, !audioTracks.isEmpty {
+            audioChoicesApplied = true
+            if !userPickedAudio || carriedAudioChoice != nil {
+                let cands = candidates(audio: true)
+                if carriedAudioChoice == nil, rememberedForFile?.audio == nil, let previous = seriesCarry?.audio, let match = SeriesMatching.audio(previous, in: cands) {
+                    // Nothing of this file's own: the best equivalent of what the viewer chose on the last episode.
+                    if match.id != selectedAudioTrackID { setAudioTrack(match.id, announce: false); refreshTracks() }
+                    seriesCarried.audio = SeriesMatching.audioText(match)
+                } else {
+                    let decision = TrackMatching.decideAudio(remembered: carriedAudioChoice ?? rememberedForFile?.audio, preferred: preferences.preferredAudioLanguage,
+                                                             candidates: cands, currentID: selectedAudioTrackID)
+                    if case .select(let id) = decision { setAudioTrack(id, announce: false); refreshTracks() }
+                }
+            }
+        }
+        if !subtitleChoicesApplied, !embeddedSubtitleTracks.isEmpty || final {
+            subtitleChoicesApplied = true
+            if !userPickedSubtitle || carriedSubtitleChoice != nil, applySeriesSubtitle() {
+                // taken from the last episode
+            } else if !userPickedSubtitle || carriedSubtitleChoice != nil {
+                let forcedPick = forcedSubtitlePick()
+                let decision = TrackMatching.decideSubtitle(
+                    remembered: resolvingSyncedCopy(carriedSubtitleChoice ?? rememberedForFile?.subtitle), preferred: preferences.preferredSubtitleLanguage,
+                    candidates: candidates(audio: false), currentID: selectedEmbeddedSubtitleID, forced: forcedPick,
+                    externalAvailable: { [generated, translated] wanted in
+                        if wanted == GeneratedSubtitlesState.trackID { return generated.hasTrack }
+                        if wanted.hasPrefix(TranslatedSubtitlesState.idPrefix) { return translated.tracks.contains { $0.id == wanted } }
+                        return FileManager.default.fileExists(atPath: URL(string: wanted)?.path ?? "")
+                    })
+                switch decision {
+                case .keep:
+                    // The engine already showed the forced track the rule would pick: say why it is there.
+                    if let forcedPick, forcedPick.trackID == selectedEmbeddedSubtitleID, carriedSubtitleChoice == nil, rememberedForFile?.subtitle == nil { noteSubtitleWhy(forcedPick.trackID, forced: forcedPick) }
+                    // Nothing is showing and the choice is Off: pin it so a late automatic selection by the engine cannot turn one on.
+                    let wantsOff = (carriedSubtitleChoice ?? rememberedForFile?.subtitle).map { $0.kind == .off } ?? (preferences.preferredSubtitleLanguage == "off")
+                    if wantsOff, selectedEmbeddedSubtitleID == nil { engine?.selectSubtitleTrack(nil) }
+                case .select(let id):
+                    subtitleChosenByPreference = carriedSubtitleChoice == nil && rememberedForFile?.subtitle == nil
+                    noteSubtitleWhy(id, forced: forcedPick)
+                    setSubtitleTrack(id, announce: false)
+                    refreshTracks()
+                case .off:
+                    subtitleChosenByPreference = true
+                    setSubtitleTrack(nil, announce: false)
+                    refreshTracks()
+                case .external(let fileURL):
+                    if fileURL == GeneratedSubtitlesState.trackID {
+                        if generated.hasTrack { setSubtitleTrack(GeneratedSubtitlesState.trackMenuID, announce: false) }
+                    } else if fileURL.hasPrefix(TranslatedSubtitlesState.idPrefix) {
+                        if translated.tracks.contains(where: { $0.id == fileURL }) { setSubtitleTrack("ext:" + fileURL, announce: false) }
+                    } else if let url = URL(string: fileURL) { loadSubtitleFile(url, activate: true, source: .restored) }
+                }
+            }
+        }
+        secondSubtitleSourcesChanged()
+    }
+
+    /// The subtitle choice of the last episode, when this file has none of its own and has an equivalent. False means nothing was carried
+    /// (the remembered picks and language preferences decide, silently).
+    private func applySeriesSubtitle() -> Bool {
+        guard carriedSubtitleChoice == nil, rememberedForFile?.subtitle == nil, let previous = seriesCarry?.subtitle else { return false }
+        if previous.kind == .translated {
+            // "Translated to X" is a language-level choice: the original track comes first (silently when that is all there is); with the
+            // switch in Settings on, this episode's track is translated the same way too.
+            let original = SeriesSubtitleChoice(kind: SeriesSubtitleChoice.Kind(rawValue: previous.sourceKind ?? "track") ?? .track, language: previous.language,
+                                                isForced: previous.isForced, isHearingImpaired: previous.isHearingImpaired)
+            guard applySeriesSubtitleChoice(original) else { return false }
+            if preferences.carrySeriesTranslation, let target = previous.target { startCarriedTranslation(source: previous.language, target: target) }
+            return true
+        }
+        if previous.kind == .external, carriedSidecarID != nil {
+            // The last episode showed a file beside it, and this one has a file in the same language: that one is shown (loadSidecars).
+            subtitleChosenByPreference = true
+            if activeExternalSubtitleID == nil { setSubtitleTrack(nil, announce: false); refreshTracks() }
+            seriesCarried.subtitle = "\(SeriesMatching.languageName(previous.language) ?? "the same") subtitles"
+            return true
+        }
+        return applySeriesSubtitleChoice(previous)
+    }
+
+    private func applySeriesSubtitleChoice(_ previous: SeriesSubtitleChoice) -> Bool {
+        if previous.kind == .generated {
+            // "Generated subtitles" is a language-level choice: this file's own saved generated track, when it has one (it may arrive a moment later).
+            guard generated.hasTrack else { return false }
+            subtitleChosenByPreference = true
+            setSubtitleTrack(GeneratedSubtitlesState.trackMenuID, announce: false)
+            seriesCarried.subtitle = "generated subtitles"
+            return true
+        }
+        switch SeriesMatching.subtitle(previous, in: candidates(audio: false)) {
+        case .none:
+            return false
+        case .off:
+            subtitleChosenByPreference = true
+            if selectedEmbeddedSubtitleID != nil || activeExternalSubtitleID != nil {
+                setSubtitleTrack(nil, announce: false)
+                refreshTracks()
+                seriesCarried.subtitle = "no subtitles"
+            } else {
+                // Already nothing: pin it, so a late automatic selection by the engine cannot turn one on.
+                engine?.selectSubtitleTrack(nil)
+            }
+        case .select(let track):
+            subtitleChosenByPreference = true
+            if track.id != selectedEmbeddedSubtitleID { setSubtitleTrack(track.id, announce: false); refreshTracks() }
+            seriesCarried.subtitle = SeriesMatching.subtitleText(track)
+        }
+        return true
+    }
+
+    func cycleSubtitles() {
+        let ids = subtitleTracks.filter { $0.disabledReason == nil }.map(\.id)
+        guard !ids.isEmpty else { return }
+        if let current = selectedSubtitleTrackID, let i = ids.firstIndex(of: current) {
+            selectSubtitleTrack(i + 1 < ids.count ? ids[i + 1] : nil)
+        } else {
+            selectSubtitleTrack(ids[0])
+        }
+    }
+
+    func cycleAudio() {
+        let ids = audioTracks.map(\.id)
+        guard ids.count > 1, let current = selectedAudioTrackID, let i = ids.firstIndex(of: current) else { return }
+        selectAudioTrack(ids[(i + 1) % ids.count])
+    }
+
+    enum SubtitleSource { case user, sidecar, restored }
+
+    /// The video's frame rate, after the open that is still going on has ended.
+    private func frameRateOnceKnown(_ generation: Int) async -> Double? {
+        while loadGeneration == generation, info == nil, status == .loading { try? await Task.sleep(for: .milliseconds(50)) }
+        return info?.primaryVideo?.frameRate
+    }
+
+    /// `.sidecar` is the automatic load of files named like the video: it never counts as a pick, and it yields to
+    /// remembered choices and to the subtitle language preference. `.restored` brings back a remembered file.
+    /// `reference` is the file, with "#stream=N" for another track of a VobSub index than its first. `otherwise` is what is tried in its place
+    /// when a file found beside the video cannot be read.
+    func loadSubtitleFile(_ reference: URL, activate: Bool = true, source: SubtitleSource = .user, title: String? = nil, otherwise: [SubtitleSidecars.File] = []) {
+        let reference = reference.ownAddress
+        let id = reference.absoluteString
+        let (fileURL, stream) = SubtitleSidecars.split(reference)
+        func activateNow() {
+            guard activate else { return }
+            if source == .sidecar, !sidecarMayActivate(id) { return }
+            if source == .user { userPickedSubtitle = true; subtitlePickCount += 1 }
+            setSubtitleTrack("ext:\(id)", announce: source == .user)
+            if source == .user { rememberPick(audio: false, id: "ext:\(id)") }
+        }
+        if externalSubtitles.contains(where: { $0.id == id }) {
+            activateNow()
+            if source == .user { rereadSubtitleIfChanged(id) }
+            return
+        }
+        if source == .user { driveWait?.subtitles.append(reference) }
+        let generation = loadGeneration
+        let forced = preferences.rememberedSubtitleEncoding(for: fileURL)
+        let hints = preferences.encodingLanguageHints
+        // A frame-numbered file needs the frame rate of the video, which is still being looked at when both are opened together.
+        let countsFrames = fileURL.pathExtension.lowercased() == "sub"
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let frameRate = countsFrames ? await self?.frameRateOnceKnown(generation) : nil
+            let stamp = SubtitleFileStamp.of(fileURL)
+            let result = Result { try SubtitleFile.loadDetailed(fileURL, languages: hints, forced: forced, stream: stream, frameRate: frameRate) }
+            // A multi-language index the viewer chose lists its other languages too.
+            let others = source == .user && fileURL.pathExtension.lowercased() == "idx" ? SubtitleSidecars.tracks(of: SubtitleSidecars.File(url: fileURL)) : []
+            await MainActor.run { [weak self] in
+                guard let self, self.loadGeneration == generation else { return }
+                switch result {
+                case .success(let loaded):
+                    if !self.externalSubtitles.contains(where: { $0.id == id }) {
+                        let track = SubtitleTrack()
+                        track.add(loaded.cues)
+                        self.addExternalSubtitle(ExternalSubtitle(id: id, url: fileURL, track: track, title: title ?? others.first?.title, decoded: loaded.decoded, stamp: stamp))
+                    }
+                    activateNow()
+                    for other in others.dropFirst() { self.listPictureSubtitle(other) }
+                case .failure(let error):
+                    // Nothing is said about a file nobody asked for: the next one beside the video takes its place.
+                    guard source == .sidecar else { self.flash(symbol: "exclamationmark.triangle", text: error.localizedDescription); return }
+                    guard activate, let next = otherwise.first else { return }
+                    if self.carriedSidecarID == id { self.carriedSidecarID = self.continuesSeries(next) ? next.reference.absoluteString : nil }
+                    self.loadSubtitleFile(next.reference, source: .sidecar, title: next.title, otherwise: Array(otherwise.dropFirst()))
+                }
+            }
+        }
+    }
+
+    private func sidecarMayActivate(_ id: String) -> Bool {
+        guard !userPickedSubtitle, !hasOwnSubtitleChoice else { return false }
+        if id == carriedSidecarID { return true }
+        return !subtitleChosenByPreference && preferences.preferredSubtitleLanguage != "off"
+    }
+
+    /// A choice made on this file that can still be followed: a subtitle file that was deleted since no longer holds the others back.
+    var hasOwnSubtitleChoice: Bool {
+        guard let own = rememberedForFile?.subtitle else { return false }
+        guard own.kind == .external, let id = own.id, let file = URL(string: id), file.isFileURL else { return true }
+        return FileManager.default.fileExists(atPath: file.path)
+    }
+
+    private func refreshTracks() {
+        guard let engine else { return }
+        audioTracks = engine.audioTracks
+        embeddedSubtitleTracks = engine.subtitleTracks
+        let previousAudio = selectedAudioTrackID
+        selectedAudioTrackID = engine.selectedAudioTrackID
+        // Pass-through, normalization and the rest of the audio stage depend on which track plays: a new track re-evaluates them.
+        if previousAudio != selectedAudioTrackID, hasMedia { audioStage.apply() }
+        selectedEmbeddedSubtitleID = engine.selectedSubtitleTrackID
+        if !engine.chapters.isEmpty { adoptChapters(from: engine) }
+    }
+
+    func refreshCues(at time: Double) {
+        var cues: [SubtitleCue] = []
+        if let activeExternalSubtitleID, let external = externalSubtitles.first(where: { $0.id == activeExternalSubtitleID }) {
+            cues = external.track.cues(at: subtitleClock(time))
+        } else if let embedded = engine?.embeddedSubtitles {
+            cues = embedded.cues(at: subtitleClock(time))
+        }
+        if cues != activeCues { activeCues = cues }
+        refreshSecondCues(at: time)
+    }
+
+    // MARK: - Controls visibility and HUD
+
+    func noteActivity() {
+        if !controlsVisible { controlsVisible = true }
+        scheduleHide()
+    }
+
+    func scheduleHide() {
+        hideTimer?.invalidate()
+        guard isPlaying, hasMedia else { return }
+        hideTimer = Timer.scheduledTimer(withTimeInterval: preferences.controlsHideDelay, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isPlaying, !self.pointerIsOnControls, !self.isScrubbing, !self.isPresentingSheet, self.focusedControls.isEmpty else { return }
+                self.controlsVisible = false
+            }
+        }
+    }
+
+    func setControlFocus(_ id: String, _ kind: ControlFocusKind, focused: Bool) {
+        if focused { focusedControls[id] = kind; noteActivity() } else { focusedControls[id] = nil; scheduleHide() }
+    }
+
+    /// A focused button or menu button would press itself on Space; the Play/Pause shortcut must step aside.
+    var controlOwnsSpace: Bool { focusedControls.values.contains(.button) }
+    /// A focused slider uses the arrow keys itself.
+    var controlOwnsArrows: Bool { focusedControls.values.contains(.slider) }
+
+    /// What Escape does, one layer per press: the playlist panel closes first, then full screen exits.
+    /// Returns false when Escape is not ours to handle (the system exits full screen).
+    @discardableResult
+    func handleEscape() -> Bool {
+        if showsPlaylist, !listPanel.filter.isEmpty { listPanel.filter = ""; return true }
+        if showsPlaylist { showsPlaylist = false; return true }
+        if showsTranscript {
+            // With the search field in use Escape belongs to it first: it clears the search, then lets go of the keyboard.
+            if transcript.escape() { return true }
+            showsTranscript = false
+            return true
+        }
+        return false
+    }
+
+    /// How long a message stays: the time the caller asked for, but for a sentence at least the time to read it (about 15 characters a second
+    /// and a moment to notice it), at most 12 seconds. Short values ("Paused", "160%") keep their own brief time.
+    nonisolated static func hudDwell(for text: String?, requested: TimeInterval) -> TimeInterval {
+        guard let text, text.count > 24 else { return requested }
+        return max(requested, min(12, Double(text.count) / 15 + 0.4))
+    }
+
+    /// Takes a message that no longer holds off the screen, if it is the one showing.
+    func clearFlash(symbol: String) { if hud?.symbol == symbol { hud = nil } }
+
+    /// `repeating` is for a value a held key changes thirty times a second (the volume): the message is always current, but VoiceOver is told
+    /// the first value and then the latest one, not every step.
+    func flash(symbol: String, text: String? = nil, spoken: String? = nil, duration: TimeInterval = 0.9, repeating: Bool = false) {
+        let words = spoken ?? Announcer.text(symbol: symbol, text: text)
+        if repeating { Announcer.postCoalesced(words) } else { Announcer.post(words) }
+        hud = HUDMessage(symbol: symbol, text: text)
+        hudTimer?.invalidate()
+        // Common modes: the message must also leave while a menu is open or a control is being dragged.
+        let timer = Timer(timeInterval: Self.hudDwell(for: text, requested: duration), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.hud = nil }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        hudTimer = timer
+    }
+
+    // MARK: - PlaybackEngineDelegate
+
+    func engineDidBecomeReady(_ engine: PlaybackEngine) {
+        guard engine === self.engine else { return }
+        skipsInARow = 0
+        status = .ready
+        networkDidBecomeReady()
+        // Open Recent lists what opened; a file that failed would only fail again from there.
+        if let url { RecentFiles.shared.note(url) }
+        // Asked before the length: the reading may end at any moment, and then the length asked for afterward is the true one.
+        let lengthIsOpen = (engine as? HybridEngine)?.awaitsTimeline == true
+        duration = engine.duration
+        naturalSize = projection.shownSize(for: engine.naturalSize)
+        prepareThumbnails()
+        refreshTracks()
+        loadMusicContext()
+        applyBookSpeed()
+        applyTrackChoices(final: true)
+        audioStage.engineReady()
+        windowController?.mediaDidLoad()
+        if let seek = pendingSeek, seek > 5, duration == 0 || seek < duration - 10 {
+            engine.seek(to: seek)
+            currentTime = seek
+            flash(symbol: "clock.arrow.circlepath", text: "Resumed at \(TimeFormatting.clock(seek))")
+        } else if let seek = pendingSeek, seek > 5, lengthIsOpen {
+            awaitedPlace = seek
+            flash(symbol: "clock.arrow.circlepath", text: "Finding your place…", duration: 3)
+        } else if let seek = pendingSeek, duration > 0, let url {
+            // The file is now shorter than the saved point; drop it so it is not carried around forever.
+            if preferences.savedPosition(for: url) == seek { preferences.savePosition(nil, for: url) }
+        } else if pendingSeek == nil, fallbackSeek == nil, let start = discPartStart {
+            // A scene chosen in the disc's menu: the engine starts a title at its beginning.
+            engine.seek(to: start)
+            currentTime = start
+        }
+        pendingSeek = nil
+        if let position = fallbackSeek {
+            fallbackSeek = nil
+            let target = duration > 0 ? min(position, max(0, duration - 0.1)) : position
+            engine.seek(to: target)
+            currentTime = target
+        }
+        if pendingPlay {
+            pendingPlay = false
+            engine.play()
+        }
+        announceSeriesCarry()
+        NowPlayingController.shared.update(for: self)
+        launchSession?.mediaReady(self)
+    }
+
+    /// Dolby Vision that is on screen without being processed: say so, for longer than a usual message.
+    func engine(_ engine: PlaybackEngine, hdrNotice text: String) {
+        guard engine === self.engine else { return }
+        if text == ResilienceWording.waitingForDrive { showDriveMessage(); return }
+        flash(symbol: "exclamationmark.triangle", text: text, duration: 6)
+    }
+
+    func engineAudioEnhancementAvailabilityDidChange(_ engine: PlaybackEngine) {
+        guard engine === self.engine else { return }
+        enhancementEngineNote = engine.audioEnhancementUnavailableReason
+        if enhancementEngineNote != nil, volume > 1 {
+            // The boost found nothing to work on (a stream, or no sound): the slider now stops at 100 % and this says why.
+            flash(symbol: "exclamationmark.triangle", text: "This video cannot be played louder than 100%", duration: 4)
+        }
+    }
+
+    func engine(_ engine: PlaybackEngine, timeDidChange time: Double) {
+        guard engine === self.engine else { return }
+        if !isScrubbing { currentTime = time }
+        keepPlaceWhilePlaying()
+        gaplessTick(at: time)
+        if let launchSession, launchSession.timeDidChange(time, in: self) { return }
+        if handleLoopTick(time) { return }
+        refreshSkipMarkers()
+        if engine.duration > 0, duration == 0 || (engine as? HybridEngine)?.hasJoinedTimeline == true && abs(engine.duration - duration) > 0.5 {
+            let grew = duration > 0
+            duration = engine.duration
+            if grew { prepareThumbnails() }   // the pictures over the timeline were set up for the shorter length
+        }
+        if reachAwaitedPlace() { return }
+        refreshLiveTimeline(from: engine)
+        if naturalSize == .zero, engine.naturalSize != .zero {
+            naturalSize = projection.shownSize(for: engine.naturalSize)
+            windowController?.mediaDidLoad()
+        }
+        refreshCues(at: time)
+        if Date().timeIntervalSince(lastNowPlayingUpdate) > 1 {
+            lastNowPlayingUpdate = Date()
+            NowPlayingController.shared.update(for: self)
+        }
+    }
+
+    func engine(_ engine: PlaybackEngine, playbackStateDidChange isPlaying: Bool) {
+        guard engine === self.engine else { return }
+        let stopped = self.isPlaying && !isPlaying
+        self.isPlaying = isPlaying
+        // Playing again, whoever started it (the Picture in Picture window drives the native player itself): a new pass, and no longer paused.
+        if isPlaying { reachedEnd = false; pausedByViewer = false }
+        // Paused (by the viewer, the system or the Mac's sleep): keep the place, in case Reel never gets to close the file.
+        if stopped, !isScrubbing { saveResumePoint() }
+        projection.wake()
+        if !isPlaying { cancelPreparedScheduleIfPaused(engine) }
+        if isPlaying { scheduleHide() } else { controlsVisible = true }
+        NowPlayingController.shared.update(for: self)
+    }
+
+    /// The Chromecast or TV this window is sending to, if it is.
+    var receiverName: String? {
+        if streamState.cast.isActive { return streamState.cast.deviceName }
+        return streamState.dlna.isActive ? streamState.dlna.deviceName : nil
+    }
+
+    func engineDidReachEnd(_ engine: PlaybackEngine) {
+        guard engine === self.engine, let url else { return }
+        // The knob is still held at the right edge: nothing moves on under the drag; `endScrub` decides.
+        if isScrubbing { endedWhileScrubbing = true; cancelPreparedTrack(); return }
+        awaitedPlace = nil
+        if networkEndedUnexpectedly() { return }
+        RecordingRegistry.shared.noteReachedEnd(self)
+        let handOver = discDepartureAtEnd
+        // A title that hands over to another title, or a disc that went to its menu before anything played, is followed. A title that
+        // ends by going back to the menu has ended: a stop, a loop or the next file comes first.
+        if let handOver, handOver != .menu || currentTime < 1 { openingByItself { follow(handOver) }; return }
+        if !url.isFileURL { PodcastStore.shared.markFinished(streamURL: url) }
+        // "End of Current Video" on the sleep timer: stop here, no loop and no next file.
+        if SleepTimer.shared.videoDidEnd(in: self) {
+            cancelPreparedTrack()
+            reachedEnd = true
+            preferences.savePosition(nil, for: url)
+            isPlaying = false
+            controlsVisible = true
+            return
+        }
+        // "Stop After Current" in the playlist: stop here once, no loop and no next file.
+        if stopAfterCurrentDidEnd() {
+            cancelPreparedTrack()
+            reachedEnd = true
+            preferences.savePosition(nil, for: url)
+            isPlaying = false
+            controlsVisible = true
+            return
+        }
+        if handleLoopAtEnd() { cancelPreparedTrack(); return }
+        reachedEnd = true
+        preferences.savePosition(nil, for: url)
+        LibraryHistory.shared.noteFinished(url)
+        if adoptPreparedAtEnd() { return }
+        if loopEnabled {
+            reachedEnd = false   // a new pass: Play must go on from the place it is at, and that place is kept
+            engine.seek(to: 0)
+            engine.play()
+        } else if playlist.repeatMode == .one || (playlist.repeatMode == .all && playlist.count == 1) {
+            reachedEnd = false
+            engine.seek(to: 0)
+            engine.play()
+        } else if let receiver = receiverName {
+            // Opening the next file here would end the stream the Chromecast or TV is still playing from: the window waits on its last picture
+            // (the Chromecast goes on through the playlist by itself), and nothing that ends playback (quit, sleep) runs.
+            isPlaying = false
+            controlsVisible = true
+            flash(symbol: "tv", text: "Waiting here while \(receiver) plays", duration: 4)
+        } else if playlist.continuesAutomatically, preferences.autoAdvance, playlist.hasNext {
+            if !openingByItself({ stepInPlaylist(forward: true) }) {
+                isPlaying = false
+                controlsVisible = true
+            }
+        } else if let handOver, launchSession?.options.playAndExit != true, !EndOfPlaylistAction.shared.isChosen {
+            openingByItself { follow(handOver) }   // nothing is waiting: the disc's menu, as on a player
+        } else {
+            isPlaying = false
+            controlsVisible = true
+            launchSession?.playbackDidFinish(in: self)
+            EndOfPlaylistAction.shared.playlistDidEnd(in: self)
+        }
+    }
+
+    /// The native engine is playing and the viewer turned the picture adjustments on: the same file continues in the extended engine, which has the
+    /// GPU stage, from the same place (tracks and the paused or playing state carry over, as in the fallback below).
+    func switchToExtendedEngineForPicture() {
+        guard engineKind == .native, let engine, let info else { return }
+        let wasPlaying = isPlaying || pendingPlay
+        let position = engine.currentTime
+        carryTrackPicksToNextEngine()
+        shutdownEngine(savePosition: false)
+        pendingPlay = wasPlaying
+        if position > 0.05 { fallbackSeek = position }
+        startEngine(kind: .extended, info: info)
+    }
+
+    func engine(_ engine: PlaybackEngine, didFail error: Error) {
+        guard engine === self.engine else { return }
+        if engineKind == .native, !triedExtendedFallback, let info {
+            // AVFoundation refused; FFmpeg usually knows what to do with it.
+            triedExtendedFallback = true
+            let wasPlaying = pendingPlay || isPlaying || (error as NSError).userInfo[NativeEngine.playWantedKey] as? Bool == true
+            let position = engine.currentTime
+            carryTrackPicksToNextEngine()
+            shutdownEngine(savePosition: false)
+            pendingPlay = wasPlaying
+            // The replacement picks up where AVFoundation stopped (when that was a real way in).
+            if position > 0.05 { fallbackSeek = position }
+            startEngine(kind: .extended, info: info)
+            return
+        }
+        let neverStarted = status != .ready
+        if networkPlaybackFailed(error) { return }
+        // The place is kept: a drive that went away comes back, and closing a failed window saves nothing.
+        saveResumePoint()
+        status = .failed(error.localizedDescription)
+        isPlaying = false
+        controlsVisible = true
+        // A file that never got going is skipped like one that could not be probed; one that failed while playing keeps its card.
+        if neverStarted { failedToOpen(error.localizedDescription) }
+    }
+
+    /// The new engine starts from its own defaults; what the viewer picked on this one (and what the language preference chose)
+    /// is decided again once the new engine lists its tracks.
+    private func carryTrackPicksToNextEngine() {
+        if userPickedAudio, let id = selectedAudioTrackID { carriedAudioChoice = TrackMatching.choice(for: id, in: candidates(audio: true)) }
+        if userPickedSubtitle, activeExternalSubtitleID == nil { carriedSubtitleChoice = TrackMatching.choice(for: selectedEmbeddedSubtitleID, in: candidates(audio: false)) }
+        audioChoicesApplied = false
+        subtitleChoicesApplied = false
+    }
+
+    /// The engine now plays other streams (another program, another video track): the track lists are new, so the remembered picks and language
+    /// preferences are applied to them again, and `info` follows what the engine plays.
+    func streamsDidChange(resetChoices: Bool) {
+        if let updated = engine?.info { info = updated }
+        if resetChoices {
+            userPickedAudio = false
+            userPickedSubtitle = false
+            audioChoicesApplied = false
+            subtitleChoicesApplied = false
+            subtitleChosenByPreference = false
+            subtitleWhy = nil
+        }
+        refreshTracks()
+        if resetChoices { applyTrackChoices(final: true) }
+    }
+
+    func engineTracksDidChange(_ engine: PlaybackEngine) {
+        guard engine === self.engine else { return }
+        refreshTracks()
+        applyTrackChoices(final: false)
+        applyLateCaptionChoice()
+    }
+
+    /// Closed captions are found a moment after the file opens, when the other choices have already been made: a caption channel the viewer chose
+    /// for this file before (and nothing else since) comes back as soon as it is listed.
+    private func applyLateCaptionChoice() {
+        guard !userPickedSubtitle || carriedSubtitleChoice != nil, activeExternalSubtitleID == nil, selectedEmbeddedSubtitleID == nil,
+              let choice = carriedSubtitleChoice ?? rememberedForFile?.subtitle, choice.kind == .track, let id = choice.id, id.hasPrefix("cc:"),
+              embeddedSubtitleTracks.contains(where: { $0.id == id }) else { return }
+        setSubtitleTrack(id, announce: false)
+        refreshTracks()
+    }
+}
+
+extension PlayerModel {
+    /// View ▸ Actual Size, Half Size, Double Size and Fit to Screen.
+    var canUseSizeCommands: Bool { canResizeWindow && !isMiniPlayer }
+}

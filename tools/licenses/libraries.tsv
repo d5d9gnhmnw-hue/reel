@@ -1,0 +1,31 @@
+# Every library that goes into Reel.app. tools/make-acknowledgments.py fails the build for a library that is not here.
+# match	package	name	license	license files (in the package; "./" = in this project)	source archive offered with releases
+libavcodec.	ffmpeg	FFmpeg (libavcodec)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libavfilter.	ffmpeg	FFmpeg (libavfilter)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libavformat.	ffmpeg	FFmpeg (libavformat)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libavutil.	ffmpeg	FFmpeg (libavutil)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libswresample.	ffmpeg	FFmpeg (libswresample)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libswscale.	ffmpeg	FFmpeg (libswscale)	GPL-3.0-or-later	LICENSE.md,COPYING.GPLv3	yes
+libx264.	x264	x264	GPL-2.0-or-later	COPYING	yes
+libx265.	x265	x265	GPL-2.0-or-later	COPYING	yes
+static:libdvdread.a	libdvdread	libdvdread	GPL-2.0-or-later	COPYING	yes
+static:libdvdnav.a	libdvdnav	libdvdnav	GPL-2.0-or-later	COPYING	yes
+libbluray.	libbluray	libbluray	LGPL-2.1-or-later	COPYING	yes
+libudfread.	libudfread	libudfread	LGPL-2.1-or-later	COPYING	yes
+libmp3lame.	lame	LAME	LGPL-2.0-or-later	COPYING,LICENSE	yes
+libmpg123.	mpg123	mpg123	LGPL-2.1-only	COPYING	yes
+libintl.	gettext	gettext (libintl)	LGPL-2.1-or-later	./tools/licenses/LGPL-2.1.txt	yes
+liblzma.	xz	XZ Utils (liblzma)	0BSD	COPYING,COPYING.0BSD	no
+libcrypto.	openssl@3	OpenSSL (libcrypto)	Apache-2.0	LICENSE.txt	no
+libssl.	openssl@3	OpenSSL (libssl)	Apache-2.0	LICENSE.txt	no
+libdav1d.	dav1d	dav1d	BSD-2-Clause	COPYING	no
+libSvtAv1Enc.	svt-av1	SVT-AV1	BSD-3-Clause-Clear	LICENSE.md,LICENSE-BSD2.md	no
+libvpx.	libvpx	libvpx	BSD-3-Clause	LICENSE	no
+libopus.	opus	Opus	BSD-3-Clause	COPYING	no
+libvmaf.	libvmaf	libvmaf	BSD-2-Clause-Patent	LICENSE	no
+libbrotlicommon.	brotli	Brotli	MIT	LICENSE	no
+libbrotlidec.	brotli	Brotli	MIT	LICENSE	no
+libfontconfig.	fontconfig	Fontconfig	HPND-sell-variant, Unicode-3.0, MIT and others	COPYING	no
+libfreetype.	freetype	FreeType	GPL-2.0-or-later	LICENSE.TXT,./tools/licenses/GPL-2.0.txt	yes
+libpng16.	libpng	libpng	libpng-2.0	LICENSE	no
+framework:Sparkle	-	Sparkle	MIT and others (see text)	Vendor/Sparkle/LICENSE	no

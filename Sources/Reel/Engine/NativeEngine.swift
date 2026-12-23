@@ -1,0 +1,531 @@
+import AppKit
+import AVFoundation
+import Foundation
+import VideoToolbox
+
+/// AVPlayer for everything Apple's media stack handles itself: MP4/MOV with
+/// H.264, HEVC, ProRes, AAC, Dolby… Gets AirPlay, HDR/Dolby Vision, hardware
+/// decode and the system's subtitle rendering for free.
+@MainActor
+final class NativeEngine: NSObject, PlaybackEngine {
+    weak var delegate: PlaybackEngineDelegate?
+    let kind = EngineKind.native
+    let player = AVPlayer()
+    let playerLayer = AVPlayerLayer()
+    var layer: CALayer { playerLayer }
+    let info: MediaInfo?
+    let embeddedSubtitles: SubtitleTrack? = nil
+
+    private let url: URL
+    let asset: AVURLAsset
+    private(set) var item: AVPlayerItem?
+    private var timeObserver: Any?
+    private var observers: [NSKeyValueObservation] = []
+    private var notificationTokens: [NSObjectProtocol] = []
+    private var audibleGroup: AVMediaSelectionGroup?
+    private var legibleGroup: AVMediaSelectionGroup?
+    /// Subtitles ▸ Off was asked for: if AVPlayer turns a track on by itself afterwards, it is switched off again.
+    private var subtitlesPinnedOff = false
+    private var desiredRate: Float = 1
+    /// Night Mode and Dialogue Boost: a tap on the item's audio tracks while a switch is on (see AudioDynamicsTap).
+    let enhancementBox = AudioEnhancementBox()
+    var enhancementGeneration = 0
+    var enhancementUnavailableReason: String?
+    private var loadedDuration: Double = 0
+    /// Pictures for the 360 / 3D renderer, attached to the item only while it asks (Engine/Projection).
+    lazy var projectionSourceStorage = NativeProjectionSource(engine: self)
+    private var presentationSize: CGSize = .zero
+    private(set) var chapters: [ChapterInfo] = []
+    /// In the error's user info: the viewer had asked to play, so the engine that takes over starts playing.
+    nonisolated static let playWantedKey = "ReelPlayWanted"
+    private var firstPlayWatched = false
+    private var playRequested = false
+    private var firstPlayStart = 0.0
+    /// The viewer paused and has not played since: an end-of-file announcement that was already on its way must not start playback again.
+    private var pausedByViewer = false
+    private(set) var isPlaying = false {
+        didSet {
+            guard isPlaying != oldValue else { return }
+            // Nothing is counted while nothing plays; the next read of the statistics brings the meter back.
+            if !isPlaying { frameMeter.detach() }
+            delegate?.engine(self, playbackStateDidChange: isPlaying)
+        }
+    }
+
+    init(url: URL, info: MediaInfo?) {
+        self.url = url
+        self.info = info
+        asset = AVURLAsset(url: url)
+        super.init()
+        playerLayer.player = player
+        playerLayer.videoGravity = .resizeAspect
+        playerLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
+        // AVPlayer decodes HDR and Dolby Vision itself. HDR files play at the display's full range;
+        // SDR files are unaffected. See EDR.
+        EDR.requestFullRange(on: playerLayer)
+        player.preventsDisplaySleepDuringVideoPlayback = true
+        player.allowsExternalPlayback = true
+        player.appliesMediaSelectionCriteriaAutomatically = true
+        chapters = info?.chapters ?? []
+        EngineCensus.watch?(self, false)
+    }
+
+    /// Gapless hand-over between two native engines: the next track's player starts on the sound output the playing one was sent to
+    /// (an AirPlay or other device chosen with the route picker), so the route does not fall back to the Mac's speakers at the join.
+    func carryOutputRoute(from other: NativeEngine) {
+        if let device = other.player.audioOutputDeviceUniqueID { player.audioOutputDeviceUniqueID = device }
+        player.allowsExternalPlayback = other.player.allowsExternalPlayback
+    }
+
+    var duration: Double { loadedDuration > 0 ? loadedDuration : (info?.duration ?? 0) }
+    var currentTime: Double { max(0, player.currentTime().seconds.isFinite ? player.currentTime().seconds : 0) }
+    var naturalSize: CGSize { presentationSize != .zero ? presentationSize : (info?.naturalSize ?? .zero) }
+
+    var rate: Float {
+        get { desiredRate }
+        set {
+            desiredRate = max(0.1, min(newValue, 8))
+            player.defaultRate = desiredRate   // what the Picture in Picture window's own Play uses
+            updatePitchAlgorithm()
+            if isPlaying { player.rate = desiredRate; frameMeter.setRate(desiredRate) }
+        }
+    }
+
+    /// 0...2. Up to 1 it is the player's own volume, exactly as before; above 1 the player stays at full and a tap on the audio track adds the
+    /// extra gain with the limiter after it (see AudioDynamicsTap), installed only while the volume is above 100 % (or a switch is on).
+    var volume: Float {
+        get { requestedVolume }
+        set {
+            let value = newValue.isFinite ? min(max(newValue, 0), Float(AudioDynamicsDefaults.maxVolumeBoost)) : 1
+            requestedVolume = value
+            player.volume = enhancementBox.stage.passThrough ? 1 : min(value, 1)
+            let boost = Double(max(value, 1))
+            guard boost != enhancementBox.volumeBoost else { return }
+            enhancementBox.volumeBoost = boost
+            refreshAudioMix()
+        }
+    }
+    private var requestedVolume: Float = 1
+
+    var isMuted: Bool {
+        get { player.isMuted }
+        set { player.isMuted = newValue }
+    }
+
+    var audioTracks: [TrackOption] { options(in: audibleGroup, prefix: "a") }
+    var subtitleTracks: [TrackOption] { options(in: legibleGroup, prefix: "l") }
+
+    var selectedAudioTrackID: String? { selectedID(in: audibleGroup, prefix: "a") }
+    var selectedSubtitleTrackID: String? { selectedID(in: legibleGroup, prefix: "l") }
+
+    var usesHardwareDecoding: Bool? { nil }
+
+    private var trackColor: HDRMetadata?
+
+    var hdrStatus: HDRStatus {
+        let container = info?.primaryVideo?.hdr ?? HDRMetadata()
+        let metadata = trackColor?.merged(container: container) ?? container
+        return HDRStatus(format: metadata.format, metadata: metadata,
+                         source: trackColor != nil ? "AVFoundation track" : "container",
+                         requestsFullRange: EDR.requestsFullRange(playerLayer), display: EDR.display(showing: playerLayer))
+    }
+    var decoderDescription: String {
+        var parts = ["AVFoundation"]
+        if let v = info?.primaryVideo { parts.append("\(v.codecName) \(v.width)×\(v.height)") }
+        if let a = info?.audioStreams.first { parts.append("\(a.codecName) \(a.channelLayout ?? "")") }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The newest access-log event of the current item: frames the player dropped and the stream's indicated bit rate.
+    private var lastAccessLog: (dropped: Int, bitrate: Double)?
+    /// Dropped and late pictures counted from an output on the item, attached only while statistics are being read (see NativeFrameMeter).
+    let frameMeter = NativeFrameMeter()
+    private var accessLogFetch: Task<Void, Never>?
+
+    private func refreshAccessLog() {
+        guard accessLogFetch == nil, let item else { return }
+        accessLogFetch = Task { [weak self] in
+            let log = await item.accessLog
+            guard let self else { return }
+            self.accessLogFetch = nil
+            guard self.item === item else { return }
+            if let event = log?.events.last {
+                self.lastAccessLog = (Int(event.numberOfDroppedVideoFrames), event.indicatedBitrate)
+            }
+        }
+    }
+
+    /// Reads the access log now and waits for it (a read already under way is waited for, then repeated, so the answer is not older than the call).
+    func settleStatistics() async {
+        if let pending = accessLogFetch { await pending.value }
+        guard let item else { return }
+        let log = await item.accessLog
+        guard self.item === item, let event = log?.events.last else { return }
+        lastAccessLog = (Int(event.numberOfDroppedVideoFrames), event.indicatedBitrate)
+    }
+
+    func statistics() -> PlaybackStatistics {
+        var stats = PlaybackStatistics(engine: .native)
+        stats.hdr = hdrStatus
+        if let v = info?.primaryVideo {
+            var codec = [v.codecDisplayName, v.profile].compactMap { $0 }.joined(separator: " ")
+            codec += " · \(v.width)×\(v.height)"
+            if v.frameRate > 0 { codec += String(format: " · %.2f fps", v.frameRate) }
+            stats.videoCodec = codec
+            if let type = Self.videoCodecType(v.codecName) {
+                let hardware = VTIsHardwareDecodeSupported(type)
+                stats.hardwareDecoding = hardware
+                stats.decoder = hardware ? "AVFoundation · VideoToolbox (hardware)" : "AVFoundation · system software decoder"
+            } else {
+                stats.decoder = "AVFoundation"
+            }
+        }
+        if let a = info?.audioStreams.first {
+            stats.audioCodec = [a.codecDisplayName, a.channelLayout].compactMap { $0 }.joined(separator: " · ")
+            stats.audioPath = "AVFoundation · CoreAudio"
+            stats.audioInfo = AudioInfo.info(AudioInfo.Facts(codec: a.codecName, displayName: a.codecDisplayName, profile: a.profile, channels: a.channels, layout: a.channelLayout,
+                                                             sampleRate: a.sampleRate, bitDepth: a.audioBitDepth))
+            stats.audioHandling = "decoded by AVFoundation; the system decides per output whether to pass it on"
+            stats.audioOutput = audioOutputSummary
+            stats.audioDevice = audioDeviceSummary
+            stats.airPlay = AirPlayActions.statisticsLine(engine: .native, hasPicture: info?.primaryVideo != nil, externalPlaybackActive: player.isExternalPlaybackActive)
+            stats.audioSpatial = audioSpatialSummary
+            stats.audioNightMode = AudioEnhancementText.night(on: enhancementBox.nightMode, readout: enhancementBox.readout, paused: !isPlaying)
+            stats.audioDialogueBoost = AudioEnhancementText.dialogue(on: enhancementBox.dialogueBoost, readout: enhancementBox.readout, paused: !isPlaying)
+            stats.audioVolumeBoost = AudioEnhancementText.volumeBoost(requested: enhancementBox.volumeBoost, readout: enhancementBox.readout, paused: !isPlaying)
+        }
+        // The access log is fetched asynchronously now: this call reads what the previous fetch found and starts the next one,
+        // so the numbers trail the player by one statistics refresh (about a second).
+        refreshAccessLog()
+        if let item, info?.primaryVideo != nil {
+            if isPlaying {
+                frameMeter.setRate(player.rate)
+                frameMeter.attach(to: item, frameRate: info?.primaryVideo?.frameRate ?? 0)
+            }
+            let seen = frameMeter.counter.readout
+            if seen.frames > 0 {
+                stats.framesDelivered = seen.frames
+                stats.droppedFrames = seen.dropped
+                stats.uncheckedFrames = seen.unchecked > 0 ? seen.unchecked : nil
+                stats.lateFrames = seen.late
+            }
+        }
+        if let log = lastAccessLog {
+            // A stream's access log can say how many pictures the player dropped; for a file it has no events, and -1 means "not known".
+            if stats.droppedFrames == nil, log.dropped >= 0 { stats.droppedFrames = log.dropped }
+            if log.bitrate > 0 { stats.bitRate = TimeFormatting.bitRate(Int64(log.bitrate)) }
+        }
+        if stats.bitRate == nil, let rate = info?.bitRate, rate > 0 { stats.bitRate = TimeFormatting.bitRate(rate) }
+        return stats
+    }
+
+    private static func videoCodecType(_ name: String) -> CMVideoCodecType? {
+        switch name {
+        case "h264": kCMVideoCodecType_H264
+        case "hevc": kCMVideoCodecType_HEVC
+        case "av1": kCMVideoCodecType_AV1
+        case "vp9": kCMVideoCodecType_VP9
+        case "mpeg4": kCMVideoCodecType_MPEG4Video
+        case "mpeg2video": kCMVideoCodecType_MPEG2Video
+        case "mjpeg": kCMVideoCodecType_JPEG
+        case "prores": kCMVideoCodecType_AppleProRes422
+        default: nil
+        }
+    }
+
+    /// How long AVFoundation may stay silent (neither ready nor failed) before the file goes to the extended engine. Some
+    /// files it opens without a word and never starts (an audio-only MP4 that holds MP3, for one); a local file is ready in
+    /// well under a second, so this is generous.
+    nonisolated(unsafe) static var silenceLimit: TimeInterval = 6
+
+    func load() {
+        let item = AVPlayerItem(asset: asset)
+        Self.allowSpatialization(on: item)
+        self.item = item
+        updatePitchAlgorithm()   // by the speed already set: a song opened at 1.25× gets the music algorithm
+        refreshAudioMix()
+        let limit = Self.silenceLimit
+        DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self, weak item] in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.item === item, item.status == .unknown else { return }
+                self.delegate?.engine(self, didFail: NSError(domain: "Reel", code: 3, userInfo: [NSLocalizedDescriptionKey: "AVFoundation did not open this file"]))
+            }
+        }
+        observers.append(item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in self?.statusChanged(item) }
+        })
+        observers.append(item.observe(\.presentationSize, options: [.new]) { [weak self] item, _ in
+            Task { @MainActor in self?.presentationSize = item.presentationSize }
+        })
+        notificationTokens.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // The end was announced, then the viewer paused before it was handled: a looping or advancing player would play on over the pause.
+                if self.pausedByViewer { return }
+                self.isPlaying = false
+                self.delegate?.engineDidReachEnd(self)
+            }
+        })
+        // AVPlayer changes the selection itself (automatic selection when the item is ready, a new audio track,
+        // forced subtitles): the menu has to show what is really displayed.
+        // A jump made past this engine (the Picture in Picture skip buttons drive the player itself).
+        notificationTokens.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.timeJumpedNotification, object: item, queue: nil) { [frameMeter] _ in
+            frameMeter.counter.reset()
+        })
+        notificationTokens.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.mediaSelectionDidChangeNotification, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.mediaSelectionDidChange() }
+        })
+        notificationTokens.append(NotificationCenter.default.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] note in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
+                self.delegate?.engine(self, didFail: error ?? NSError(domain: "Reel", code: 1, userInfo: [NSLocalizedDescriptionKey: "Playback stopped"]))
+            }
+        })
+        observers.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                // rate == 0 as well: a loop restarts playback at the end of the file before this runs, and the stale
+                // "paused" of the moment the file ended must not switch the state back off.
+                if player.timeControlStatus == .paused, player.rate == 0, self.isPlaying, self.player.currentItem?.status == .readyToPlay,
+                   self.duration > 0, self.currentTime < self.duration - 0.5 {
+                    // Paused by the system (route change, etc.).
+                    self.isPlaying = false
+                } else if player.timeControlStatus != .paused, player.rate != 0, !self.isPlaying, self.item?.status == .readyToPlay {
+                    // Started past this engine: the Picture in Picture window drives the player itself. At the end of the file the player would
+                    // stop again at once without a word, so that is a Play of ours, which starts over.
+                    if Self.playStartsOver(pendingSeek: self.pendingSeekTarget, current: self.currentTime, duration: self.duration) { self.play(); return }
+                    self.pausedByViewer = false
+                    self.isPlaying = true
+                }
+                // A timed start (gapless, crossfade) turned waiting off; once it plays, a short stall must not stop it for good.
+                if player.timeControlStatus == .playing, !player.automaticallyWaitsToMinimizeStalling { player.automaticallyWaitsToMinimizeStalling = true }
+            }
+        })
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: info?.isAudioOnly == true ? MusicClock.audioOnlyRate : 30), queue: .main) { [weak self] time in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                // It moved: a short loop may be back at its start when the first-play check looks.
+                if self.playRequested, abs(time.seconds - self.firstPlayStart) > 0.05 { self.playRequested = false }
+                self.delegate?.engine(self, timeDidChange: max(0, time.seconds))
+            }
+        }
+        player.replaceCurrentItem(with: item)
+        Task { await loadMetadata() }
+    }
+
+    private func loadMetadata() async {
+        do {
+            let (duration, audible, legible) = try await (asset.load(.duration), asset.loadMediaSelectionGroup(for: .audible), asset.loadMediaSelectionGroup(for: .legible))
+            loadedDuration = duration.isNumeric ? duration.seconds : 0
+            // AVFoundation's own reading of the track's color tags and HDR metadata (colr, mdcv, clli, dvcC).
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let descriptions = try? await track.load(.formatDescriptions), let description = descriptions.first {
+                trackColor = HDRMetadata.from(formatDescription: description)
+            }
+            audibleGroup = audible
+            legibleGroup = legible
+            if chapters.isEmpty {
+                let groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
+                var loaded: [ChapterInfo] = []
+                for group in groups {
+                    let start = group.timeRange.start.seconds
+                    let end = group.timeRange.end.seconds
+                    var title: String?
+                    for metadata in group.items where metadata.commonKey == .commonKeyTitle {
+                        title = try? await metadata.load(.stringValue)
+                    }
+                    loaded.append(ChapterInfo(start: start, end: end.isFinite ? end : start, title: title))
+                }
+                chapters = ChapterList.normalized(loaded, duration: loadedDuration)
+            }
+            delegate?.engineTracksDidChange(self)
+        } catch {
+            // Metadata is optional; playback status reports real failures.
+        }
+    }
+
+    private func mediaSelectionDidChange() {
+        if subtitlesPinnedOff, let group = legibleGroup, group.allowsEmptySelection, let item,
+           item.currentMediaSelection.selectedMediaOption(in: group) != nil {
+            item.select(nil, in: group)   // posts this notification again, with nothing selected
+            return
+        }
+        delegate?.engineTracksDidChange(self)
+    }
+
+    private func statusChanged(_ item: AVPlayerItem) {
+        switch item.status {
+        case .readyToPlay:
+            presentationSize = item.presentationSize
+            if loadedDuration == 0, item.duration.isNumeric { loadedDuration = item.duration.seconds }
+            delegate?.engineDidBecomeReady(self)
+            if pendingPlay { pendingPlay = false; play() }
+        case .failed:
+            delegate?.engine(self, didFail: item.error ?? NSError(domain: "Reel", code: 2, userInfo: [NSLocalizedDescriptionKey: "AVFoundation could not play this file"]))
+        default:
+            break
+        }
+    }
+
+    private var pendingPlay = false
+
+    /// Where the newest seek is going until the player confirms it (its clock reads the old position meanwhile).
+    private var pendingSeekTarget: Double?
+    private var seekGeneration = 0
+    /// A seek the player has not finished yet.
+    var isSeeking: Bool { pendingSeekTarget != nil }
+    /// A frame step was asked for and its picture has not been handed to the projection view yet: the player's clock moves at once, the picture of a
+    /// step backward in a long group of pictures only after they were decoded again. There is no completion to wait for.
+    private(set) var awaitingSteppedPicture = false
+    func steppedPictureArrived() { awaitingSteppedPicture = false }
+
+    /// Play at the end of the file starts over, unless a seek is still on its way: the player's clock reads the old position
+    /// (the end) until the seek lands, and starting over then would throw the seek away.
+    nonisolated static func playStartsOver(pendingSeek: Double?, current: Double, duration: Double) -> Bool {
+        duration > 0 && (pendingSeek ?? current) >= duration - 0.05
+    }
+
+    func play() {
+        guard item?.status == .readyToPlay else { pendingPlay = true; return }
+        // A seek still in flight decides where playback is: the player's own clock may still read the old position (the end).
+        if Self.playStartsOver(pendingSeek: pendingSeekTarget, current: currentTime, duration: duration) { seek(to: 0) }
+        pausedByViewer = false
+        player.rate = desiredRate
+        frameMeter.counter.reset()
+        frameMeter.setRate(desiredRate)
+        isPlaying = true
+        watchFirstPlay()
+    }
+
+    /// A local file AVFoundation calls ready but then never plays (the player pauses itself at once; an MP3 inside an MP4 does this at random) would sit
+    /// on a still picture for good. If the first Play moves the clock nowhere within the silence limit, the file goes to the extended engine like one that
+    /// never opened. Pause cancels the watch, so a viewer who pauses is never taken for a stall.
+    private func watchFirstPlay() {
+        guard !firstPlayWatched, let item, url.isFileURL else { return }
+        firstPlayWatched = true
+        playRequested = true
+        let start = player.currentTime().seconds
+        firstPlayStart = start
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.silenceLimit) { [weak self, weak item] in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.item === item, self.playRequested, item.status == .readyToPlay else { return }
+                let now = self.player.currentTime().seconds
+                guard abs(now - start) < 0.05 else { return }
+                self.delegate?.engine(self, didFail: NSError(domain: "Reel", code: 3, userInfo: [NSLocalizedDescriptionKey: "AVFoundation did not play this file", NativeEngine.playWantedKey: true]))
+            }
+        }
+    }
+
+    var isAboutToPlay: Bool { pendingPlay }
+
+    var canStartAtHostTime: Bool { item?.status == .readyToPlay && !isPlaying && pendingSeekTarget == nil && loadedDuration > 0 }
+
+    /// Music hand-over: the first sample plays at `host` on the host clock.
+    func startPlaying(atHostTime host: CMTime) {
+        guard item?.status == .readyToPlay else { return }
+        pendingPlay = false
+        pausedByViewer = false
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.setRate(desiredRate, time: .invalid, atHostTime: host)
+        isPlaying = true
+    }
+
+    func pause() {
+        pausedByViewer = true
+        playRequested = false
+        pendingPlay = false
+        player.pause()
+        frameMeter.setRate(0)
+        isPlaying = false
+    }
+
+    func seek(to seconds: Double) {
+        guard seconds.isFinite else { return }
+        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 90_000)
+        seekGeneration += 1
+        let generation = seekGeneration
+        pendingSeekTarget = max(0, seconds)
+        awaitingSteppedPicture = false
+        frameMeter.counter.beginSeek()
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated {
+                guard let self, self.seekGeneration == generation else { return }
+                self.pendingSeekTarget = nil
+                self.frameMeter.counter.endSeek()
+            } }
+        }
+    }
+
+    /// The statistics are no longer being looked at (panel closed, window hidden): the frame meter goes now.
+    func releaseStatistics() { frameMeter.detach() }
+
+    func stepFrame(forward: Bool) {
+        pause()
+        // At either end of the file nothing moves and no picture follows.
+        awaitingSteppedPicture = forward ? duration <= 0 || currentTime < duration - 0.05 : currentTime > 0.001
+        item?.step(byCount: forward ? 1 : -1)
+    }
+
+    func selectAudioTrack(_ id: String?) { select(id, in: audibleGroup, prefix: "a") }
+    /// `--no-video`: the picture's track is switched off, the sound plays on.
+    func setVideoOff(_ off: Bool) {
+        for track in item?.tracks ?? [] where track.assetTrack?.mediaType == .video { track.isEnabled = !off }
+    }
+    func selectSubtitleTrack(_ id: String?) {
+        subtitlesPinnedOff = id == nil
+        select(id, in: legibleGroup, prefix: "l")
+    }
+
+    func shutdown() {
+        EngineCensus.watch?(self, true)
+        frameMeter.detach()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        observers.removeAll()
+        notificationTokens.forEach { NotificationCenter.default.removeObserver($0) }
+        notificationTokens.removeAll()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+    }
+
+    // MARK: - Media selection
+
+    private func options(in group: AVMediaSelectionGroup?, prefix: String) -> [TrackOption] {
+        guard let group else { return [] }
+        return group.options.enumerated().map { index, option in
+            var name = option.displayName
+            if name.isEmpty || name.localizedCaseInsensitiveContains("unknown language") {
+                // A closed-caption track the system lists without a language (a QuickTime caption track) is still named for what it is.
+                name = prefix == "a" ? "Audio track \(index + 1)" : (option.mediaType == .closedCaption ? "Closed Captions" : "Subtitle track \(index + 1)")
+            }
+            var parts: [String] = [name]
+            if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) || option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility) { parts.append("SDH") }
+            return TrackOption(id: "\(prefix):\(index)", title: parts.joined(separator: " · "),
+                               language: Self.language(of: option),
+                               isForced: prefix == "l" && option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+        }
+    }
+
+    /// The real language of an option from its locale tags, not from its display name.
+    static func language(of option: AVMediaSelectionOption) -> String? {
+        LanguageCodes.normalize(extendedTag: option.extendedLanguageTag, locale: option.locale)
+    }
+
+    private func selectedID(in group: AVMediaSelectionGroup?, prefix: String) -> String? {
+        guard let group, let item, let selected = item.currentMediaSelection.selectedMediaOption(in: group),
+              let index = group.options.firstIndex(of: selected) else { return nil }
+        return "\(prefix):\(index)"
+    }
+
+    private func select(_ id: String?, in group: AVMediaSelectionGroup?, prefix: String) {
+        guard let group, let item else { return }
+        guard let id, id.hasPrefix("\(prefix):"), let index = Int(id.dropFirst(2)), group.options.indices.contains(index) else {
+            if group.allowsEmptySelection { item.select(nil, in: group) }
+            delegate?.engineTracksDidChange(self)
+            return
+        }
+        item.select(group.options[index], in: group)
+        delegate?.engineTracksDidChange(self)
+    }
+}
