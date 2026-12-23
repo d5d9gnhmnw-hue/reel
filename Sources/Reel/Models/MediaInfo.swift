@@ -33,6 +33,13 @@ struct MediaInfo: Equatable {
     /// What Automatic plays: the variant with the highest bandwidth (Reel does not switch between variants by itself).
     var bestVariant: StreamInfo? { videoVariants.last }
     var isAudioOnly: Bool { videoStreams.isEmpty && !audioStreams.isEmpty }
+    /// The sound tracks the extended engine has a decoder for (all of them when it has none at all, so that the file still says what it holds).
+    var audibleStreams: [StreamInfo] {
+        let known = audioStreams.filter { FFmpeg.canDecode($0.codecName) }
+        return known.isEmpty ? audioStreams : known
+    }
+    /// A bare H.264 or HEVC stream (.h264, .265): pictures one after another, without times, a length or an index.
+    var isRawPictures: Bool { Demuxer.rawPictureFormats.contains(container) }
 
     var naturalSize: CGSize? {
         guard let v = primaryVideo, v.width > 0, v.height > 0 else { return nil }
@@ -50,6 +57,8 @@ struct StreamInfo: Equatable, Identifiable {
     var index: Int
     var kind: Kind
     var codecName: String
+    /// The four letters the container calls the format by ("hvc1" and "hev1" are both HEVC); nil when it has none that can be written.
+    var codecTag: String?
     var codecLongName: String?
     var profile: String?
     var language: String?

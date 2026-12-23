@@ -265,7 +265,8 @@ final class HuntD6DVDJumpTests: XCTestCase {
             XCTAssertEqual(r.length, 6.1, accuracy: 0.1)
             for place in [5.9, 4.0, 1.0, 5.9] {
                 XCTAssertNoThrow(try r.demuxer.seek(to: place), "\(state) \(place)")
-                XCTAssertNotNil(r.picture(), "\(state) \(place)")
+                let once = try XCTUnwrap(r.picture(), "\(state) \(place)")
+                if place > 5 { XCTAssertGreaterThan(once, 2, "\(state) \(place): the last pictures, not the whole title again") }
                 XCTAssertNoThrow(try r.demuxer.seek(to: place), "\(state) \(place) again")
                 let first = try XCTUnwrap(r.picture(), "\(state) \(place) again")
                 XCTAssertLessThanOrEqual(first, min(place, 3.1), "\(state) \(place)")

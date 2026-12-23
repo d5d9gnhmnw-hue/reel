@@ -24,11 +24,17 @@ final class VideoPipe: ConvertPipe {
     private var encoder: UnsafeMutablePointer<AVCodecContext>?
     private var encoderTimeBase = AVRational(num: 1, den: 90000)
     private var lastEncodedPTS = Int64.min
+    /// The time (in the encoder's time base) the even grid of the stated rate is counted from: the first picture's, or that of the last picture beside the grid.
+    private var gridStart: Int64?
+    /// Seconds the filters took off the source's clock (0 when they left it alone).
+    private var takenOff = 0.0
     private let frame = Frame()!
     private let filtered = Frame()!
     private var stage: ColorStage?
     private let frameRate: AVRational
-    private var constantRate: Bool
+    private let constantRate: Bool
+    /// The fps filter hands over pictures at exactly `frameRate`.
+    private let evenedByFilter: Bool
     private var cancelled: Bool { owner.interrupt.isCancelled }
 
     var isOpen: Bool { encoder != nil }
@@ -50,13 +56,16 @@ final class VideoPipe: ConvertPipe {
         var rate = guessed.num > 0 && guessed.den > 0 ? guessed : AVRational(num: 30, den: 1)
         let r = source.pointee.r_frame_rate, a = source.pointee.avg_frame_rate
         var constant = r.num > 0 && a.num > 0 && av_cmp_q(r, a) == 0
+        var evened = false
         if let cap = encode.frameRateCap, FFmpeg.rationalDouble(rate) > cap + 0.01 {
             // The fps filter hands the encoder an even rate.
             rate = av_d2q(cap, 100_000)
             constant = true
+            evened = true
         }
         frameRate = rate
         constantRate = constant
+        evenedByFilter = evened
         if encode.usesCoreImage {
             var burner: SubtitleBurner?
             if let burn = request.burnSubtitle {
@@ -238,7 +247,6 @@ final class VideoPipe: ConvertPipe {
         try FFmpeg.check(avfilter_graph_create_filter(&sink, avfilter_get_by_name("buffersink"), "out", nil, nil, g), "Could not build the picture filters")
 
         var chain: [String] = []
-        let offset = owner.cutStart
         let startTrim = owner.plan.trimStart != nil
         let startAbs = owner.cutStart
         if startTrim || owner.cutEndSeconds != nil {
@@ -246,7 +254,12 @@ final class VideoPipe: ConvertPipe {
             if let end = owner.cutEndSeconds { t += ":end=\(String(format: "%.6f", end))" }
             chain.append(t)
         }
-        if offset > 0.0001 { chain.append("setpts=PTS-\(String(format: "%.6f", offset))/TB") }
+        // The new file starts at 0. The start is below 0 when a broadcast's clock started over in the recording's first minute. Whole ticks, as for the
+        // copied tracks: what is taken off here is known exactly, and a subtitle drawn in is looked up with it added back.
+        let base = source.pointee.time_base
+        let ticks = av_rescale_q(Int64((startAbs * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), base)
+        if ticks != 0 { chain.append("setpts=PTS\(ticks > 0 ? "-" : "+")\(abs(ticks))") }
+        takenOff = FFmpeg.seconds(ticks, base) ?? 0
 
         var hwIn = f.pointee.hw_frames_ctx != nil
         let sw = swFormat(of: f)
@@ -323,7 +336,7 @@ final class VideoPipe: ConvertPipe {
         var processed: UnsafeMutablePointer<AVFrame>?
         defer { av_frame_free(&processed) }
         if let stage {
-            let out = try stage.process(f, timeBase: base, timestampSeconds: FFmpeg.seconds(f.pointee.pts, base) ?? 0)
+            let out = try stage.process(f, timeBase: base, timestampSeconds: (FFmpeg.seconds(f.pointee.pts, base) ?? 0) + takenOff)
             processed = out
             current = out
         }
@@ -332,6 +345,7 @@ final class VideoPipe: ConvertPipe {
         var pts = current.pointee.pts
         if pts != REEL_AV_NOPTS_VALUE {
             pts = av_rescale_q_rnd(pts, base, encoderTimeBase, AVRounding(rawValue: AV_ROUND_NEAR_INF.rawValue | AV_ROUND_PASS_MINMAX.rawValue))
+            pts = evenTime(pts)
             if pts <= lastEncodedPTS { pts = lastEncodedPTS + 1 }
             lastEncodedPTS = pts
             current.pointee.pts = pts
@@ -346,6 +360,19 @@ final class VideoPipe: ConvertPipe {
             break
         }
         try drainEncoder()
+    }
+
+    /// MKV and FLV keep whole milliseconds, so the pictures of a perfectly even film lie up to a millisecond beside their places: such a picture goes back to its
+    /// place at the stated rate. Any other keeps its own time. A film whose rate changes on the way may hold more pictures a second than it states, and counted
+    /// in stated pictures each one too many would make all that follow late against the sound.
+    private func evenTime(_ pts: Int64) -> Int64 {
+        guard constantRate, !evenedByFilter, frameRate.num > 0 else { return pts }
+        guard let first = gridStart else { gridStart = pts; return pts }
+        let second = Int64(encoderTimeBase.den), rate = Int64(frameRate.num), picture = second * Int64(frameRate.den)   // a picture lasts picture / rate ticks
+        let place = first + av_rescale(av_rescale(pts - first, rate, picture), picture, rate)
+        if abs(pts - place) <= second / 1000 + 1 { return place }
+        gridStart = pts   // a join, or a stretch at another rate: what follows is even again from here
+        return pts
     }
 
     private func drainEncoder() throws {
@@ -371,16 +398,11 @@ final class VideoPipe: ConvertPipe {
         if let hw = f.pointee.hw_frames_ctx { ctx.pointee.hw_frames_ctx = av_buffer_ref(hw) }
         ctx.pointee.sample_aspect_ratio = AVRational(num: 1, den: 1)
         let fps = frameRate
-        // A picture that starts between two frame ticks (a transport stream whose sound begins 10 ms before its picture) keeps that start:
-        // counting in whole frames would round it away and move the picture against the sound.
-        var startsBetweenTicks = false
-        if f.pointee.pts != REEL_AV_NOPTS_VALUE, fps.num > 0, let t = FFmpeg.seconds(f.pointee.pts, base) {
-            let frames = t * FFmpeg.rationalDouble(fps)
-            startsBetweenTicks = abs(frames - frames.rounded()) > 0.02
-        }
-        if constantRate, fps.num > 0, !startsBetweenTicks {
+        if evenedByFilter, fps.num > 0 {
             encoderTimeBase = av_inv_q(fps)
-            // Very large denominators (1001/30000) are fine; 1/1000-style bases from other containers are not used here.
+        } else if constantRate, fps.num > 0, fps.num <= 1_000_000 {
+            // Fine enough for every picture's own time, and a picture at the stated rate is a whole number of ticks (23.976 is not in 1/90000).
+            encoderTimeBase = AVRational(num: 1, den: fps.num * ((90000 + fps.num - 1) / fps.num))
         } else {
             encoderTimeBase = AVRational(num: 1, den: 90000)
         }

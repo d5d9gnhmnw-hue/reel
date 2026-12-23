@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import dnssd
 
 /// A byte pipe to a receiver. The real one is TLS over TCP; the tests use plain TCP to a fake receiver written at the protocol level.
 protocol CastTransport: AnyObject, Sendable {
@@ -304,12 +305,26 @@ final class CastDiscovery: @unchecked Sendable {
     private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "reel.cast.discovery")
     var onChange: (@Sendable ([CastDevice]) -> Void)?
+    /// Whether macOS keeps the local network from Reel (the person said no, or has not answered yet).
+    var onRefusal: (@Sendable (Bool) -> Void)?
+
+    /// What a state of the search says about that; nil: nothing.
+    static func isRefused(_ state: NWBrowser.State) -> Bool? {
+        switch state {
+        case .ready: false
+        case .waiting(.dns(let code)) where Int(code) == kDNSServiceErr_PolicyDenied: true
+        default: nil
+        }
+    }
 
     func start() {
         guard browser == nil else { return }
         let browser = NWBrowser(for: .bonjourWithTXTRecord(type: "_googlecast._tcp", domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             self?.onChange?(results.compactMap(Self.device(from:)).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending })
+        }
+        browser.stateUpdateHandler = { [weak self] state in
+            if let refused = Self.isRefused(state) { self?.onRefusal?(refused) }
         }
         browser.start(queue: queue)
         self.browser = browser

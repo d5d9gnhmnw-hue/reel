@@ -171,6 +171,9 @@ extension PlayerModel: ReplayGainSource {
 /// The system's Now Playing card for music: title, artist, album, track number and the picture.
 @MainActor
 enum MusicNowPlaying {
+    /// macOS tells artwork objects apart by identity: a new one is encoded and sent again, and this is called every second.
+    private static var made: (image: CGImage, artwork: MPMediaItemArtwork)?
+
     static func apply(to info: inout [String: Any], model: PlayerModel) {
         info[MPMediaItemPropertyTitle] = model.musicTitle
         if let artist = model.musicArtist { info[MPMediaItemPropertyArtist] = artist } else { info[MPMediaItemPropertyArtist] = nil }
@@ -179,8 +182,11 @@ enum MusicNowPlaying {
         if let track = model.currentCueTrack?.number ?? model.music.tags.track { info[MPMediaItemPropertyAlbumTrackNumber] = track }
         if let total = model.music.cue?.tracks.count ?? model.music.tags.trackTotal { info[MPMediaItemPropertyAlbumTrackCount] = total }
         if let image = model.music.art?.image {
-            let size = CGSize(width: image.width, height: image.height)
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: size) { _ in NSImage(cgImage: image, size: size) }
+            if made?.image !== image {
+                let size = CGSize(width: image.width, height: image.height)
+                made = (image, MPMediaItemArtwork(boundsSize: size) { _ in NSImage(cgImage: image, size: size) })
+            }
+            info[MPMediaItemPropertyArtwork] = made?.artwork
         }
     }
 }

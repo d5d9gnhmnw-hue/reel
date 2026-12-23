@@ -58,7 +58,7 @@ enum MenuReasons {
     static let noPictureInPictureLive = "Picture in Picture is not available for a camera, capture device or screen"
     static let miniPlayerSize = "The Mini Video Player is resized by dragging its edge"
     static let noPictureInPictureMusic = "Picture in Picture needs a picture; music has none"
-    static let noMiniVideoMusic = "A song has the Mini Player above"
+    static let noMiniVideoMusic = "A song has the Mini Player below"
     static let noLocalFile = "Only a file on this Mac can be shown in Finder"
     static let noSubtitleTracks = "This video has no subtitle tracks"
     static let oneAudioTrack = "This video has only one audio track"

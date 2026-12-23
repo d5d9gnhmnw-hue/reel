@@ -414,7 +414,7 @@ enum LaunchHelp {
       --audio-delay S      sound later (or earlier with a minus) by S seconds
       --subtitle-delay S   subtitles later (or earlier) by S seconds
       --aspect SHAPE       picture shape: default, 16:9, 4:3, 2.39:1 or 1.85:1
-      --crop W:H|off       crop the picture to a shape
+      --crop W:H|off       crop the picture to 16:9, 4:3, 1.85:1, 2.39:1 or 1:1
       --rotate 0|90|180|270   turn the picture
       --deinterlace auto|off
       --no-video, --no-audio   play only the sound, or only the picture

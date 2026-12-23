@@ -11,7 +11,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 ## Engines and playback basics
 
-- Automatic engine choice per file; Settings ▸ Video can force one. If AVFoundation refuses a file, Reel retries with the extended engine.
+- Automatic engine choice per file; Settings ▸ Video can force one. If AVFoundation refuses a file, cannot show its picture, plays none of its sound or cannot offer every language in it, Reel goes on with the extended engine, at the same place.
 - Native engine: MP4, MOV, M4V and friends through AVPlayer (HDR, Dolby Vision, AirPlay, system subtitles). Extended engine: MKV, AVI, WebM, MPEG-TS, FLV, WMV, OGV, RM, MXF and more, with VideoToolbox decode for H.264, HEVC, VP9, ProRes and AV1 where the Mac has the hardware, and software decode for the rest.
 - Playback Statistics (View ▸ Show Playback Statistics, ⌘1): engine, codec, decode path (hardware or software), delivered, dropped and late frames for both engines (native: counted by a frame meter only while the statistics are being read and the file is playing, dropped checked against the file's picture times and left out where they cannot tell, such as above 100 pictures a second, with pictures the meter could not watch counted apart as not checked; extended: the system renderer), audio underruns (extended; silence that is in the file does not count), audio path, queues, app and system CPU, GPU, memory, thermal state, plus rows for whatever is active (network, rewind buffer, disc, captions, conversion, streaming, projection, music).
 - Resume where playback stopped, remembered audio and subtitle choices per video, series memory (choices carry to the next episode in a folder), window size and position memory.
@@ -28,7 +28,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 | Item | Shortcut | What it does |
 | --- | --- | --- |
 | New Window | ⌘N | Another player window. |
-| Open… | ⌘O | Files, folders, playlists and disc images. |
+| Open… | ⌘O | Files, playlists, CUE sheets and disc images. A folder of videos or songs opens as one list when dropped on a window or the Dock icon; a disc folder opens with Open Disc…. |
 | Open URL… | ⇧⌘O | HTTP(S), HLS, internet radio, RTSP, FTP, RTMP, UDP/multicast, SDP; keeps 20 recent addresses (tokens in the Keychain); sign-in sheet; Record in Background button. |
 | Open Disc… | none | DVD-Video and Blu-ray (unencrypted only) from a folder, ISO or drive; Audio CD; Video CD and Super Video CD. Open Other ▸ Recent Discs remembers where you stopped. |
 | Open Recent ▸ | none | The files you opened lately. |
@@ -44,11 +44,11 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 | Convert… | ⌃⌘E | See "Convert and record". |
 | Export ▸ Export Clip… | ⇧⌘E | The A-B loop or the part between two bookmarks, copied without re-encoding when it can be. |
 | Export ▸ Extract Audio… | none | One sound track, without re-encoding when it can be. |
-| Export ▸ Animated GIF… | none | A-B range up to 30 seconds; width and frame rate; HDR videos are refused with a sentence. |
+| Export ▸ Animated GIF… | none | A-B range up to 30 seconds; width and frame rate; made while its own sheet is open, not in Window ▸ Conversions; HDR videos are refused with a sentence. |
 | Export ▸ Convert Several Files… / Convert Playlist… | none | Same choices for many files; each can pause and resume. |
 | Show in Finder | ⇧⌘R | |
-| Media Info | ⌘I | Every stream, bit rates, HDR details (mastering display, light levels, Dolby Vision profile), chapters, tags, cover, programs, which decoder runs; Compare with playback; Copy All; Export as JSON. |
-| Edit Details… | none | Title, artist, album, year, track, comment, cover; chapters in MKV and MP4; WAV and AVI tags. Refused with a reason for a file being written or a rewind-buffer stream. Several Library files at once. Refused for Dolby Vision in MP4 and MOV. |
+| Media Info | ⌘I | Every stream, bit rates, HDR details (mastering display, light levels, Dolby Vision profile), chapters, tags, cover, programs, which decoder runs; Compare with playback; Copy ▸ Copy as Text; Export as JSON. |
+| Edit Details… | none | Title, artist, album, year, track, comment, cover; chapters in MKV and MP4; WAV and AVI tags. Refused with a reason for a file being written, a file on a network volume or a rewind-buffer stream. Several Library files at once. |
 
 ## Edit menu
 
@@ -116,22 +116,22 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 ## Help menu
 
-- Reel Help (⌘?), What's New in Reel, Keyboard Shortcuts (⌘/; editable, conflicts reported, import and export), Acknowledgments (every bundled library with its license text), HDR Test Pattern (four bands at 100, 203, 1,000 and 4,000 nits), Show Log (live, searchable, export with secrets removed), Copy Diagnostic Report (no file names), Install Command Line Tool… (sets up the `reel` command).
+- Reel Help (⌘?; the main things Reel does and where they are in the menus), What's New in Reel, Keyboard Shortcuts (⌘/; editable, conflicts reported, import and export), Acknowledgments (every bundled library with its license text), HDR Test Pattern (four bands at 100, 203, 1,000 and 4,000 nits), Show Log (live, searchable, export with secrets removed), Copy Diagnostic Report (no file names), Install Command Line Tool… (sets up the `reel` command).
 
 ## Settings (⌘,)
 
 A sidebar with four groups.
 
 - General: Playback (Resuming: resume, Continue Watching; Skipping: skip interval, intros and credits; Next Episode: auto-advance, queue next episodes, remember audio and subtitle choices, series memory; Discs: Open a DVD at); Window and Controls (remember size, several files as one playlist, pause when minimized, statistics, interface HDR brightness, controls hide delay); Gestures.
-- Picture and Sound: Video (Video Adjustments for every video, forget saved adjustments; Decoding: engine, hardware decoding, macOS Dolby Vision decoder for MKV); Audio (stereo mode, equalizer, audio effects, downmix, Night Mode, Dialogue Boost, preferred audio language, normalize volume and target, output device, Dolby Digital pass-through); Music (gapless, crossfade, shuffle whole albums, audiobook speed, volume leveling source).
-- Subtitles: Subtitles (load matching files, preferred languages, forced-subtitle rule, closed-caption own style, look for captions in streams, second track position and size); Subtitle Style (text size, color, background, position); Online Subtitles (your OpenSubtitles API key, user name and password in the Keychain).
-- Files and Network: Convert and Record (recordings folder, live streams saved as, stop after, new file every, notification on finish); Network (cache mode, reconnect, system proxy, forget saved logins, clear stream history).
+- Picture and Sound: Video (Video Adjustments for every video, forget saved adjustments; Decoding: engine, hardware decoding, macOS Dolby Vision decoder for MKV); Audio (stereo mode, equalizer, audio effects, downmix, Night Mode, Dialogue Boost, preferred audio language, normalize volume and target, volume leveling source, output device, Dolby Digital pass-through); Music (gapless, crossfade, shuffle whole albums, audiobook speed).
+- Subtitles: Subtitles (load matching files, preferred languages, forced-subtitle rule, closed-caption own style, look for captions in streams); Subtitle Style (text size, color, background, position; the second track's position, size and color); Online Subtitles (your OpenSubtitles API key, user name and password in the Keychain).
+- Files and Network: Convert and Record (recordings folder, live streams saved as, stop after, new file every, notification on finish); Network (buffering, reconnect, system proxy, rewind buffer, forget saved logins, clear stream history, updates in released copies).
 
 ## Convert and record
 
 - Convert presets: Keep Quality (container change only), Apple HEVC, Apple H.264, Smaller 1080p, Smaller 720p, ProRes, and audio only (AAC, Apple Lossless, FLAC, MP3, Opus, copy). VideoToolbox hardware encoders; HDR stays HDR for HEVC, tone-mapped for H.264.
 - Options: cut by A-B loop or typed times, choose sound and subtitle tracks, burn a subtitle in, language filter, deinterlace choice, rate limit, Video Adjustments applied, closed-caption sidecar when captions would be lost, verification after writing, pause and resume, notification when done.
-- Record: live streams are copied untouched to TS or MKV, can stop after time or size, split into parts, record in the background, record from 30 seconds ago.
+- Record: live streams are copied untouched to TS or MKV, network streams can stop after time or size and split into parts (a camera or screen: the time limit only), record in the background, record from 30 seconds ago.
 - Stream to Network and Cast reuse the same encoder reports; the statistics panel shows the encoder (media engine or CPU).
 
 ## Command-line options
@@ -142,9 +142,9 @@ Reel accepts `--start-time`, `--stop-time`, `--fullscreen`, `--volume`, `--rate`
 
 - Shortcuts app: 13 actions (Open File or Address, Play or Pause, Seek to Time, Skip Forward, Skip Back, Next, Previous, Set Volume, Set Playback Speed, Take Snapshot, Get Now Playing, Add to Playlist, Toggle Full Screen). They act on the front player window and say so when nothing is open.
 - AppleScript: a dictionary for Script Editor (play, pause, stop, seek, step, next, previous, snapshot, open an address; read or set volume, speed, position, full screen, mini player, audio track, subtitle track).
-- reel:// links: `reel://open?file=…|url=…[&t=…]` and `reel://play?…`, with strict checks: only media files and playlists open, and ftp addresses, addresses with a login, files outside Movies, Music, Desktop, Documents, Downloads, Public, Shared, other disks and the folders you opened files from, hidden folders and the Library folder are refused.
+- reel:// links: `reel://open?file=…|url=…[&t=…]` and `reel://play?…`, with strict checks: only media files and playlists open, and only from Movies, Music, Desktop, Documents, Downloads, Public, Shared, other disks and folders you opened files from; hidden folders, the Library folder, ftp addresses and addresses with a login are refused.
 - Services: "Open in Reel" for selected files and text.
-- Handoff and Spotlight: the video you are watching, local files only.
+- Handoff and Spotlight: the video you are watching, local files only (README.md, Privacy, says how to turn it off).
 - Quick Look: Finder thumbnails and space-bar preview for MKV, WebM, AVI, TS, OGV and similar formats the system cannot show.
 - `Reel --control-report` prints what each of these accepts and refuses, and the Playback Statistics panel counts commands received and refused.
 

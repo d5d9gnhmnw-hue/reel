@@ -27,6 +27,8 @@ struct SeriesSubtitleChoice: Codable, Equatable {
     /// Only for `.translated`: the language it was translated into, and what the original was ("track", "external" or "generated").
     var target: String? = nil
     var sourceKind: String? = nil
+    /// The captions the Mac makes itself were chosen; they are carried only then, and only to a file without a real track.
+    var isMachineMade: Bool? = nil
 
     static let off = SeriesSubtitleChoice(kind: .off, language: nil, isForced: false, isHearingImpaired: false)
 }
@@ -87,7 +89,8 @@ enum SeriesMatching {
 
     static func subtitleChoice(from track: TrackCandidate) -> SeriesSubtitleChoice {
         SeriesSubtitleChoice(kind: .track, language: language(of: track),
-                             isForced: track.isForced, isHearingImpaired: track.isHearingImpaired || track.title.localizedCaseInsensitiveContains("SDH"))
+                             isForced: track.isForced, isHearingImpaired: track.isHearingImpaired || track.title.localizedCaseInsensitiveContains("SDH"),
+                             isMachineMade: track.isMachineMade ? true : nil)
     }
 
     // MARK: Finding the equivalent
@@ -138,7 +141,9 @@ enum SeriesMatching {
         case .external, .generated, .translated: return .none
         case .track:
             guard let wanted = TrackMatching.normalizeLanguage(previous.language) else { return .none }
-            let sameKind = candidates.filter { language(of: $0) == wanted && $0.isForced == previous.isForced }
+            var sameKind = candidates.filter { language(of: $0) == wanted && $0.isForced == previous.isForced }
+            let real = sameKind.filter { !$0.isMachineMade }
+            if !real.isEmpty || previous.isMachineMade != true { sameKind = real }
             guard !sameKind.isEmpty else { return .none }
             func sdh(_ c: TrackCandidate) -> Bool { c.isHearingImpaired || c.title.localizedCaseInsensitiveContains("SDH") }
             return .select(sameKind.first { sdh($0) == previous.isHearingImpaired } ?? sameKind[0])

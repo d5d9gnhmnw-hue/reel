@@ -42,7 +42,16 @@ extension PlayerModel {
         let parts = id.split(separator: ":")
         guard parts.count == 2, let n = Int(parts[1]) else { return nil }
         if parts[0] == "s" { return n }
+        // The system player's list of subtitles holds more than the file's streams: a "Forced" variant of each, which it turns on by itself, and captions it makes.
+        if !audio, parts[0] == "l" { return embeddedSubtitleStream(forTrackID: id)?.index }
         let streams = audio ? info.audioStreams : info.subtitleStreams
+        // It lists the AAC and the AC-3 version of one language (as HandBrake writes them) as one track: the place in the list then says nothing, the
+        // language does.
+        if audio, audioTracks.count != streams.count, let track = audioTracks.first(where: { $0.id == id }), let language = track.language {
+            let same = audioTracks.filter { $0.language == language }, spoken = streams.filter { LanguageCodes.normalize($0.language) == language }
+            guard !spoken.isEmpty, let place = same.firstIndex(of: track) else { return nil }
+            return spoken[min(place * max(1, spoken.count / same.count), spoken.count - 1)].index
+        }
         return n < streams.count ? streams[n].index : nil
     }
 

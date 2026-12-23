@@ -18,12 +18,12 @@ extension PlayerModel {
 
     // MARK: Availability
 
-    /// Whether the extended engine's GPU stage can take this file (Dolby Vision profile 5 needs the native player's own renderer).
+    /// Whether the extended engine's GPU stage can take this file (Dolby Vision profile 5 needs the system's own decoder).
     static func pictureStageSupports(_ info: MediaInfo) -> Bool { pictureStageRefusal(info) == nil }
 
     static func pictureStageRefusal(_ info: MediaInfo) -> String? {
         guard let video = info.primaryVideo else { return nil }
-        if video.hdr.needsDolbyVisionProcessing { return "Dolby Vision profile 5 plays through the native player, which cannot be adjusted" }
+        if video.hdr.needsDolbyVisionProcessing { return "Dolby Vision profile 5 is decoded by the system, so its picture cannot be adjusted" }
         // The system decodes HEVC profile 8, and only an HDR10 or HLG base layer can stand in for it without losing HDR.
         if video.hdr.dolbyVisionProfile == 8, video.codecName.lowercased() == "hevc", video.hdr.dolbyVisionCompatibility == 2 {
             return "This Dolby Vision video has no HDR picture underneath to adjust"

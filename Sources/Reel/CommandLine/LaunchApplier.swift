@@ -3,7 +3,8 @@ import Foundation
 
 extension WindowManager {
     /// Opens what `Reel [options] FILE…` asked for, in this running copy of Reel. Folders are listed off the main thread.
-    func openFromCommandLine(_ options: LaunchOptions) {
+    /// `failed`: the window whose Try Again asks for it once more.
+    func openFromCommandLine(_ options: LaunchOptions, in failed: PlayerModel? = nil) {
         Task { @MainActor in
             let languages = Preferences.shared.encodingLanguageHints
             // A folder may take long to list, so only the first look has a time limit.
@@ -13,16 +14,16 @@ extension WindowManager {
                     return FileManager.default.fileExists(atPath: file)
                 }
                 if await answer.later(within: DriveQuestions.limit) == nil {
-                    let model = windowForOpening()
+                    let model = failed ?? windowForOpening()
                     model.open(URL(filePath: file, directoryHint: .notDirectory), word: .pending(answer))
                     _ = model.takeDriveWait()
-                    model.failLoad(ResilienceWording.noAnswer)
+                    model.failLoad(ResilienceWording.noAnswer, asked: FailedRequest { self.openFromCommandLine(options, in: $0) })
                     return
                 }
             }
             let plan = await LaunchPlan.load(options: options, languages: languages)
             PlaylistMetadata.shared.declare(plan.declared)
-            performLaunch(plan)
+            performLaunch(plan, into: failed)
         }
     }
 

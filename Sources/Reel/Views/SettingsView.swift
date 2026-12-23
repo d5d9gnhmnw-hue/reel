@@ -119,6 +119,7 @@ struct SettingsView: View {
             Section("Resuming") {
                 labeledToggle("Resume where playback stopped", $prefs.resumePlayback)
                 labeledToggle("Show unfinished videos on the welcome screen", $prefs.showContinueWatching)
+                    .disabled(!prefs.resumePlayback)
             }
             Section {
                 Picker("Skip interval", selection: $prefs.skipInterval) {
@@ -264,7 +265,7 @@ struct SettingsView: View {
             } header: {
                 Text("Decoding")
             } footer: {
-                Text("Automatic plays MP4 and MOV through AVFoundation, as QuickTime Player does, and decodes everything else (MKV, AVI, WebM, TS…) with FFmpeg. Dolby Vision profile 5 needs the native engine. The decoder switches apply to files opened from now on.")
+                Text("Automatic plays MP4 and MOV through AVFoundation, as QuickTime Player does, and decodes everything else (MKV, AVI, WebM, TS…) with FFmpeg. Dolby Vision profile 5 needs the native engine or, in MKV files, the macOS decoder. The decoder switches apply to files opened from now on.")
             }
         }
         .formStyle(.grouped)
@@ -284,6 +285,7 @@ struct SettingsView: View {
                     languagePicker("Preferred subtitle language", $prefs.preferredSubtitleLanguage, includesOff: true)
                 }
                 labeledToggle("Show forced subtitles when the sound is in that language", $prefs.forcedSubtitleRule)
+                    .disabled(prefs.preferredSubtitleLanguage == "off")
                 labeledToggle("Translate the next episode's subtitles the same way", $prefs.carrySeriesTranslation)
                     .disabled(!prefs.carrySeriesChoices)
                     .help("After you translate a track with Subtitles ▸ Translate Subtitles…, the next episode in the same folder is translated the same way if that language pair is on this Mac. Off: it starts with the original track.")
@@ -292,7 +294,7 @@ struct SettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Forced subtitles translate only foreign speech and signs. When the sound is in your language and the file has such a track, it is shown on its own; a choice you made for that video always wins.")
-                    Text("Used when a video has no remembered choice. System default leaves the file's own defaults alone; Off never turns subtitles on by itself (forced subtitles still show).")
+                    Text("Used when a video has no remembered choice. System default leaves the file's own defaults alone; Off never turns subtitles on by itself; only a forced track that the file itself starts with stays on.")
                 }
             }
             Section {

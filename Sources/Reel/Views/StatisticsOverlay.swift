@@ -167,6 +167,7 @@ struct StatisticsPanel: View {
                 ForEach(st.sourceRows) { row($0.label, $0.value) }
                 if detail, let automation = ExternalControl.shared.statisticsText { row("Automation", automation) }
                 if detail, let b = st.buffers { row("Buffers", b) }
+                if let w = st.sourceWaitText { row("Waited for data", w) }
                 if detail, let b = st.bitRate { row("Bit rate", b) }
                 if detail { ForEach(Array(model.networkStatisticsRows.enumerated()), id: \.offset) { row($0.element.0, $0.element.1) } }
               }

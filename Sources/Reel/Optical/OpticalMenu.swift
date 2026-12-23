@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The Audio CDs and Video CDs that are open, so a window can list the tracks of the disc its file belongs to.
 final class OpticalDiscs: @unchecked Sendable {
@@ -86,11 +87,12 @@ extension WindowManager {
     /// File ▸ Open Disc…: choose a disc in /Volumes (or any folder holding a disc: Audio CD, Video CD, DVD, Blu-ray).
     func showOpenDiscPanel() {
         let panel = NSOpenPanel()
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = MediaTypes.discImages.compactMap { UTType(filenameExtension: $0) }
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = URL(fileURLWithPath: "/Volumes")
-        panel.message = "Choose a disc: an Audio CD, Video CD, DVD or Blu-ray, or a folder holding one"
+        panel.message = "Choose a disc: an Audio CD, Video CD, DVD or Blu-ray, a disc image, or a folder holding one"
         panel.prompt = "Open Disc"
         panel.begin { [weak self] response in
             let url = panel.url

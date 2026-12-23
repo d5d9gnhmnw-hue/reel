@@ -73,6 +73,8 @@ enum ContinueWatching {
 
 /// File checks that cannot hang the caller: a file on a network volume that went away can keep `stat` waiting for a long time, so the checks
 /// run on their own threads and the caller waits only `timeout` seconds in total. A path that did not answer in time counts as absent.
+/// The threads for each drive are limited: the calls that hang stay stuck, and with one for every film and every return to Reel they would fill the
+/// system's shared queues until nothing runs on them any more.
 enum BoundedFileCheck {
     struct Answer: Sendable {
         /// Paths that exist, with the path they resolve to (symbolic links followed): two paths to one file share the second.
@@ -81,25 +83,82 @@ enum BoundedFileCheck {
         var answered: Set<URL> = []
     }
 
+    /// Calls under way for one share or outside disk, and for the Mac's own disk (a dead link there must not hold up the other files).
+    /// Fewer for a share would hide films: one over a VPN needs a tenth of a second and more for each file, and about 70 are asked about when Reel starts.
+    private static let threadsPerDrive = 16
+    private static let threadsForOwnDisk = 24
+
+    private struct Call {
+        var check: UUID
+        var group: DispatchGroup
+        var work: @Sendable () -> Void
+    }
+
+    private struct Line {
+        var running = 0
+        var waiting: [Call] = []
+    }
+
+    private static let linesLock = NSLock()
+    nonisolated(unsafe) private static var lines: [String: Line] = [:]
+
     static func check(_ urls: [URL], timeout: TimeInterval, exists: @escaping @Sendable (URL) -> Bool) -> Answer {
         let lock = NSLock()
         nonisolated(unsafe) var answer = Answer()
         let group = DispatchGroup()
+        let id = UUID()
+        var drives = Set<String>()
         for url in urls {
             group.enter()
-            DispatchQueue.global(qos: .utility).async {
+            let drive = DriveQuestions.drive(of: url.path)
+            drives.insert(drive)
+            start(Call(check: id, group: group) {
                 let found = exists(url)
                 let resolved = found ? url.resolvingSymlinksInPath().standardizedFileURL.path : nil
                 lock.lock()
                 answer.answered.insert(url)
                 if let resolved { answer.existing[url] = resolved }
                 lock.unlock()
-                group.leave()
-            }
+            }, on: drive)
         }
         _ = group.wait(timeout: .now() + timeout)
+        // Nobody waits for the calls still in line: they are not made.
+        linesLock.withLock {
+            for drive in drives {
+                lines[drive]?.waiting.removeAll { call in
+                    guard call.check == id else { return false }
+                    call.group.leave()
+                    return true
+                }
+            }
+        }
         lock.lock(); defer { lock.unlock() }
         return answer
+    }
+
+    private static func start(_ call: Call, on drive: String) {
+        let limit = drive == "/" || drive.hasPrefix("/System/Volumes/") ? threadsForOwnDisk : threadsPerDrive
+        let starts = linesLock.withLock { () -> Bool in
+            var line = lines[drive] ?? Line()
+            defer { lines[drive] = line }
+            guard line.running < limit else { line.waiting.append(call); return false }
+            line.running += 1
+            return true
+        }
+        guard starts else { return }
+        DispatchQueue.global(qos: .utility).async {
+            var next: Call? = call
+            while let current = next {
+                current.work()
+                current.group.leave()
+                next = linesLock.withLock {
+                    if lines[drive]?.waiting.isEmpty == false { return lines[drive]?.waiting.removeFirst() }
+                    lines[drive]?.running -= 1
+                    if lines[drive]?.running == 0 { lines[drive] = nil }
+                    return nil
+                }
+            }
+        }
     }
 }
 
@@ -159,6 +218,8 @@ struct ContinueWatchingThumbnails: Sendable {
     /// The picture from the saved file, or made now from the video at the resume point and saved. Run it off the main thread.
     func image(for item: ContinueWatchingItem) async -> CGImage? {
         if let hit = cached(for: item) { return hit }
+        // A file that is only in the cloud would be downloaded whole just to make its picture.
+        if CloudFile.isAway(item.url.path) { return nil }
         let url = item.url
         guard let info = try? MediaProbe.probe(url), ThumbnailProvider.isEligible(url: url, info: info) else { return nil }
         let engine = EngineSelector.choose(for: info, mode: .automatic)
@@ -314,7 +375,8 @@ final class ContinueWatchingStore {
         probeTask = Task { [weak self] in
             var learned = false
             for url in missing {
-                let present = await Task.detached(priority: .utility) { BoundedFileCheck.check([url], timeout: timeout, exists: exists).existing[url] != nil }.value
+                // Not the cloud-only ones either (reading downloads them); they are asked again once they are on the Mac.
+                let present = await Task.detached(priority: .utility) { BoundedFileCheck.check([url], timeout: timeout, exists: exists).existing[url] != nil && !CloudFile.isAway(url.path) }.value
                 guard present else { self?.probing.remove(url); continue }
                 self?.probeCount += 1
                 let length = await Task.detached(priority: .utility) { (try? MediaProbe.probe(url))?.duration }.value

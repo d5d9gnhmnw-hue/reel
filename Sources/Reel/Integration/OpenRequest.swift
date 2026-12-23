@@ -114,7 +114,7 @@ enum OpenRequest {
             guard MediaTypes.isMedia(url) || PlaylistFile.isPlaylistFile(url) else { return .failure(Refusal(reason: "That file is not a kind of media Reel opens.")) }
         }
         if policy == .link, !isTrusted(resolved, home: home, extra: extra) {
-            return .failure(Refusal(reason: "Links can only open files from Movies, Music, Desktop, Documents, Downloads, a mounted volume or a folder you opened files from."))
+            return .failure(Refusal(reason: "Links can only open files from Movies, Music, Desktop, Documents, Downloads, Public, Shared, a mounted volume or a folder you opened files from."))
         }
         return .success(.file(url))
     }

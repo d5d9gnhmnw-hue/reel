@@ -79,7 +79,7 @@ extension PlayerModel {
     /// Arrow keys move the selection and Return presses the button, only while a menu with buttons shows; otherwise the key is not ours.
     func handleDiscMenuKey(_ event: NSEvent) -> Bool {
         guard discMenu.interactive, !isPresentingSheet, !transcript.searchHasFocus, !listPanel.listHasFocus, !transcript.listHasFocus, !isEditingText,
-              event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty, let stream = dvdStream else { return false }
+              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty, let stream = dvdStream else { return false }
         switch event.keyCode {
         case 123: stream.moveSelection(.left)
         case 124: stream.moveSelection(.right)
@@ -88,6 +88,7 @@ extension PlayerModel {
         case 36, 76: if !isPlaying { play() }; stream.activateSelection()
         default: return false
         }
+        SleepTimer.shared.noteInteraction() // the timer's own key monitor may not see a key that is taken here
         return true
     }
 

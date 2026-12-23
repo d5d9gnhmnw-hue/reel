@@ -1,6 +1,6 @@
 import Foundation
 
-/// The hidden files conversions are writing right now. A crash, a power cut or a quit that could not wait leaves one behind, as large as the new file,
+/// The hidden files conversions and Edit Details are writing right now. A crash, a power cut or a quit that could not wait leaves one behind, as large as the new file,
 /// where nobody sees it: each is listed while it is being written, and at the next start the ones whose process is gone are removed. Only listed files are
 /// ever touched; no folder is searched.
 enum PartialFiles {
@@ -39,7 +39,8 @@ enum PartialFiles {
     }
 
     static func isPartialName(_ name: String) -> Bool {
-        name.hasPrefix(".") && name.range(of: #"\.reel-partial-[0-9A-F]{8}$"#, options: .regularExpression) != nil
+        // A conversion's hidden file, or the hidden copy Edit Details writes.
+        name.hasPrefix(".") && name.range(of: #"\.(reel-partial-[0-9A-F]{8}|reel-edit-[0-9A-F]{8}\.[^.]+)$"#, options: .regularExpression) != nil
     }
 
     private static func read() -> [[String: String]] { defaults.array(forKey: key) as? [[String: String]] ?? [] }

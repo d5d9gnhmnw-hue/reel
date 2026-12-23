@@ -40,6 +40,10 @@ Reel and of Sparkle, the updater; no information about your Mac or your files is
 press Install, updates must carry the project's signature, and Reel does not restart while it is recording,
 converting or casting. **Settings ▸ Network ▸ Check for updates automatically** turns the daily question off.
 
+Reel can update itself only from where you put it: a copy started from the disk image or from the Downloads folder says so
+and stays as it is. After an update macOS may ask once for each login or key Reel saved in the Keychain whether the new
+version may read it; **Always Allow** is the answer that lasts until the next update.
+
 A copy you build yourself has no updater and asks nothing, unless you fill in `Resources/updates.conf`.
 
 ## Requirements
@@ -76,10 +80,11 @@ Reel plays HDR10 (PQ), HLG and Dolby Vision video in both engines:
   attachments, so `AVSampleBufferDisplayLayer` applies the same system tone
   mapping and EDR path as AVPlayer. Tags come from the bitstream (SPS/OBU), from
   the container when the codec has none (VP9 in WebM), or from the first decoded
-  keyframe when the container is silent (many MKVs). Dolby Vision profile 8
-  plays through its HDR10/HLG base layer; profile 5 (no compatible base layer)
-  is flagged in Playback Statistics because it needs Dolby's RPU processing,
-  which only the native engine has.
+  keyframe when the container is silent (many MKVs). Dolby Vision profiles 5 and 8
+  in MKV files go to the system's Dolby Vision decoder. Where that decoder is off
+  (Settings ▸ Video) or cannot take the file, profile 8 plays through its
+  HDR10/HLG base layer, and profile 5 (no compatible base layer) is flagged in
+  Playback Statistics, because its colors need Dolby's processing.
 
 **Brightness.** An HDR file always plays at the display's full HDR range, and an SDR file
 stays SDR. Both video layers ask the display for its full range (`preferredDynamicRange =
@@ -113,7 +118,7 @@ Media files are hostile input. Reel keeps the blast radius small:
   `file`, `crypto` and `data`; streams may use HTTP(S), RTSP/RTP, RTMP, TCP/UDP —
   never `file`, `concat` or `subfile`. Each scheme has its own allow list (Open URL and `--network-report` say which protocols a build cannot open). A playlist fetched from a server cannot
   read the disk, and a playlist on disk cannot phone home.
-- Network opens and reads time out after 20 s, run off the main thread, and are
+- Network opens and reads time out after 8, 20 or 30 s (Settings ▸ Network ▸ Buffering), run off the main thread, and are
   interruptible: closing the window or opening another file cancels a stalled
   connect immediately.
 - Decoder output is bounds-checked before allocation (frame and subtitle bitmap
@@ -280,8 +285,8 @@ What is stored, and where:
 - Settings, saved positions, per-video choices (tracks, delays, adjustments, projection), bookmarks and recents are in Reel's preferences (UserDefaults) and macOS's recent-documents list.
 - The Library's lists, smart folders and history are in `~/Library/Application Support/<Reel bundle id>/Library`; poster images and the Continue Watching cache are in `~/Library/Caches/<Reel bundle id>`. Generated and downloaded subtitles are saved in Reel's own folder under Application Support, never beside your video.
 - Recordings go to `~/Movies/Reel` unless you pick another folder in Settings (Convert and Record); a conversion is saved where you choose in its save panel. The live rewind buffer is in the system temp folder (`ReelTimeShift`), private to the run and removed when you stop or quit.
-- The title, path and place of the local video you are watching are offered to macOS for Handoff (your own devices) and Spotlight; `defaults write local.reel.app donateActivity -bool false` turns this off.
 - Keychain items (generic passwords): `local.reel.network` (server logins you ticked Remember for, and the addresses of private podcasts), `local.reel.network.tokens` (the secret part of recent stream and private podcast addresses, so the saved lists hold no secrets) and `local.reel.app.opensubtitles` (your OpenSubtitles key and login). Settings has Forget Saved Logins and Clear Stream History; the OpenSubtitles pane has Remove All.
+- The title, path and place of the local video you are watching are offered to macOS for Handoff (your own devices) and Spotlight; `defaults write local.reel.app donateActivity -bool false` turns this off. Open Recent ▸ Clear Menu also asks macOS to forget what it kept of them.
 - Logs hide logins and secret query values in addresses; Export Log leaves file names out unless you include them; Copy Diagnostic Report contains no file names.
 - The headless flags and the tests use an in-memory settings store and private temp folders, so they never read or change the above.
 
@@ -293,7 +298,7 @@ What is stored, and where:
 - DTS and Dolby TrueHD are decoded but cannot be passed through to a receiver. Dolby Digital and Digital Plus pass-through exists and has never been heard through a real receiver.
 - This FFmpeg build has no SRT, SFTP, RIST or DASH manifest support; Reel says so when asked to open one.
 - Record and Stream to Network copy packets, so Video Adjustments sliders cannot apply to a copied stream (Convert applies them).
-- Dolby Vision profile 5 plays only in the native engine; in the extended engine it is flagged in the statistics.
+- Dolby Vision profile 5 plays in the native engine, and from MKV through the system's Dolby Vision decoder; it is flagged in the statistics when that decoder is off or cannot take the file.
 - No App Sandbox. It would need security-scoped bookmarks for the folder-playlist and automatic-subtitle features.
 - HDR output, 3D glasses and everything judged by ear have had little or no checking on real equipment (see the list at the end of docs/FEATURES.md).
 - Chained Ogg files: a seek reads from the start of the chain (not measured on very long chains).

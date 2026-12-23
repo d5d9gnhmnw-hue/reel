@@ -25,6 +25,20 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDrive
         alert.runModal()
     }
 
+    /// A short message over the picture of the front window; false when it cannot be seen now. Replaced by the player and in tests.
+    @ObservationIgnored var announce: (String) -> Bool = { _ in false }
+    /// The pause before the first message and between two tries: a film that opens with Reel says where it resumes in the same place.
+    @ObservationIgnored var announcePause: Duration = .seconds(5)
+    @ObservationIgnored private var announcing: Task<Void, Never>?
+    @ObservationIgnored private var didSayWhere = false
+    /// The alert for a copy that runs from a place where it cannot update itself. Replaced in tests.
+    @ObservationIgnored var tellPlace: (_ title: String, _ text: String) -> Void = { title, text in
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.runModal()
+    }
+
     /// Takes Sparkle's window away. Replaced in tests.
     @ObservationIgnored var closeUpdateWindow: (UpdateController) -> Void = { $0.driver?.dismissUpdateInstallation() }
     /// The check the person asks for. Replaced in tests.
@@ -106,7 +120,54 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDrive
     /// A window may come up over the app only right after launch, with nothing playing and nothing running.
     func mayShowScheduled(immediateFocus: Bool) -> Bool { immediateFocus && !isPlaying() && busy.reason == nil }
 
-    func noteWaiting(_ version: String) { waitingVersion = version }
+    /// Not shown now: the menu item says it, and so does one short message, for whoever quits Reel without ever closing its window.
+    func noteWaiting(_ version: String) {
+        waitingVersion = version
+        announceSoon("Reel \(version) is available: choose Reel ▸ Update to Reel \(version)") { $0.waitingVersion == version }
+    }
+
+    /// Shows `text` once, as soon as it can be seen (tried for five minutes), unless it no longer holds.
+    private func announceSoon(_ text: String, while holds: @escaping (UpdateController) -> Bool) {
+        announcing?.cancel()
+        let pause = announcePause
+        announcing = Task { [weak self] in
+            for _ in 0..<60 {
+                try? await Task.sleep(for: pause)
+                guard !Task.isCancelled, let self, holds(self), !self.announce(text) else { return }
+            }
+        }
+    }
+
+    // MARK: A copy that cannot update itself
+
+    static let cannotUpdateHere = "Reel cannot update itself from here."
+    static let moveReel = "Quit Reel, drag it to the Applications folder and open it there."
+
+    /// Started from the disk image or from where it was downloaded, Reel sits on a read-only volume. Sparkle then ends its daily check without a
+    /// word (Check for Updates… does explain it). Said once per launch: in an alert, or as a short message while something plays or runs.
+    func scheduledCheckEnded(domain: String, code: Int) {
+        guard !didSayWhere, domain == "SUSparkleErrorDomain",
+              [SUError.runningFromDiskImageError, .runningTranslocated].contains(where: { Int($0.rawValue) == code }) else { return }
+        didSayWhere = true
+        let pause = announcePause
+        Task { [weak self] in
+            // A film that was opened together with Reel is loading by then.
+            try? await Task.sleep(for: pause)
+            guard let self else { return }
+            if self.isPlaying() || self.busy.reason != nil {
+                self.announceSoon("\(Self.cannotUpdateHere) \(Self.moveReel)") { _ in true }
+            } else {
+                // From the run loop, not from inside this task: the main queue goes on while the alert waits for OK (a film opened meanwhile loads).
+                RunLoop.main.perform { MainActor.assumeIsolated { self.tellPlace(Self.cannotUpdateHere, Self.moveReel) } }
+            }
+        }
+    }
+
+    nonisolated func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        guard updateCheck == .updatesInBackground, let error = error as NSError? else { return }
+        let domain = error.domain, code = error.code
+        MainActor.assumeIsolated { scheduledCheckEnded(domain: domain, code: code) }
+    }
 
     /// A player window closed: a waiting update is shown once per launch, if nothing plays and nothing runs.
     func playerWindowClosed() {

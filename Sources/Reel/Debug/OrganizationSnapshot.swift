@@ -94,6 +94,13 @@ extension DebugCommands {
             print("continue watching: ffmpeg not found, nothing captured")
         }
 
+        // Reel Help.
+        DebugWatchdog.note("reel help")
+        ReelHelpWindow.show()
+        try? await Task.sleep(for: .seconds(1.0))
+        await capture(ReelHelpWindow.current, to: out("reel-help"))
+        ReelHelpWindow.close()
+
         // What's New at the top and scrolled.
         DebugWatchdog.note("whats new")
         let news = NSHostingController(rootView: WhatsNewView(entries: Changelog.load()))

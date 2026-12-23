@@ -184,6 +184,7 @@ final class FileStreamProducer: @unchecked Sendable {
             case .encode:
                 let pipe = try AudioTranscoder(stream: stream)
                 audioPipe = pipe
+                pipe.isStopped = { [weak self] in self?.isStopped ?? true }
                 audioOut = try writer.addEncodedStream(encoder: pipe.encoder)
             case .none: break
             }
@@ -234,20 +235,31 @@ final class FileStreamProducer: @unchecked Sendable {
             if p.pointee.pts == REEL_AV_NOPTS_VALUE, p.pointee.dts != REEL_AV_NOPTS_VALUE { p.pointee.pts = p.pointee.dts }
             try writer.write(p, outputIndex: index, timeBase: tb)
         }
+        var decodeTimes = DecodeTimes()
         /// A packet that goes out unchanged, moved onto the stream's clock.
         func copy(_ p: UnsafeMutablePointer<AVPacket>, _ index: Int, _ tb: AVRational) throws {
             let ticks = Int64((base * Double(tb.den) / Double(max(1, tb.num))).rounded())
             if p.pointee.pts != REEL_AV_NOPTS_VALUE { p.pointee.pts -= ticks }
             if p.pointee.dts != REEL_AV_NOPTS_VALUE { p.pointee.dts -= ticks }
+            // A packet without any time gets the next free one from the writer, except where pictures are shown in another order than they are stored:
+            // there the writer refuses it, and the stream would end. It is left out when its time was dropped; a file that has none is refused.
+            if index == videoOut, let videoIn, !decodeTimes.order(p, delay: input.pointee.streams[videoIn]!.pointee.codecpar.pointee.video_delay, dropped: demuxer.droppedTimes) { return }
             try emit(p, index, tb)
         }
         func seconds(_ p: UnsafeMutablePointer<AVPacket>, _ tb: AVRational, preferring presentation: Bool = false) -> Double? {
             let first = presentation ? p.pointee.pts : p.pointee.dts, other = presentation ? p.pointee.dts : p.pointee.pts
             return FFmpeg.seconds(first != REEL_AV_NOPTS_VALUE ? first : other, tb)
         }
+        /// No sound that belongs in the stream has come yet.
+        var awaitsSound = true
         func sound(_ p: UnsafeMutablePointer<AVPacket>) throws {
             guard let audioOut, let audioIn else { return }
             let tb = input.pointee.streams[audioIn]!.pointee.time_base
+            if awaitsSound {
+                // Sound that lost its time may be from before the picture. In front of all other sound it would push that back, out of step with the picture.
+                if let t = seconds(p, tb, preferring: true) { awaitsSound = t + (FFmpeg.seconds(p.pointee.duration, tb) ?? 0) <= floor }
+                else if demuxer.droppedTimes, skippedPictures || startAt > 0 { return }
+            }
             if let audioPipe {
                 try audioPipe.send(p) { out in try emit(out, audioOut, audioPipe.encoder.pointee.time_base) }
                 return
@@ -303,7 +315,10 @@ final class FileStreamProducer: @unchecked Sendable {
                 if origin == nil {
                     // Copy: a stream must open on a keyframe.
                     let at = seconds(packet.pointer, tb) ?? .infinity
-                    if !packet.isKeyframe, !reencodes || marksKeys || at < startSource + 10 {
+                    // A copy cannot begin with a picture whose time was dropped: the writer refuses it where pictures are stored in another order than
+                    // they are shown, and at a spot that was asked for nothing says where it is, so the sound would not fit.
+                    let untimed = !reencodes && demuxer.droppedTimes && at == .infinity && (startAt > 0 || stream.pointee.codecpar.pointee.video_delay > 0)
+                    if untimed || !packet.isKeyframe && (!reencodes || marksKeys || at < startSource + 10) {
                         skippedPictures = true
                         if at > startSource + 2 { _ = startFurtherBack() }
                         continue readLoop
@@ -740,6 +755,8 @@ final class AudioTranscoder {
     /// Where the sound of the stream begins (source time): silence fills the way from there to the file's first sound.
     var padFrom: Double?
     private var silent = 0
+    /// Asked while silence is made: up to a damaged time far away that takes hours.
+    var isStopped: () -> Bool = { false }
 
     init(stream: UnsafeMutablePointer<AVStream>) throws {
         inputTimeBase = stream.pointee.time_base
@@ -809,7 +826,7 @@ final class AudioTranscoder {
         guard wanted > 0 else { return }
         if silent == 0 { nextPts = max(Int64(encoder.pointee.initial_padding), Int64(((padFrom - origin) * rate).rounded())) }
         let channels = encoder.pointee.ch_layout.nb_channels
-        while wanted > 0 {
+        while wanted > 0, !isStopped() {
             let count = Int32(min(wanted, 8192))
             var planes = [UnsafeMutablePointer<UInt8>?](repeating: nil, count: Int(channels))
             var linesize: Int32 = 0

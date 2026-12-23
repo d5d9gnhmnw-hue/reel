@@ -10,6 +10,8 @@ struct TrackOption: Identifiable, Equatable, Hashable {
     var language: String? = nil
     /// The track only carries forced subtitles (foreign-language parts), when the engine knows it.
     var isForced = false
+    /// Captions the Mac makes itself from the sound ("English Transcribed"): shown when they are chosen, never instead of real subtitles.
+    var isMachineMade = false
     /// Why the track is listed but cannot be chosen (Teletext, which this build cannot decode); nil for a track that can be.
     var disabledReason: String? = nil
 }

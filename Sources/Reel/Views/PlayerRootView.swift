@@ -80,10 +80,10 @@ private struct PlayerRootContent: View {
                                         select: { model.hoverDiscButton($0) }, activate: { model.pressDiscButton($0) })
                             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     }
-                    if model.status == .loading { ProgressView().controlSize(.large).tint(HDRForeground(.white)) }
+                    if model.status == .loading { LoadingIndicator(model: model) }
                 } else if model.status == .loading {
                     // Something is being opened (a slow address, the next file of a playlist): black and the spinner, not the welcome screen.
-                    ProgressView().controlSize(.large).tint(HDRForeground(.white))
+                    LoadingIndicator(model: model)
                 } else {
                     WelcomeView(model: model)
                         // The playlist panel takes the right side; the welcome content centers in what is left.
@@ -92,7 +92,9 @@ private struct PlayerRootContent: View {
                 if case .failed(let message) = model.status, let live = model.live {
                     LiveFailureCard(message: message, title: live.title, settingsKind: model.liveFailureSettingsKind)
                 } else if case .failed(let message) = model.status {
-                    FailureCard(message: message, fileName: model.url?.lastPathComponent ?? "", fileURL: model.url, isRemote: model.url.map { !$0.isFileURL } ?? false)
+                    let address = model.failedAddress
+                    FailureCard(message: message, fileName: address?.lastPathComponent ?? "", fileURL: address, isRemote: address.map { !$0.isFileURL } ?? false,
+                                retry: address == nil ? nil : { model.retryFailedOpen() })
                 }
                 if model.showsStatistics, model.hasMedia, !topPills(in: geometry.size).hideStatistics {
                     VStack {
@@ -343,6 +345,20 @@ private struct PlayerRootContent: View {
     }
 }
 
+/// The spinner of a file being opened, with a line under it when the wait is for the cloud.
+struct LoadingIndicator: View {
+    let model: PlayerModel
+
+    var body: some View {
+        VStack(spacing: 10) {
+            ProgressView().controlSize(.large).tint(HDRForeground(.white))
+            if model.isDownloadingFromCloud {
+                Text("Downloading from the cloud\u{2026}").font(.callout).foregroundStyle(.hdrSecondary)
+            }
+        }
+    }
+}
+
 /// The outline and label shown over the window while files are dragged onto it.
 struct DropTargetOverlay: View {
     var body: some View {
@@ -368,17 +384,18 @@ struct AudioArtwork: View {
 
 /// What a failed open says, in plain words with a next step. The raw reason from the decoder stays as a last, smaller line.
 enum FailureWording {
-    static func plain(for message: String, fileExists: Bool, isRemote: Bool = false) -> String {
+    static func plain(for message: String, fileExists: Bool, isRemote: Bool = false, fileName: String = "") -> String {
         let text = message.lowercased()
         // Before "not there": nobody knows that. (The second is a drive that went silent while the file played.)
         if message == ResilienceWording.noAnswer || !isRemote && text.contains("stopped responding") { return ResilienceWording.driveSilent }
-        if !fileExists || text.contains("no such file") || text.contains("not found") {
+        if !fileExists && !isRemote || text.contains("no such file") || text.contains("not found") {
             return "The file is not there any more. It may have been moved, renamed or be on a drive that is not connected."
         }
-        if isRemote, ["could not connect", "timed out", "offline", "not connected to the internet", "connection refused", "connection reset", "network",
-                      "host", "connection to"].contains(where: text.contains) {
+        if isRemote, ["could not connect", "could not reach", "timed out", "did not answer", "offline", "not connected to the internet", "connection refused", "connection reset", "network",
+                      "host", "connection to", "input/output error", "connection was lost", "can no longer be read"].contains(where: text.contains) {
             return "Reel could not reach the server. Check your network connection and the address, then try again."
         }
+        if UTType(filenameExtension: (fileName as NSString).pathExtension)?.conforms(to: .midi) == true { return "Reel cannot play MIDI files." }
         // The two cases the engine words itself (a file with headers and no media; a drive that went away mid-play).
         if text.contains("no picture or sound that can be played") { return ResilienceWording.nothingToPlay }
         if text.contains("can no longer be read") || text.contains("input/output error") { return ResilienceWording.driveGone }
@@ -387,7 +404,7 @@ enum FailureWording {
             return "Reel does not recognize this file as a video or audio file. It may be damaged or not finished downloading."
         }
         if text.contains("permission") || text.contains("not permitted") {
-            return "Reel is not allowed to read this file. Check its permissions, then open it again."
+            return "Reel is not allowed to read this file. Check its permissions. If macOS asked about this folder and the answer was no, allow Reel in System Settings > Privacy & Security > Files & Folders, then open it again."
         }
         return "Reel could not open this file."
     }
@@ -398,6 +415,7 @@ struct FailureCard: View {
     let fileName: String
     var fileURL: URL?
     var isRemote = false
+    var retry: (() -> Void)? = nil
     @State var fileExists = true
 
     var body: some View {
@@ -410,7 +428,7 @@ struct FailureCard: View {
                 .font(.headline)
                 .lineLimit(2)
                 .truncationMode(.middle)
-            Text(FailureWording.plain(for: message, fileExists: fileExists, isRemote: isRemote))
+            Text(FailureWording.plain(for: message, fileExists: fileExists, isRemote: isRemote, fileName: fileName))
                 .font(.callout)
                 .foregroundStyle(.hdrSecondary)
                 .multilineTextAlignment(.center)
@@ -420,9 +438,16 @@ struct FailureCard: View {
                 .foregroundStyle(.hdrTertiary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 380)
-            Button("Open Another…") { WindowManager.shared.showOpenPanel() }
-                .buttonStyle(.glass)
-                .padding(.top, 4)
+            HStack(spacing: 10) {
+                if let retry { Button("Try Again", action: retry) }
+                if isRemote {
+                    Button("Open URL…") { WindowManager.shared.showOpenURLSheet() }
+                } else {
+                    Button("Open Another…") { WindowManager.shared.showOpenPanel() }
+                }
+            }
+            .buttonStyle(.glass)
+            .padding(.top, 4)
         }
         .foregroundStyle(.hdrPrimary)
         .padding(24)

@@ -98,6 +98,8 @@ final class LiveRecorder: @unchecked Sendable {
     /// Test hook: the read after this many packets (counted over all connections) fails once with an input error, as an RTSP, RTMP or UDP time-out
     /// does. Loopback HTTP cannot produce one: FFmpeg turns a lost HTTP connection into an ordinary end.
     var simulatedReadFailuresAfter: [Int] = []
+    /// Test hook: the largest file the folder's disk holds (FAT32: 4 GB). A recording goes on in a new part shortly before it.
+    var largestFileOverride: Int64?
     private var packetsRead = 0
     private(set) var keptAtCommit: Double = 0
     private var committed = false
@@ -273,6 +275,9 @@ final class LiveRecorder: @unchecked Sendable {
         }
         for i in inputs { current[i] = format(of: i) }
         let segmented = (segmentSeconds ?? 0) > 0
+        let largestFile = largestFileOverride ?? (try? destinationFolder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init)
+        /// Where the next part starts on such a disk: 256 MB before the limit, to leave room for the wait for a key picture and the file's end.
+        let fullAt = largestFile.map { $0 - min(256 << 20, $0 / 8) }
         var partNumber = 0
         var oc: UnsafeMutablePointer<AVFormatContext>!
         /// A trailer is written only into a file that got its header (writing one without crashes FFmpeg).
@@ -384,9 +389,11 @@ final class LiveRecorder: @unchecked Sendable {
             segmentStartMicro = micro - shift
         }
         // A new part starts on a picture that can start a file (any packet when there is no picture), once the part is long enough.
-        if segmented, let length = segmentSeconds {
+        let full = fullAt.map { limit in (oc.pointee.pb.map { avio_tell($0) } ?? 0) >= limit } ?? false
+        if segmented || full {
             let isStart = hasVideo ? (formats[id].parameters.pointee.codec_type == AVMEDIA_TYPE_VIDEO && p0.pointee.flags & AV_PKT_FLAG_KEY != 0) : true
-            if isStart, micro - shift - segmentStartMicro >= Int64(length * 1_000_000), packetsWritten > 0 {
+            let longEnough = segmented && micro - shift - segmentStartMicro >= Int64((segmentSeconds ?? 0) * 1_000_000)
+            if isStart, longEnough || full, packetsWritten > 0 {
                 try closeOutput()
                 try openOutput()
                 segmentStartMicro = micro - shift
@@ -414,7 +421,10 @@ final class LiveRecorder: @unchecked Sendable {
         }
         if p.pointee.dts != noPts { state.lastDTS[outIndex] = p.pointee.dts }
         let w = av_interleaved_write_frame(oc, p)
-        if w < 0 { throw ConvertError.failed("Could not write the recording: \(MediaConverter.plainMessage(w)) What arrived before is saved.") }
+        if w < 0 {
+            let why = MediaConverter.plainMessage(w)
+            throw ConvertError.failed("Could not write the recording: \(why)\(why.hasSuffix(".") ? "" : ".") What arrived before is saved.")
+        }
         packetsWritten += 1
         // Limits set before the recording started: the time written so far (the stream's own clock), and the bytes written to every part.
         if let limit = stopAfterSeconds, limit > 0, micro - shift >= Int64(limit * 1_000_000) {
@@ -595,6 +605,7 @@ final class LiveRecorder: @unchecked Sendable {
         let times = PresentationTimes { index in
             index < Int(demuxer.context.pointee.nb_streams) ? PresentationTimes.video(demuxer.context.pointee.streams[index]) : nil
         }
+        var decodeTimes: [Int: DecodeTimes] = [:], droppedTimes = false
         func rawMicro(_ p: UnsafeMutablePointer<AVPacket>) -> Int64? {
             let index = Int(p.pointee.stream_index)
             let basis = p.pointee.dts != REEL_AV_NOPTS_VALUE ? p.pointee.dts : p.pointee.pts
@@ -622,6 +633,11 @@ final class LiveRecorder: @unchecked Sendable {
             guard let (pkt, r) = times.next({
                 guard let packet = Packet() else { return nil }
                 var code = av_read_frame(demuxer.context, packet.pointer)
+                if code >= 0, let stream = demuxer.context.pointee.streams[packet.streamIndex] {
+                    if Demuxer.dropImpossibleTimes(packet.pointer, stream.pointee.time_base) { droppedTimes = true }
+                    // Out of place, the pictures of the whole rest would be recorded in the wrong order. One without any time is left out later.
+                    _ = decodeTimes[packet.streamIndex, default: DecodeTimes()].order(packet.pointer, delay: stream.pointee.codecpar.pointee.video_delay, dropped: droppedTimes)
+                }
                 if code >= 0, !simulatedReadFailuresAfter.isEmpty {
                     packetsRead += 1
                     if packetsRead > simulatedReadFailuresAfter[0] { simulatedReadFailuresAfter.removeFirst(); av_packet_unref(packet.pointer); code = -EIO }
@@ -659,6 +675,7 @@ final class LiveRecorder: @unchecked Sendable {
                 }
                 demuxer = again
                 times.restartClock()
+                decodeTimes = [:]
                 newConnection = true
                 openedAgain()
                 continue
@@ -678,6 +695,7 @@ final class LiveRecorder: @unchecked Sendable {
                 if inputs == startingInputs { again.setActiveStreams(Set(inputs)) }
                 demuxer = again
                 times.restartClock()
+                decodeTimes = [:]
                 if inPieces, endless { openedAgain() }
                 reconnects += 1
                 if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. What arrived before is saved.") }

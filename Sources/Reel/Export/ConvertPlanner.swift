@@ -255,7 +255,7 @@ enum ConvertPlanner {
         }
         tracks.sort { $0.sourceIndex < $1.sourceIndex }
 
-        var bytes = Int64(max(0, estimatedBitsPerSecond / 8 * effectiveDuration))
+        var bytes = FFmpeg.clampedInt64(max(0, estimatedBitsPerSecond / 8 * effectiveDuration))   // the length a damaged file gives can be any number
         if preset.isStreamCopy, bytes == 0, let sourceBytes, duration > 0 { bytes = Int64(Double(sourceBytes) * effectiveDuration / duration) }
         if preset.isStreamCopy, let sourceBytes, duration > 0, info.bitRate > 0 {
             bytes = min(bytes == 0 ? Int64.max : bytes, Int64(Double(sourceBytes) * effectiveDuration / duration))
@@ -389,7 +389,8 @@ enum ConvertPlanner {
             return (.encodeAudio(AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: channels, scale: 1), channels: channels)),
                     "\(ContainerFit.reason(codec, kind: .audio, container: container)). This track is converted to AAC; everything else is copied.")
         case .appleHEVC, .appleH264, .smaller1080, .smaller720:
-            if !stereoOnly, ContainerFit.audioFits(codec, in: container), ["aac", "ac3", "eac3", "alac", "mp3"].contains(codec) { return (.copy, nil) }
+            // (MP3 in an MP4 is silent on Apple's devices and in AVFoundation.)
+            if !stereoOnly, ContainerFit.audioFits(codec, in: container), ["aac", "ac3", "eac3", "alac"].contains(codec) { return (.copy, nil) }
             let ch = min(channels, 6)
             let scale = stereoOnly ? 0.75 : 1.0
             return (.encodeAudio(AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: ch, scale: scale), channels: ch)), nil)

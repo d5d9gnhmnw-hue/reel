@@ -123,6 +123,9 @@ final class NetworkBrowserModel {
         search()
     }
 
+    /// macOS asks about the local network only once and never says that the answer was no, so the way back is named here.
+    static let nothingFound = "Nothing found yet; Search Again tries once more. If Reel is off in System Settings ▸ Privacy & Security ▸ Local Network, turn it on there."
+
     func search() {
         searchTask?.cancel()
         interrupt.cancel()
@@ -135,7 +138,7 @@ final class NetworkBrowserModel {
             guard !Task.isCancelled, let self else { return }
             self.servers = devices.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
             self.isSearching = false
-            if self.servers.isEmpty && self.services.isEmpty && self.volumes.isEmpty { self.message = "Nothing found on this network yet. Media servers answer within a few seconds; Search Again tries once more." }
+            if self.servers.isEmpty && self.services.isEmpty && self.volumes.isEmpty { self.message = Self.nothingFound }
         }
     }
 

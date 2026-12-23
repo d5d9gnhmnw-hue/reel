@@ -11,6 +11,9 @@ final class StreamHistory: @unchecked Sendable {
     private let secrets: TokenStore
     private let lock = NSLock()
     private let key = "recentStreams"
+    /// The secrets read or noted in this run, by redacted address: after an update macOS asks before it hands one out, and the Open URL sheet
+    /// needs it twice (when the entry is chosen and when it is opened).
+    private var known: [String: [String: String]] = [:]
 
     init(defaults: UserDefaults = StateIsolation.defaults, secrets: TokenStore = MemoryTokenStore()) {
         self.defaults = defaults
@@ -35,15 +38,16 @@ final class StreamHistory: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         var list = ((defaults.array(forKey: key) as? [String]) ?? []).filter { $0 != shown }
         list.insert(shown, at: 0)
-        for dropped in list.dropFirst(Self.limit) { secrets.remove(account: dropped) }
+        for dropped in list.dropFirst(Self.limit) { secrets.remove(account: dropped); known[dropped] = nil }
         defaults.set(Array(list.prefix(Self.limit)), forKey: key)
         // The secrets of this address (nothing is stored when it has none, and an old secret is not kept when the new address has none).
         let found = Self.secretValues(in: url)
+        known[shown] = found.isEmpty ? nil : found
         if found.isEmpty { secrets.remove(account: shown) } else { secrets.write(found, account: shown) }
     }
 
     func clear() {
-        lock.lock(); defaults.removeObject(forKey: key); lock.unlock()
+        lock.lock(); defaults.removeObject(forKey: key); known = [:]; lock.unlock()
         secrets.removeAll()
     }
 
@@ -62,8 +66,10 @@ final class StreamHistory: @unchecked Sendable {
     /// as it is (still hidden), which `isComplete` says.
     func resolved(_ text: String) -> String {
         guard !Self.isComplete(text), let url = URLComponents(string: text), let items = url.percentEncodedQueryItems else { return text }
-        let stored = secrets.read(account: NetworkSource.redacted(text))
+        let account = NetworkSource.redacted(text)
+        let stored = lock.withLock { known[account] } ?? secrets.read(account: account)
         guard !stored.isEmpty else { return text }
+        lock.withLock { known[account] = stored }
         var components = url
         components.percentEncodedQueryItems = items.map { item in
             if item.value == "hidden", let value = stored[item.name] { return URLQueryItem(name: item.name, value: value) }

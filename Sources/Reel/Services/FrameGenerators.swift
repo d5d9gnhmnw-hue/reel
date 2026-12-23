@@ -240,7 +240,8 @@ final class FFmpegFrameGenerator: @unchecked Sendable {
         guard let demuxer, let decoder else { throw FrameError("Not open") }
         try demuxer.seek(to: max(0, start))
         decoder.flush()
-        let limit = request.exact ? Self.exactPacketLimit : Self.previewPacketLimit
+        // A bare picture stream has no index and is read from the top, however far away the place is.
+        let limit = !request.exact ? Self.previewPacketLimit : demuxer.info.isRawPictures ? Int.max : Self.exactPacketLimit
         let target = request.seconds
         var best: VideoDecoder.Output?
         var packets = 0

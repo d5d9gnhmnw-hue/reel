@@ -66,8 +66,14 @@ final class RecentFiles {
         if urls.count > limit { urls.removeLast(urls.count - limit) }
     }
 
+    /// What the system kept of the videos Reel told it about (Spotlight, Handoff). Replaced in tests.
+    @ObservationIgnored var forgetDonated: () -> Void = {
+        if !StateIsolation.isActive, ActivityDonation.isDeclared { NSUserActivity.deleteAllSavedUserActivities {} }
+    }
+
     func clear() {
         if persists { NSDocumentController.shared.clearRecentDocuments(nil) }
+        forgetDonated()
         urls.removeAll()
     }
 }

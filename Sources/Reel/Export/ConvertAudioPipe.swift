@@ -203,7 +203,8 @@ final class AudioPipe: ConvertPipe {
             if let end = owner.cutEndSeconds { t += ":end=\(String(format: "%.6f", end))" }
             chain.append(t)
         }
-        if owner.cutStart > 0.0001 { chain.append("asetpts=PTS-\(String(format: "%.6f", owner.cutStart))/TB") }
+        // (Below 0 when a broadcast's clock started over in the recording's first minute.)
+        if abs(owner.cutStart) > 0.0001 { chain.append("asetpts=PTS-\(String(format: "%.6f", owner.cutStart))/TB") }
         var outLayout = encoder.pointee.ch_layout
         let outText = FFmpeg.channelLayoutDescription(&outLayout)
         let fmtName = String(cString: av_get_sample_fmt_name(encoder.pointee.sample_fmt))

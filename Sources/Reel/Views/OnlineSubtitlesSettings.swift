@@ -37,9 +37,7 @@ struct OnlineSubtitlesSettingsSection: View {
                 .frame(width: 100)
                 .disabled(!isOn && !hasAccount)
                 Button("Save") {
-                    let saved = credentials.save(apiKey: apiKey.isEmpty ? credentials.apiKey : apiKey,
-                                                 username: username.isEmpty ? credentials.username : username,
-                                                 password: password.isEmpty ? credentials.password : password)
+                    let saved = credentials.saveTyped(apiKey: apiKey, username: username, password: password)
                     apiKey = ""; username = ""; password = ""
                     refresh(saved ? "Saved in the Keychain." : "The Keychain would not save it.")
                 }

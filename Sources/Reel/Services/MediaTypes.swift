@@ -5,14 +5,14 @@ import UniformTypeIdentifiers
 enum MediaTypes {
     static let video: [String] = [
         "mp4", "m4v", "mov", "qt", "mkv", "mk3d", "webm", "avi", "wmv", "asf", "flv", "f4v", "mpg", "mpeg", "mpe",
-        "m1v", "m2v", "vob", "ts", "m2ts", "mts", "tp", "trp", "3gp", "3g2", "ogv", "ogm", "rm", "rmvb", "divx", "xvid",
+        "m1v", "m2v", "vob", "ts", "m2ts", "mts", "m2t", "tp", "trp", "3gp", "3g2", "ogv", "ogm", "rm", "rmvb", "divx", "xvid",
         "dv", "mxf", "nut", "y4m", "hevc", "h264", "264", "265", "av1", "ivf", "yuv", "dat", "mod", "tod", "gxf", "nsv",
         "vro", "evo", "rec", "vp9", "amv", "bik", "smk", "sdp",
     ]
     static let audio: [String] = [
         "mp3", "m4a", "aac", "flac", "wav", "aif", "aiff", "aifc", "caf", "ogg", "oga", "opus", "wma", "ape", "mka",
         "ac3", "eac3", "dts", "dtshd", "thd", "mlp", "mpc", "tta", "wv", "alac", "m4b", "amr", "au", "snd", "voc", "spx",
-        "tak", "mid", "ra", "shn", "w64",
+        "tak", "ra", "shn", "w64",
     ]
     static let subtitles: [String] = Array(SubtitleFile.extensions)
 
@@ -22,10 +22,13 @@ enum MediaTypes {
     static func isSubtitle(_ url: URL) -> Bool { SubtitleFile.extensions.contains(url.pathExtension.lowercased()) || isUnreadableSubtitle(url) }
     static func isUnreadableSubtitle(_ url: URL) -> Bool { SubtitleFile.unreadableExtensions.contains(url.pathExtension.lowercased()) }
 
+    static let discImages = ["iso", "udf", "toast", "cdr"]
+
     /// Content types for the open panel; unknown extensions get dynamic types so they stay selectable.
     static var openPanelTypes: [UTType] {
         var types: [UTType] = [.movie, .video, .audio, .mpeg4Movie, .quickTimeMovie, .avi, .mpeg, .mpeg2TransportStream, .mp3, .wav, .aiff]
-        for ext in video + audio + subtitles {
+        // Playlists, CUE sheets and disc images are opened too. Not "img": the system gives it the type of an installer's .dmg.
+        for ext in video + audio + subtitles + PlaylistFormat.extensions.sorted() + ["cue"] + discImages {
             if let t = UTType(filenameExtension: ext), !types.contains(t) { types.append(t) }
         }
         return types

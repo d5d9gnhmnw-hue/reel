@@ -190,6 +190,7 @@ enum MediaProbe {
         default: .other
         }
         var info = StreamInfo(index: index, kind: kind, codecName: FFmpeg.codecName(par.codec_id))
+        info.codecTag = FFmpeg.tagText(par.codec_tag)
         info.codecLongName = FFmpeg.codecLongName(par.codec_id)
         info.startTime = s.pointee.start_time == REEL_AV_NOPTS_VALUE ? nil : FFmpeg.seconds(s.pointee.start_time, s.pointee.time_base)
         if let profile = avcodec_profile_name(par.codec_id, par.profile) { info.profile = String(cString: profile) }

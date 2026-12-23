@@ -55,20 +55,31 @@ final class ExportPreferences {
     }
 
     /// ~/Movies/Reel unless the owner chose another folder.
-    static var defaultRecordingFolder: URL {
+    nonisolated static var defaultRecordingFolder: URL {
         (FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser)
             .appendingPathComponent("Reel", isDirectory: true)
     }
 
-    /// The folder to record into (resolved from the bookmark, else the path, else the default). Created when missing.
-    var recordingFolder: URL {
-        var url: URL?
-        if let data = recordingFolderBookmark {
+    /// The folder as Settings names it: the stored path. The bookmark is not resolved here, because that asks the drive and can take long.
+    var shownRecordingFolder: URL { Self.folder(atPath: recordingFolderPath) }
+
+    /// The folder to record into (resolved from the bookmark, else the path, else the default). Asks the drive: recording goes through
+    /// `preparedRecordingFolder`, which does so in the background.
+    var recordingFolder: URL { Self.resolve(bookmark: recordingFolderBookmark, path: recordingFolderPath) }
+
+    private nonisolated static func folder(atPath path: String?) -> URL {
+        if let path, !path.isEmpty { return URL(fileURLWithPath: path, isDirectory: true) }
+        return defaultRecordingFolder
+    }
+
+    private nonisolated static func resolve(bookmark: Data?, path: String?) -> URL {
+        if let bookmark {
             var stale = false
-            url = try? URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+            // A bookmark follows a folder into the Trash, where recordings would be lost with it: the folder is then made again at its old place.
+            if let url = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale),
+               !url.pathComponents.contains(where: { $0 == ".Trash" || $0 == ".Trashes" }) { return url }
         }
-        if url == nil, let path = recordingFolderPath, !path.isEmpty { url = URL(fileURLWithPath: path, isDirectory: true) }
-        return url ?? Self.defaultRecordingFolder
+        return folder(atPath: path)
     }
 
     var isDefaultRecordingFolder: Bool { recordingFolderBookmark == nil && (recordingFolderPath ?? "").isEmpty }
@@ -92,18 +103,56 @@ final class ExportPreferences {
         defaults.set(url.path, forKey: "export.exportFolderPath")
     }
 
+    /// A question to the drive of the recording folder, on its way.
+    struct FolderQuestion {
+        fileprivate let bookmark: Data?
+        let name: String
+        let answer: DriveAnswer<Result<URL, ConvertError>>
+    }
+
+    /// Resolves, creates and checks the recording folder in the background (a share that is silent or a disk that is asleep can take long).
+    func askForRecordingFolder() -> FolderQuestion {
+        let bookmark = recordingFolderBookmark, path = recordingFolderPath
+        let stored = Self.folder(atPath: path)
+        let answer = DriveQuestions.ask(about: stored.path) { () -> Result<URL, ConvertError> in
+            DriveQuestions.looking(at: stored)
+            return Self.prepare(bookmark: bookmark, path: path)
+        }
+        return FolderQuestion(bookmark: bookmark, name: stored.lastPathComponent, answer: answer)
+    }
+
+    /// The folder of an answered question (nil: the drive did not answer), or a plain sentence.
+    func folder(from result: Result<URL, ConvertError>?, of question: FolderQuestion) throws -> URL {
+        guard let result else {
+            throw ConvertError.failed("The recording folder \(question.name) does not answer. Choose another folder in Settings ▸ Convert and Record.")
+        }
+        let folder = try result.get()
+        // A folder that was renamed or moved: Settings goes on naming the place where the recordings really go.
+        if question.bookmark != nil, question.bookmark == recordingFolderBookmark, folder.path != recordingFolderPath {
+            recordingFolderPath = folder.path
+            defaults.set(folder.path, forKey: "export.recordingFolderPath")
+        }
+        return folder
+    }
+
     /// Creates the recording folder if needed and returns it, or throws a plain sentence.
-    func preparedRecordingFolder() throws -> URL {
-        let folder = recordingFolder
+    func preparedRecordingFolder() async throws -> URL {
+        let question = askForRecordingFolder()
+        if let now = question.answer.now() { return try folder(from: now, of: question) }
+        return try folder(from: await question.answer.later(within: DriveQuestions.limit), of: question)
+    }
+
+    private nonisolated static func prepare(bookmark: Data?, path: String?) -> Result<URL, ConvertError> {
+        let folder = resolve(bookmark: bookmark, path: path)
         _ = folder.startAccessingSecurityScopedResource()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         } catch {
-            throw ConvertError.failed("Reel cannot create the recording folder \(folder.lastPathComponent). Choose another one in Settings ▸ Convert and Record.")
+            return .failure(.failed("Reel cannot create the recording folder \(folder.lastPathComponent). Choose another one in Settings ▸ Convert and Record."))
         }
         guard FileManager.default.isWritableFile(atPath: folder.path) else {
-            throw ConvertError.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder in Settings ▸ Convert and Record.")
+            return .failure(.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder in Settings ▸ Convert and Record."))
         }
-        return folder
+        return .success(folder)
     }
 }

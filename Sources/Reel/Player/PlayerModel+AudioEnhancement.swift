@@ -9,10 +9,7 @@ extension PlayerModel {
     /// The audio stream the window is playing (the engines number their tracks differently), when the file's info knows it.
     var selectedAudioStream: StreamInfo? {
         guard let streams = info?.audioStreams, !streams.isEmpty else { return nil }
-        if let id = selectedAudioTrackID {
-            if id.hasPrefix("s:"), let index = Int(id.dropFirst(2)), let stream = streams.first(where: { $0.index == index }) { return stream }
-            if id.hasPrefix("a"), let position = Int(id.dropFirst(1)), streams.indices.contains(position) { return streams[position] }
-        }
+        if let index = sourceStreamIndex(forTrackID: selectedAudioTrackID, audio: true), let stream = streams.first(where: { $0.index == index }) { return stream }
         return streams.first(where: \.isDefault) ?? streams.first
     }
 

@@ -87,7 +87,9 @@ final class ShortcutApplier {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             nonisolated(unsafe) let incoming = event
             var taken = false
-            MainActor.assumeIsolated { taken = Self.sendBareKeyToTextField(incoming, store: store) }
+            MainActor.assumeIsolated { taken = Self.sendBareKeyToTextField(incoming, store: store) || Self.sendArrowPastTheMenu(incoming) }
+            // Key monitors run in no fixed order, and those after this one do not see a key that is taken here: the sleep timer counts every key.
+            if taken { MainActor.assumeIsolated { SleepTimer.shared.noteInteraction() } }
             return taken ? nil : event
         }
         applyNow()
@@ -146,6 +148,21 @@ final class ShortcutApplier {
         guard (123...126).contains(event.keyCode) else { return false }
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         return [[], [.shift], [.option], [.command], [.shift, .option], [.shift, .command]].contains(flags)
+    }
+
+    /// The menu bar is offered a bare arrow before the window, and takes it even while its command is switched off. So a window without a
+    /// player (the Library, Settings, a sheet) gets its arrows directly, and in a player window Up and Down go to the playlist or transcript
+    /// while it has the keyboard. Floating tool panels (Video Adjustments) keep steering the film. A window in which nothing uses the arrow
+    /// (the Equalizer) hands it on to the menu bar by itself. True when the window was given the key.
+    @MainActor
+    static func sendArrowPastTheMenu(_ event: NSEvent) -> Bool {
+        guard (123...126).contains(event.keyCode), event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
+              let window = event.window, !window.styleMask.contains(.utilityWindow) else { return false }
+        if let model = (window.windowController as? PlayerWindowController)?.model {
+            guard event.keyCode == 125 || event.keyCode == 126, model.listPanel.listHasFocus || model.transcript.listHasFocus else { return false }
+        }
+        window.sendEvent(event)
+        return true
     }
 
     /// A bare key (no Command, Control or Option) must never fire while a text field is being typed in. The shortcuts the code gives such keys are

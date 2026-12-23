@@ -230,6 +230,9 @@ final class LiveEngine: NSObject, PlaybackEngine, LiveBackendHandler, @unchecked
         return stats
     }
 
+    /// The picture on screen now: a recording of a screen that stands still starts with it.
+    var currentPicture: StillPicture? { latest.picture }
+
     /// The newest picture as an image, for Save Current Frame and Copy Current Frame.
     func currentImage() -> CGImage? { latest.image() }
     var hasPicture: Bool { startInfo?.hasVideo == true }
@@ -253,15 +256,17 @@ private final class EngineState: @unchecked Sendable {
 /// The newest video sample, kept so Save Frame can turn it into an image on demand (no work per frame).
 final class LatestFrame: @unchecked Sendable {
     private let lock = NSLock()
-    private var buffer: CVPixelBuffer?
+    private var newest: StillPicture?
+    var picture: StillPicture? { lock.withLock { newest } }
 
     func store(_ sample: CMSampleBuffer) {
-        guard let image = CMSampleBufferGetImageBuffer(sample) else { return }
-        lock.withLock { buffer = image }
+        guard CMSampleBufferGetImageBuffer(sample) != nil else { return }
+        let picture = StillPicture(sample)
+        lock.withLock { newest = picture }
     }
 
     func image() -> CGImage? {
-        guard let buffer = lock.withLock({ buffer }) else { return nil }
+        guard let sample = picture?.sample, let buffer = CMSampleBufferGetImageBuffer(sample) else { return nil }
         var cg: CGImage?
         VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &cg)
         return cg

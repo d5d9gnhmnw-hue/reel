@@ -62,6 +62,8 @@ struct TrackCandidate: Equatable {
     /// what the series memory (SeriesMemory.swift) matches on, besides language and title.
     var channels = 0
     var isHearingImpaired = false
+    /// Captions the Mac makes itself from the sound (TrackOption.isMachineMade).
+    var isMachineMade = false
 }
 
 enum TrackMatching {
@@ -169,7 +171,8 @@ enum TrackMatching {
             guard let currentID, let current = candidates.first(where: { $0.id == currentID }) else { return .keep }
             return current.isForced ? .keep : .off
         }
-        guard let found = languageMatch(preferred, in: candidates, avoidForced: true) else { return .keep }
+        // Captions the Mac makes itself are nobody's preferred subtitles: they would hide the subtitle file beside the video.
+        guard let found = languageMatch(preferred, in: candidates.filter { !$0.isMachineMade }, avoidForced: true) else { return .keep }
         return found.id == currentID ? .keep : .select(found.id)
     }
 }

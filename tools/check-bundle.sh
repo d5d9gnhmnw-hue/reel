@@ -51,6 +51,10 @@ done
 MAINBAD="$(bad_refs "$APP/Contents/MacOS/Reel")"
 [ -z "$MAINBAD" ] && ok "main binary loads only system libraries and bundled ones" || fail "main binary references $(echo "$MAINBAD" | head -1)"
 
+# A library built for a newer macOS than the app asks for must still find every system function on the older one.
+SYMBOLS="$(python3 -B "$(dirname "$0")/check-symbols.py" "$APP" 2>&1)" && ok "bundled libraries need nothing newer than LSMinimumSystemVersion" || fail "$(echo "$SYMBOLS" | grep -v '^unchecked' | head -3 | tr '\n' ';')"
+echo "$SYMBOLS" | sed -n 's/^unchecked: /  warning: /p'
+
 # Updates: configuration, keys and framework are all there or all absent.
 FW="$APP/Contents/Frameworks/Sparkle.framework"
 FEED="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$APP/Contents/Info.plist" 2>/dev/null || true)"

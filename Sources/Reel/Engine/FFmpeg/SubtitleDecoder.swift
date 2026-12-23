@@ -103,13 +103,18 @@ final class SubtitleDecoder {
 
         guard subtitle.num_rects > 0 else { return [.clear(at: start)] }
         var texts: [String] = []
+        var placed = 0
         var bitmaps: [SubtitleCue.Bitmap] = []
         for i in 0..<Int(subtitle.num_rects) {
             guard let rectPointer = subtitle.rects[i] else { continue }
             let rect = rectPointer.pointee
             switch rect.type {
             case SUBTITLE_ASS:
-                if let ass = rect.ass { texts.append(SubtitleText.plainText(fromASSLine: String(cString: ass))) }
+                if let ass = rect.ass {
+                    let line = SubtitleText.read(assLine: String(cString: ass))
+                    texts.append(line.text)
+                    if line.isPlaced { placed += 1 }
+                }
             case SUBTITLE_TEXT:
                 if let text = rect.text { texts.append(SubtitleText.stripMarkup(String(cString: text))) }
             case SUBTITLE_BITMAP:
@@ -129,7 +134,7 @@ final class SubtitleDecoder {
         // Only a bitmap cue is closed by a later event. A text cue with no usable length (zero, negative or missing: nothing
         // will ever clear it) would stay on screen to the end of the file, piling up under every later cue.
         if bitmaps.isEmpty, end == .infinity || end <= start { end = start + Self.unknownTextDuration }
-        return [SubtitleCue(start: start, end: end, text: text.isEmpty ? nil : text, bitmaps: bitmaps, canvasSize: canvasSize)]
+        return [SubtitleCue(start: start, end: end, text: text.isEmpty ? nil : text, bitmaps: bitmaps, canvasSize: canvasSize, isPlaced: placed > 0 && placed == texts.count)]
     }
 
     private func decodeTeletext(_ packet: Packet) -> [SubtitleCue] {

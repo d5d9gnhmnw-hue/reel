@@ -13,7 +13,7 @@ final class DiscMenuKeysTests: XCTestCase {
     }
 
     private func key(_ code: UInt16, window: NSWindow? = nil) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: (123...126).contains(code) ? [.numericPad, .function] : [], timestamp: 0, windowNumber: window?.windowNumber ?? 0, context: nil,
                          characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
     }
 

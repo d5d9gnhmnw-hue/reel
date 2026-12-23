@@ -41,13 +41,15 @@ enum LogExport {
 }
 
 extension LogRedaction {
+    /// A quoted path, to the last such quote in the line: an apostrophe in a name ("Nobody's Film.mkv") does not end it.
+    private static let quotedPath = try! NSRegularExpression(pattern: #"(['"])/[^\n]*\1"#)
     private static let quotedName = try! NSRegularExpression(pattern: #"(['"])([^'"\n]*\.[A-Za-z0-9]{1,5}|/[^'"\n]*)\1"#)
     private static let anyPath = try! NSRegularExpression(pattern: #"(?<![\w:/])(?:~|\.{1,2})?/(?:[^\s'"/]+/)*[^\s'"/]*"#)
     private static let mediaToken = try! NSRegularExpression(pattern: #"(?<![^\s'"/()\[\]])[^\s'"/()\[\]]{1,120}\.(?:mkv|mp4|m4v|mov|avi|webm|ts|m2ts|mts|wmv|flv|ogv|mpg|mpeg|mp3|m4a|flac|wav|ogg|oga|opus|aac|ac3|dts|srt|ass|ssa|vtt|sub|idx|cue|lrc)\b"#, options: .caseInsensitive)
 
     /// What an exported log says when the owner did not tick "Include file names": web addresses keep only scheme and host, and every path, quoted name
-    /// and word that ends in a media or subtitle extension becomes "<file>". Best effort for free text: a name with spaces and no quotes or slashes around
-    /// it loses its last word only, which is why the export panel says the choice covers paths and quoted names.
+    /// and word that ends in a media or subtitle extension becomes "<file>". Best effort for free text: of a name with spaces and no quotes around it
+    /// only the last word goes, so a line that is to be recorded quotes its names or leaves them out (`withoutName`).
     static func withoutFileNames(_ text: String) -> String {
         guard text.contains("/") || text.contains(".") else { return text }
         var result = redactAddressSecrets(text)
@@ -56,9 +58,19 @@ extension LogRedaction {
             let scheme = string.substring(with: match.range(at: 1)), host = string.substring(with: match.range(at: 2))
             return scheme == "file" ? "<file>" : "\(scheme)://\(host)/…"
         }
+        result = replaceAll(quotedPath, in: result) { match, string in "\(string.substring(with: match.range(at: 1)))<file>\(string.substring(with: match.range(at: 1)))" }
         result = replaceAll(quotedName, in: result) { match, string in "\(string.substring(with: match.range(at: 1)))<file>\(string.substring(with: match.range(at: 1)))" }
         result = replaceAll(anyPath, in: result) { _, _ in "<file>" }
         result = replaceAll(mediaToken, in: result) { _, _ in "<file>" }
+        return result
+    }
+
+    /// A system error's own text without the folder and the name of `file` (and of a file named after it), so that the code stays readable.
+    static func withoutName(of file: URL, in text: String) -> String {
+        let folder = file.deletingLastPathComponent(), stem = file.deletingPathExtension().lastPathComponent
+        var result = text
+        // The system writes the names of the file and of its folder in curly quotes: “Movies”.
+        for part in [file.path, folder.path, file.lastPathComponent, stem, "“\(folder.lastPathComponent)”"] where part.count > 3 { result = result.replacingOccurrences(of: part, with: "<file>") }
         return result
     }
 

@@ -5,10 +5,10 @@ struct SubtitleSearchMenuItems: View {
     let model: PlayerModel?
 
     var body: some View {
-        let reason = model?.onlineSubtitlesUnavailableReason ?? MenuReasons.noVideo
+        let reason = model == nil ? MenuReasons.noVideo : model?.onlineSubtitlesUnavailableReason
         Button("Find Subtitles Online…") { model?.openOnlineSearch() }
-            .disabled(model?.onlineSubtitlesUnavailableReason != nil || model == nil)
-            .help(model?.onlineSubtitlesUnavailableReason == nil && model != nil ? "" : reason)
+            .disabled(reason != nil)
+            .help(reason ?? "")
     }
 }
 

@@ -4,6 +4,19 @@ import Foundation
 extension HybridEngine {
     var liveTimeline: LiveTimeline? { demuxer.liveTimeline }
 
+    /// The file is still being written: where it ends now is not its end.
+    var isStillGrowing: Bool { demuxer.growth.map { !$0.isOver || saysMore(than: $0.timeline?.end ?? .infinity) } ?? false }
+
+    /// An MKV that is being downloaded and states a length well past `seconds`. (A recording may state one too, the one it was meant to have. What an MP4
+    /// lacks its index knows.)
+    private func saysMore(than seconds: Double) -> Bool { demuxer.growth?.isPartOfMatroska == true && demuxer.info.duration > seconds + 10 }
+
+    /// A download stopped coming while playing was at its edge (`seconds`), and the file itself says that the film goes on: this is not its end.
+    func lacksTheRest(at seconds: Double) -> Bool {
+        guard let growth = demuxer.growth else { return false }
+        return growth.indexed.last.map { $0.time > seconds + 1 } ?? saysMore(than: seconds)
+    }
+
     /// The clock's own observer does not fire while it is stopped (paused), but the buffer goes on growing: tell the player a few times a second.
     func startFollowTimer() {
         guard demuxer.shift != nil || demuxer.growth != nil, followTimer == nil else { return }

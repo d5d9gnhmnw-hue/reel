@@ -39,8 +39,8 @@ extension PlayerModel {
     func embeddedSubtitleStream(forTrackID id: String) -> StreamInfo? {
         guard let streams = info?.subtitleStreams else { return nil }
         if id.hasPrefix("s:"), let index = Int(id.dropFirst(2)) { return streams.first { $0.index == index } }
-        guard id.hasPrefix("l"), let option = embeddedSubtitleTracks.first(where: { $0.id == id }) else { return nil }
-        let tracks = embeddedSubtitleTracks
+        guard id.hasPrefix("l"), let option = embeddedSubtitleTracks.first(where: { $0.id == id }), !option.isMachineMade else { return nil }
+        let tracks = embeddedSubtitleTracks.filter { !$0.isMachineMade }
         if streams.count == tracks.count, let position = tracks.firstIndex(of: option) { return streams[position] }
         let sameKind = tracks.filter { $0.isForced == option.isForced }
         let streamsOfKind = streams.filter { $0.isForced == option.isForced }

@@ -263,10 +263,7 @@ extension WindowManager {
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
             MainActor.assumeIsolated {
-                let format = PlaylistFormat.format(forExtension: url.pathExtension) ?? .m3u8
-                do { try model.savePlaylist(as: format, to: url) } catch {
-                    model.flash(symbol: "exclamationmark.triangle", text: "The playlist could not be saved")
-                }
+                model.savePlaylistChosen(url)
             }
         }
     }
@@ -303,5 +300,15 @@ final class VisiblePlaylistRows {
 
     func store(_ found: [URL], items current: [URL], filter text: String, titlesRevision: Int) {
         items = current; filter = text; revision = titlesRevision; rows = found
+    }
+}
+
+extension PlayerModel {
+    /// The save panel's answer: written, or said why not.
+    func savePlaylistChosen(_ url: URL) {
+        let format = PlaylistFormat.format(forExtension: url.pathExtension) ?? .m3u8
+        do { try savePlaylist(as: format, to: url) } catch {
+            flash(symbol: "exclamationmark.triangle", text: "Could not save: \(error.localizedDescription)", duration: 4)
+        }
     }
 }

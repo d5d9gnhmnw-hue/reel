@@ -372,7 +372,7 @@ enum MatroskaEditor {
         while cursor < end {
             let child = try header(source, cursor)
             let headerLength = UInt64(child.width + child.sizeWidth)
-            guard !child.unknown, child.size <= end - cursor - headerLength else { throw EditSource.damaged }
+            guard !child.unknown, headerLength + child.size <= end - cursor else { throw EditSource.damaged }   // a header can run past the cluster's end
             if child.id == ID.simpleBlock || child.id == ID.blockGroup { return }
             if child.id == ID.crc, cursor == bodyStart, child.size == 4 { checksum = cursor + headerLength }
             if child.id == ID.clusterPosition, child.size <= 8 {

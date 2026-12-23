@@ -134,7 +134,7 @@ extension PlayerModel {
     }
 
     func runOnlineSearch() {
-        guard var base = online.query, let key = onlineEnv.credentials.apiKey else {
+        guard var base = online.query, onlineEnv.credentials.isOn else {
             online.phase = .failed
             online.message = OnlineSubtitleError.notConfigured.errorDescription
             return
@@ -148,9 +148,12 @@ extension PlayerModel {
         env.task?.cancel()
         env.token += 1
         let token = env.token
-        let client = env.makeClient(key)
         env.task = Task { [weak self] in
             do {
+                // The key is read here and not before: macOS may ask the person first. No time limit runs meanwhile.
+                guard let key = await env.credentials.reading({ $0.apiKey }) else { throw OnlineSubtitleError.secretsNotRead }
+                try Task.checkCancellation()
+                let client = env.makeClient(key)
                 let results = try await Self.withTimeout(seconds: 45) { try await client.search(query) }
                 guard let self, env.token == token else { return }
                 self.online.results = results
@@ -168,8 +171,8 @@ extension PlayerModel {
 
     func downloadOnlineSubtitle(_ result: OnlineSubtitleResult) {
         let env = onlineEnv
-        guard let key = env.credentials.apiKey else { return }
-        guard let user = env.credentials.username, let pass = env.credentials.password else {
+        guard env.credentials.isOn else { return }
+        guard env.credentials.canDownload else {
             online.message = OnlineSubtitleError.needsLogin.errorDescription
             return
         }
@@ -178,11 +181,17 @@ extension PlayerModel {
         env.task?.cancel()
         env.token += 1
         let token = env.token
-        let client = env.makeClient(key)
         let videoName = url?.lastPathComponent ?? "video"
         let store = env.store
         env.task = Task { [weak self] in
             do {
+                let secrets = await env.credentials.reading { c -> [String]? in
+                    guard let key = c.apiKey, let user = c.username, let pass = c.password else { return nil }
+                    return [key, user, pass]
+                }
+                guard let secrets else { throw OnlineSubtitleError.secretsNotRead }
+                try Task.checkCancellation()
+                let client = env.makeClient(secrets[0]), user = secrets[1], pass = secrets[2]
                 let saved: URL = try await Self.withTimeout(seconds: 60) {
                     try await client.login(username: user, password: pass)
                     let file = try await client.download(fileID: result.fileID)

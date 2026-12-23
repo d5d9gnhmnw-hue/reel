@@ -25,6 +25,9 @@ final class BoundedQueue<Element>: @unchecked Sendable {
         return stored
     }
 
+    /// It holds the usual number: whoever fills it has no more to do.
+    var isFull: Bool { condition.lock(); defer { condition.unlock() }; return stored >= usual }
+
     /// Blocks while full. False when the queue was closed meanwhile. `needsMore` is asked when the usual number is in it: true lets it fill further, up to
     /// its capacity. Whoever changes the answer calls `wake`.
     @discardableResult

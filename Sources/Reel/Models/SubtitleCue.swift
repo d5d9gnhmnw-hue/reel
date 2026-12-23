@@ -20,6 +20,8 @@ struct SubtitleCue: Identifiable, Equatable {
     var canvasSize: CGSize?
     /// Closed captions only: the text as runs with the colors, italics and underline the broadcaster asked for (nil: plain text).
     var runs: [CaptionRun]? = nil
+    /// A styled (ASS) line that was put at its own place in the picture: a sign, or one syllable of a song.
+    var isPlaced = false
 
     var isClear: Bool { (text ?? "").isEmpty && bitmaps.isEmpty }
     var isBitmap: Bool { !bitmaps.isEmpty }
@@ -173,7 +175,16 @@ final class SubtitleTrack {
             if cues[i].contains(time) { result.append(cues[i]) }
             i -= 1
         }
-        return result.reversed()
+        return Self.readable(result.reversed())
+    }
+
+    /// Placed lines are drawn as plain text like all others, one below the other. A few signs can be read that way; a song whose syllables are each placed
+    /// by themselves would be a wall of text over the picture and the spoken line. So more than three placed lines are left out while somebody speaks, and
+    /// more than six in any case.
+    private static func readable(_ showing: [SubtitleCue]) -> [SubtitleCue] {
+        guard showing.count > 3 else { return showing }
+        let others = showing.filter { !$0.isPlaced }
+        return showing.count - others.count > (others.isEmpty ? 6 : 3) ? others : showing
     }
 }
 
@@ -181,7 +192,10 @@ final class SubtitleTrack {
 enum SubtitleText {
     /// FFmpeg emits decoded ASS events as "ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text"
     /// (or full "Dialogue:" lines). Returns the text with override tags stripped.
-    static func plainText(fromASSLine line: String) -> String {
+    static func plainText(fromASSLine line: String) -> String { read(assLine: line).text }
+
+    /// The same, and whether the line says where in the picture it belongs (\pos, \move, \org).
+    static func read(assLine line: String) -> (text: String, isPlaced: Bool) {
         var body = line
         var skip = 8
         if body.hasPrefix("Dialogue:") {
@@ -194,7 +208,8 @@ enum SubtitleText {
         }
         // ASS has no HTML tags: whatever sits in angle brackets here is the viewer's text ("<Name>: hello"). FFmpeg's SRT and
         // WebVTT readers already turned their real tags into override blocks before this line was made.
-        return stripMarkup(body, htmlTags: false)
+        let placed = body.contains("\\") && body.range(of: #"\{[^}]*\\(?:pos|move|org)\s*\("#, options: .regularExpression) != nil
+        return (stripMarkup(body, htmlTags: false), placed)
     }
 
     /// Tags an HTML-flavored subtitle really has; in ASS text only these are removed, so "<Name>:" and "<tag>" stay.

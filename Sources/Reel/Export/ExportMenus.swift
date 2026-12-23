@@ -63,7 +63,7 @@ struct RecordingMenu: View {
             Divider()
             Button("Stop Background Recordings") { background.stopAll() }
                 .disabled(!background.isActive)
-                .help(MenuReasons.when(!background.isActive, "No network stream is being recorded in the background"))
+                .help(background.isActive ? (background.statusText ?? "") : "No network stream is being recorded in the background")
         }
     }
 }
@@ -101,7 +101,7 @@ struct LastSecondsMenuItems: View {
 
     var body: some View {
         Button(background.isListening ? "Stop Keeping the Last 30 Seconds" : "Keep the Last 30 Seconds of This Stream") {
-            if background.isListening { background.stopAll() } else if let url = model?.url { Task { _ = await background.keepLastSeconds(url) } }
+            if background.isListening { background.stopAll() } else if let url = model?.url { Task { if let why = await background.keepLastSeconds(url) { background.tell("Cannot record", why) } } }
         }
         .disabled(!(background.isListening || canKeep) || !keysFree)
         .help(background.isListening ? (background.listeningText ?? "") : MenuReasons.when(!canKeep, "Only a network stream can be kept this way"))

@@ -7,7 +7,7 @@ import Foundation
 final class Demuxer {
     let url: URL
     private(set) var context: UnsafeMutablePointer<AVFormatContext>
-    let info: MediaInfo
+    private(set) var info: MediaInfo
     /// Timeline offset: the first timestamp of the file, so playback starts at 0.
     let startOffsetSeconds: Double
 
@@ -187,10 +187,17 @@ final class Demuxer {
         guard let io = follower.avio, let allocated = avformat_alloc_context() else { follower.releaseAVIO(); throw FFmpegError(-1, "Could not allocate the demuxer") }
         allocated.pointee.pb = io
         allocated.pointee.flags |= AVFMT_FLAG_CUSTOM_IO
+        // An MP4 or MOV being recorded comes in fragments. Their reader would look for all of them at once, and so open only when the recording is over:
+        // with this it opens with the first one and takes each of the others when it gets there.
+        if follower.source.hidesSize { allocated.pointee.flags |= AVFMT_FLAG_IGNIDX }
         allocated.pointee.interrupt_callback.callback = reel_interrupt_callback
         allocated.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(token.flag)
+        // The same as for a finished file: what is on disk cannot reach the network.
+        var options: OpaquePointer? = nil
+        av_dict_set(&options, "protocol_whitelist", url.pathExtension.lowercased() == "sdp" ? Self.sdpProtocols : Self.localProtocols, 0)
         var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
-        let openResult = avformat_open_input(&ctx, url.path, nil, nil)
+        let openResult = avformat_open_input(&ctx, url.path, nil, &options)
+        av_dict_free(&options)
         if openResult < 0 { follower.releaseAVIO() }
         try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
         guard let opened = ctx else { follower.releaseAVIO(); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
@@ -208,6 +215,46 @@ final class Demuxer {
         info = MediaProbe.info(from: opened, url: url)
         activeStreams = Set(0..<Int(opened.pointee.nb_streams))
         startOffsetSeconds = Self.startOffset(of: opened, local: true)
+        if follower.source.hidesSize { learnLength(follower) }
+    }
+
+    /// How long the look through a recording's fragments at the opening may take (a slow drive): what was seen by then says how long the rest is.
+    nonisolated(unsafe) static var fragmentLookSeconds = 3.0
+
+    /// An MP4 or MOV that is being written says nothing of its length: a recording opens with the length of its first fragment, a download with that of the
+    /// whole film. A saved place has to know how much there really is.
+    private func learnLength(_ follower: GrowthFollower) {
+        guard let video = readVideoStream ?? readSoundStream, let last = lastIndexed(video) else { return }
+        if last.position > follower.source.size {
+            follower.indexed = (0..<avformat_index_get_entries_count(stream(video))).compactMap { i in
+                guard let entry = avformat_index_get_entry(stream(video), i), let time = FFmpeg.seconds(entry.pointee.timestamp, timeBase(video)) else { return nil }
+                return (entry.pointee.pos, time - startOffsetSeconds)
+            }
+            follower.indexedLength = info.duration
+            return
+        }
+        readFragments(to: Int64(AV_TIME_BASE) << 32, until: Date().addingTimeInterval(Self.fragmentLookSeconds))
+        if let last = lastIndexed(video) { follower.note(end: Double(last.time) / Double(AV_TIME_BASE) - startOffsetSeconds, start: nil, bytePosition: last.position) }
+        info.duration = max(info.duration, follower.writtenLength)
+        try? rewind()
+    }
+
+    /// The last picture (or sound packet) of a stream that the reader knows the place of: where it is in the file, and its time in AV_TIME_BASE units.
+    private func lastIndexed(_ index: Int) -> (position: Int64, time: Int64)? {
+        guard let entry = avformat_index_get_entry(stream(index), avformat_index_get_entries_count(stream(index)) - 1) else { return nil }
+        return (entry.pointee.pos, av_rescale_q(entry.pointee.timestamp, timeBase(index), AVRational(num: 1, den: Int32(AV_TIME_BASE))))
+    }
+
+    /// The reader of an MP4 that is being recorded only knows the fragments it has read. A jump past them would land on the last of these and everything from
+    /// there on would be decoded, minutes of work for an hour of film. So the fragments up to `target` are gone through first: their heads and a little
+    /// sound, no pictures. Never past the last one that is written in full, so nobody waits for the writer here.
+    private func readFragments(to target: Int64, until limit: Date = .distantFuture) {
+        guard let growth, growth.source.hidesSize, growth.indexed.isEmpty, let main = readVideoStream ?? readSoundStream, let known = lastIndexed(main), known.time <= target else { return }
+        let size = growth.source.refresh(), guide = readSoundStream ?? main
+        guard growth.hasWholeFragment(behind: known.position, within: size), (try? seekAt(target)) != nil else { return }
+        for i in 0..<streamCount { stream(i).pointee.discard = i == guide ? AVDISCARD_DEFAULT : AVDISCARD_ALL }
+        while Date() < limit, let known = lastIndexed(main), known.time <= target, growth.hasWholeFragment(behind: known.position, within: size), case .packet = readRaw() {}
+        setActiveStreams(activeStreams)
     }
 
     /// The file's first timestamp. Negative ones are dropped, except in a transport or program stream, where they are what libavformat
@@ -424,9 +471,9 @@ final class Demuxer {
             if r == 0, pb.pointee.eof_reached == 0 { pb.pointee.error = 0 }
         }
         if r == 0 {
+            if Self.dropImpossibleTimes(packet.pointer, timeBase(packet.streamIndex), ogg: isOggFile) { droppedTimes = true }
             if disc != nil { adjustForDisc(packet) }
             if timeline != nil || continuity != nil { moveOntoTimeline(packet) }
-            if isOggFile { Self.dropImpossibleTimes(packet) }
             if isChainedAudioOgg { continueLabels(of: packet) }
             if let growth { noteGrowth(growth, packet) }
             return .packet(packet)
@@ -460,14 +507,8 @@ final class Demuxer {
     }
 
     private lazy var isOggFile = isOgg
-
-    /// A page of a damaged or badly made Ogg file can give any time; sums with one near the largest number there is would stop the app. 2^55 is thousands of years.
-    private static func dropImpossibleTimes(_ packet: Packet) {
-        let p = packet.pointer
-        if p.pointee.pts.magnitude > 1 << 55 { p.pointee.pts = REEL_AV_NOPTS_VALUE }
-        if p.pointee.dts.magnitude > 1 << 55 { p.pointee.dts = REEL_AV_NOPTS_VALUE }
-        p.pointee.duration = min(max(0, p.pointee.duration), 1 << 40)
-    }
+    /// A packet of this file had a time that cannot be.
+    private(set) var droppedTimes = false
 
     private func beginRelabel() { relabel = isOgg ? Relabel() : nil }
 
@@ -650,6 +691,13 @@ final class Demuxer {
         return ["mpegts", "mpeg", "flv"].contains(String(cString: name))
     }
 
+    /// Bare H.264 and HEVC. Their packets carry no times, so a jump by time reads to the end of the file and fails.
+    static let rawPictureFormats: Set<String> = ["h264", "hevc"]
+    private var isRawPictures: Bool {
+        guard let name = context.pointee.iformat?.pointee.name else { return false }
+        return Self.rawPictureFormats.contains(String(cString: name))
+    }
+
     /// Back to the first packet of the file. Byte position 0 for transport streams (exact, and independent of
     /// timestamps that start anywhere, such as 1.4 s or 10 hours; other containers keep an index or a header there that
     /// a byte seek would break); everything else seeks to the file's start time.
@@ -664,7 +712,11 @@ final class Demuxer {
         lastPacketByte = 0
         runParts = nil
         usesTimeline = !staysOnFileClock && timeline?.wasReadThrough == true
-        if isUnindexedStream, avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE) >= 0 { return }
+        // An index at the end of a film that is still being downloaded is not waited for (as in a jump).
+        let looks = growth?.source.looksAhead ?? false
+        growth?.source.looksAhead = true
+        defer { growth?.source.looksAhead = looks }
+        if isUnindexedStream || isRawPictures, avformat_seek_file(context, -1, Int64.min, 0, 0, AVSEEK_FLAG_BYTE) >= 0 { return }
         let start = context.pointee.start_time != REEL_AV_NOPTS_VALUE ? context.pointee.start_time : 0
         try seekAt(start)
     }
@@ -690,6 +742,8 @@ final class Demuxer {
             try seekDisc { disc.seek(toSeconds: max(0, length > 0 ? min(seconds, length - 0.05) : seconds)) }
             return
         }
+        // The decoder counts these pictures from the top; whoever jumps leaves out those before the place.
+        if isRawPictures { return try rewind() }
         usesTimeline = !onFileClock && timeline?.wasReadThrough == true
         runParts = nil
         defer { runParts = nil }   // the packets looked at here are not the run
@@ -703,6 +757,7 @@ final class Demuxer {
         growing?.source.neverWaits = true
         defer { if let growing { growing.source.neverWaits = false; Self.clearGrowthEOF(context) } }
         if try seekOnTimeline(to: seconds) { return }
+        readFragments(to: target)
         relabel = nil
         if isChainedAudioOgg { try chainedSeek(to: seconds + startOffsetSeconds); return }
         try seekAt(target)
@@ -741,6 +796,9 @@ final class Demuxer {
 
     /// Holds the pictures of `stream` back until its next key picture (a jump that lands between key pictures).
     func holdPicturesUntilKey(_ stream: Int) { heldUntilKey = stream }
+
+    /// The first sound track that is being read.
+    private var readSoundStream: Int? { (0..<streamCount).first { codecParameters($0).pointee.codec_type == AVMEDIA_TYPE_AUDIO && activeStreams.contains($0) } }
 
     /// The first video stream that is being read (cover art apart).
     private var readVideoStream: Int? {

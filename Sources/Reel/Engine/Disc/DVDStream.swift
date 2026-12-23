@@ -64,6 +64,8 @@ final class DVDStream: DiscStream {
     /// Serializes calls from the interface (menu keys, mouse) with each other; the reading thread calls get_next_block
     /// without it, like every libdvdnav player (the library has its own lock for the state that both touch).
     private let navLock = NSRecursiveLock()
+    /// Menu presses, arrows and hover, off the main thread: asked before `navLock`, which a slow read may hold.
+    private let presses = DVDPressQueue()
     private let block = UnsafeMutablePointer<UInt8>.allocate(capacity: 4096)
     private var pending = [UInt8]()
     private var pendingOffset = 0
@@ -281,7 +283,7 @@ final class DVDStream: DiscStream {
             return .event
         }
         if event != DVDNAV_STILL_FRAME, event != DVDNAV_NOP, stillActive { endStillState() }
-        if event == DVDNAV_NOP { isBetweenCells = titleNumber != 0 } else if ![DVDNAV_HOP_CHANNEL, DVDNAV_VTS_CHANGE, DVDNAV_HIGHLIGHT].contains(event) { isBetweenCells = false }
+        if event == DVDNAV_NOP { isBetweenCells = titleNumber != 0 } else if event != DVDNAV_HOP_CHANNEL, event != DVDNAV_VTS_CHANGE, event != DVDNAV_HIGHLIGHT { isBetweenCells = false }
         switch event {
         case DVDNAV_BLOCK_OK:
             blocksRead += 1
@@ -641,7 +643,9 @@ final class DVDStream: DiscStream {
         return reel_dvdnav_go_up(handle) == DVDNAV_STATUS_OK
     }
 
-    func moveSelection(_ direction: Direction) {
+    func moveSelection(_ direction: Direction) { presses.run { [self] in moveNow(direction) } }
+
+    private func moveNow(_ direction: Direction) {
         navLock.lock(); defer { navLock.unlock() }
         guard let handle = nav, let pci = reel_dvdnav_get_current_nav_pci(handle) else { return }
         switch direction {
@@ -655,7 +659,9 @@ final class DVDStream: DiscStream {
     func activateSelection() { activate(button: nil) }
 
     /// Presses `button` (selecting it first), or the selected one when nil.
-    func activate(button: Int?) {
+    func activate(button: Int?) { presses.run(press: true) { [self] in activateNow(button) } }
+
+    private func activateNow(_ button: Int?) {
         navLock.lock()
         guard let handle = nav, let pci = reel_dvdnav_get_current_nav_pci(handle) else { navLock.unlock(); return }
         if let button { _ = reel_dvdnav_button_select_and_activate(handle, pci, Int32(button)) } else { _ = reel_dvdnav_button_activate(handle, pci) }
@@ -671,7 +677,9 @@ final class DVDStream: DiscStream {
     }
 
     /// Selects `button` (the mouse is over it).
-    func select(button: Int) {
+    func select(button: Int) { presses.run { [self] in selectNow(button) } }
+
+    private func selectNow(_ button: Int) {
         navLock.lock(); defer { navLock.unlock() }
         guard let handle = nav, let pci = reel_dvdnav_get_current_nav_pci(handle) else { return }
         _ = reel_dvdnav_button_select(handle, pci, Int32(button))

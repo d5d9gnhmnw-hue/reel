@@ -16,14 +16,15 @@ final class WindowManager {
     /// Opens what the Finder, the open panel or a drop handed over. Subtitle
     /// files go to the front window; several media files become one playlist.
     /// What the files are is asked in the background: a drive that is awake answers at once, for another one a window shows the usual opening state.
-    func open(_ urls: [URL]) {
+    /// `failed`: the window whose Try Again asks for them once more; they open there.
+    func open(_ urls: [URL], in failed: PlayerModel? = nil) {
         let urls = urls.map(\.ownAddress)
-        guard let file = urls.first(where: \.isFileURL) else { carryOut(urls, OpenLook.of(urls)); return }
+        guard let file = urls.first(where: \.isFileURL) else { carryOut(urls, OpenLook.of(urls), in: failed); return }
         let answer = DriveQuestions.ask(about: file.path) { OpenLook.of(urls) }
-        if let look = answer.now() { carryOut(urls, look); return }
+        if let look = answer.now() { carryOut(urls, look, in: failed); return }
         // Subtitles alone show nothing: the video they belong to is not known yet.
         guard let shown = urls.first(where: { !MediaTypes.isSubtitle($0) }) else { openSubtitlesOnly(urls, into: current); return }
-        whenAnswered(answer, showing: shown, in: windowForOpening()) { self.carryOut(urls, $0, in: $1) }
+        whenAnswered(answer, showing: shown, in: failed ?? windowForOpening(), again: { self.open(urls, in: $0) }) { self.carryOut(urls, $0, in: $1) }
     }
 
     /// `reserved`: the window that has shown the opening since the files were handed over.
@@ -53,9 +54,22 @@ final class WindowManager {
         }
         // An Audio CD or Video CD (a mounted volume or a folder with the disc's files) opens as an album of its tracks.
         if let disc = look.optical { openOptical(disc, in: window()); return }
+        if look.media.isEmpty, look.emptyFolder, !urls.contains(where: MediaTypes.isSubtitle) {
+            // At launch this is also what gives Reel its window. What the front window shows, or is still opening, stays.
+            let model = reserved ?? current ?? windowForOpening()
+            reserved?.close()
+            reserved = nil
+            model.flash(symbol: "exclamationmark.triangle", text: "There is nothing to play in this folder", duration: 3)
+            return
+        }
         if urls.count == 1, !urls[0].isFileURL, StreamResolver.needsResolving(urls[0]) { window().openNetworkStream(urls[0]); return }
         let media = look.media
         let subtitles = urls.filter(MediaTypes.isSubtitle)
+        if look.isGone, let waiting = reserved {
+            reserved = nil
+            waiting.failLoad("The file was not found.", asked: FailedRequest { self.open(urls, in: $0) })
+            return
+        }
         if media.isEmpty {
             // The window that showed the opening is free again before the subtitles look for their film.
             reserved?.close()
@@ -63,7 +77,7 @@ final class WindowManager {
             openSubtitlesOnly(subtitles, into: current)
             return
         }
-        switch Self.openPlan(for: media, asPlaylist: Preferences.shared.openMultipleAsPlaylist) {
+        switch Self.openPlan(for: media, asPlaylist: look.fromFolder || Preferences.shared.openMultipleAsPlaylist) {
         case .playlist(let capped):
             let model = window()
             model.open(media[0], playlist: .explicit(media))
@@ -79,8 +93,10 @@ final class WindowManager {
     }
 
     /// The drive takes its time: `file` shows as being opened in `model` (nil: what plays there goes on), and `go` runs when the answer is there, unless
-    /// something else was opened or the window was closed by then. A drive that never answers ends with a sentence in the window.
-    func whenAnswered<T>(_ answer: DriveAnswer<T>, showing file: URL?, in model: PlayerModel, _ go: @escaping (T, PlayerModel) -> Void) {
+    /// something else was opened or the window was closed by then. A drive that never answers ends with a sentence in the window; `again` is what Try Again
+    /// does there.
+    func whenAnswered<T>(_ answer: DriveAnswer<T>, showing file: URL?, in model: PlayerModel, again: (@MainActor (PlayerModel) -> Void)? = nil,
+                         _ go: @escaping (T, PlayerModel) -> Void) {
         if let file { model.open(file, word: .pending(answer)) }
         let ticket = model.newOpenRequest()
         Task { [weak model] in
@@ -92,7 +108,7 @@ final class WindowManager {
             let wait = model.driveWait?.question === answer ? model.takeDriveWait() : nil
             guard isLast || wait != nil else { return }
             guard let look else {
-                if file != nil { model.failLoad(ResilienceWording.noAnswer) } else { model.flash(symbol: "exclamationmark.triangle", text: ResilienceWording.noAnswer, duration: 4) }
+                if file != nil { model.failLoad(ResilienceWording.noAnswer, asked: again.map { FailedRequest(again: $0) }) } else { model.flash(symbol: "exclamationmark.triangle", text: ResilienceWording.noAnswer, duration: 4) }
                 return
             }
             guard let wait else { go(look, model); return }
@@ -251,26 +267,55 @@ final class WindowManager {
 
     /// What a drop on a player window does: the media files to play and the subtitle files to load, or nil when the drop
     /// holds nothing Reel can use (which makes the window refuse it).
-    nonisolated static func dropPlan(for urls: [URL], windowHasMedia: Bool) -> (media: [URL], subtitles: [URL])? {
+    nonisolated static func dropPlan(for urls: [URL], windowHasMedia: Bool) -> (media: [URL], subtitles: [URL], fromFolder: Bool)? {
         var media = urls.filter { (MediaTypes.isMedia($0) || DiscDetector.detect($0) != nil || OpticalMedia.detect($0) != nil) && isPlayableCandidate($0) }
-        // Like File ▸ Open: a plain file with an odd or missing extension counts when nothing recognizable came with it.
-        if media.isEmpty { media = urls.filter { $0.isFileURL && isUnknownButPlausible($0) } }
+        var fromFolder = false
+        if media.isEmpty { media = filesInFolders(urls); fromFolder = !media.isEmpty }
+        // Like File ▸ Open: a plain file with an odd or missing extension counts when nothing recognizable came with it. Over something that
+        // plays, a picture or a document let go by mistake does not: it would take the film and its list with it.
+        if media.isEmpty { media = urls.filter { $0.isFileURL && isUnknownButPlausible($0) && !(windowHasMedia && isSurelyNotMedia($0)) } }
         let subtitles = urls.filter { MediaTypes.isSubtitle($0) }
         // Subtitles alone are accepted even when the window is empty: they play the video that goes with them or say what is missing.
         guard !media.isEmpty || !subtitles.isEmpty else { return nil }
-        return (media, subtitles)
+        return (media, subtitles, fromFolder)
+    }
+
+    /// The media in the folders among `urls`, subfolders included. Packages (an app, a library) are not folders here.
+    nonisolated static func filesInFolders(_ urls: [URL]) -> [URL] {
+        let folders = urls.filter(isFolder)
+        return folders.isEmpty ? [] : PlaylistImport.expand(folders)
+    }
+
+    nonisolated static func isFolder(_ url: URL) -> Bool {
+        guard url.isFileURL, let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return false }
+        return values.isDirectory == true && values.isPackage != true
+    }
+
+    /// A picture, a text, a document or a MIDI file (notes, no sound) by its extension. ".bin" stays possible: it can be a Video CD image.
+    nonisolated static func isSurelyNotMedia(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        guard ext != "bin", let type = UTType(filenameExtension: ext) else { return false }
+        return [UTType.image, .text, .pdf, .compositeContent, .archive, .midi].contains { type.conforms(to: $0) }
     }
 
     /// Files dropped on a player window: they play in it, subtitle files join them. False when there is nothing Reel can use (the drop is refused).
     /// The Finder wants its answer at once: with a drive that takes its time the drop is taken, and the window says later what came of it.
     func drop(_ urls: [URL], on model: PlayerModel) -> Bool {
         let urls = urls.map(\.ownAddress)
-        guard let file = urls.first(where: \.isFileURL) else { return carryOut(DropLook.of(urls), urls, on: model) }
-        let answer = DriveQuestions.ask(about: file.path) { DropLook.of(urls) }
-        if let look = answer.now() { return carryOut(look, urls, on: model) }
+        guard let file = urls.first(where: \.isFileURL) else { return carryOut(DropLook.of(urls, windowHasMedia: model.canPlayPause), urls, on: model) }
+        let busy = model.canPlayPause
+        let answer = DriveQuestions.ask(about: file.path) { DropLook.of(urls, windowHasMedia: busy) }
+        if let look = answer.now() {
+            let taken = carryOut(look, urls, on: model)
+            if !taken, busy { model.flash(symbol: "exclamationmark.triangle", text: "There is nothing to play in what was dropped", duration: 3) }
+            return taken
+        }
         // What plays is not given up for something that may turn out to be no video.
         let shown = urls.first { model.hasMedia ? MediaTypes.isMedia($0) : !MediaTypes.isSubtitle($0) }
-        whenAnswered(answer, showing: shown, in: model) { look, model in
+        let again: @MainActor (PlayerModel) -> Void = { model in
+            if !self.drop(urls, on: model) { model.flash(symbol: "exclamationmark.triangle", text: "There is nothing to play in what was dropped", duration: 3) }
+        }
+        whenAnswered(answer, showing: shown, in: model, again: again) { look, model in
             if look.media.isEmpty, shown != nil { model.close() }
             if !self.carryOut(look, urls, on: model) { model.flash(symbol: "exclamationmark.triangle", text: "There is nothing to play in what was dropped", duration: 3) }
         }
@@ -285,7 +330,7 @@ final class WindowManager {
         let media = look.media, subtitles = look.subtitles
         guard !media.isEmpty || !subtitles.isEmpty else { return false }
         if !media.isEmpty {
-            switch Self.openPlan(for: media, asPlaylist: Preferences.shared.openMultipleAsPlaylist) {
+            switch Self.openPlan(for: media, asPlaylist: look.fromFolder || Preferences.shared.openMultipleAsPlaylist) {
             case .playlist(let capped):
                 model.open(media[0], playlist: .explicit(media))
                 if capped { model.noteOpenedAsPlaylistInsteadOfWindows(count: media.count) }
@@ -396,7 +441,7 @@ final class WindowManager {
         panel.canChooseDirectories = false
         panel.allowedContentTypes = MediaTypes.openPanelTypes
         panel.allowsOtherFileTypes = true
-        panel.message = "Choose videos, audio files or subtitles"
+        panel.message = "Choose videos, music, playlists, disc images or subtitles"
         panel.begin { [weak self] response in
             let accepted = response == .OK, urls = panel.urls
             MainActor.assumeIsolated { self?.openPanelFinished(accepted: accepted, urls: urls) }
@@ -431,13 +476,7 @@ final class WindowManager {
         guard let choice = OpenStreamSheet.runChoosing(model: current) else { return }
         if choice.record {
             Task { @MainActor in
-                if let why = await BackgroundRecordings.shared.start(choice.url) {
-                    let alert = NSAlert()
-                    alert.messageText = "Cannot record"
-                    alert.informativeText = why
-                    alert.addButton(withTitle: "OK")
-                    alert.runModal()
-                }
+                if let why = await BackgroundRecordings.shared.start(choice.url) { BackgroundRecordings.shared.tell("Cannot record", why) }
             }
             return
         }
@@ -452,6 +491,12 @@ struct OpenLook {
     var isAlbum: Bool
     var optical: OpticalDisc?
     var media: [URL] = []
+    /// The media were found in folders: they open as one list.
+    var fromFolder = false
+    /// A folder was handed over and holds nothing to play.
+    var emptyFolder = false
+    /// Nothing is there any more (a folder on a share that went away).
+    var isGone = false
 
     static func of(_ urls: [URL]) -> OpenLook {
         let lists = urls.filter(PlaylistFile.isPlaylistFile)
@@ -459,7 +504,16 @@ struct OpenLook {
         var look = OpenLook(lists: lists, isAlbum: isAlbum)
         guard lists.isEmpty else { return look }
         look.optical = urls.count == 1 ? OpticalMedia.detect(urls[0]) : nil
-        if look.optical == nil { look.media = WindowManager.mediaURLs(in: urls) }
+        guard look.optical == nil else { return look }
+        look.media = WindowManager.mediaURLs(in: urls, guessing: false)
+        guard look.media.isEmpty else { return look }
+        look.media = WindowManager.filesInFolders(urls)
+        look.fromFolder = !look.media.isEmpty
+        if look.media.isEmpty {
+            look.media = urls.filter(WindowManager.isUnknownButPlausible)
+            look.emptyFolder = look.media.isEmpty && urls.contains(where: WindowManager.isFolder)
+            look.isGone = urls.allSatisfy { $0.isFileURL && !MediaTypes.isSubtitle($0) && !FileManager.default.fileExists(atPath: $0.path) }
+        }
         return look
     }
 }
@@ -469,10 +523,11 @@ struct DropLook {
     var list: URL?
     var media: [URL] = []
     var subtitles: [URL] = []
+    var fromFolder = false
 
-    static func of(_ urls: [URL]) -> DropLook {
+    static func of(_ urls: [URL], windowHasMedia: Bool = false) -> DropLook {
         if let list = urls.first(where: PlaylistFile.isPlaylistFile) { return DropLook(list: list) }
-        guard let plan = WindowManager.dropPlan(for: urls, windowHasMedia: false) else { return DropLook() }
-        return DropLook(media: plan.media, subtitles: plan.subtitles)
+        guard let plan = WindowManager.dropPlan(for: urls, windowHasMedia: windowHasMedia) else { return DropLook() }
+        return DropLook(media: plan.media, subtitles: plan.subtitles, fromFolder: plan.fromFolder)
     }
 }

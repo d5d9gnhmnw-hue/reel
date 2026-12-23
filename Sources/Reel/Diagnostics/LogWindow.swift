@@ -110,7 +110,7 @@ final class LogViewModel {
             guard response == .OK, let url = panel.url else { return }
             let text = LogExport.text(lines: lines, level: level, subsystem: subsystem, query: query, range: choices.range, includeFileNames: choices.includeFileNames,
                                       header: DiagnosticReport.text(), now: Date())
-            try? text.write(to: url, atomically: true, encoding: .utf8)
+            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { NSAlert(error: error).runModal() }
         }
     }
 }

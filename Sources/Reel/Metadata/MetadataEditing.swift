@@ -207,7 +207,10 @@ enum MetadataWriter {
     nonisolated(unsafe) private static var live: [URL: Live] = [:]
 
     private static func isLive(_ name: String) -> Bool { liveLock.withLock { live.keys.contains { $0.lastPathComponent == name } } }
-    private static func forget(_ temporary: URL) { liveLock.withLock { _ = live.removeValue(forKey: temporary) } }
+    private static func forget(_ temporary: URL) {
+        liveLock.withLock { _ = live.removeValue(forKey: temporary) }
+        PartialFiles.remove(temporary)
+    }
 
     /// Quitting: stops every writer, waits (a few seconds at most) and removes the copies, those waiting for a yes included.
     static func endAllAndWait(seconds: Double = 5) {
@@ -304,6 +307,8 @@ enum MetadataWriter {
         do {
             let source = try EditSource(url)
             let plan = try plan(source, format: format, edit: edit, url: url)
+            // Listed while it exists, so that the next start can remove it after a crash or a power cut.
+            PartialFiles.add(temporary)
             try EditSplicer.write(source, splices: plan.splices, to: temporary, cancelled: { interrupt.isCancelled }, progress: { progress($0 * 0.4) })
             afterWriting?(temporary)
             let written = EditStamp(temporary)
@@ -328,7 +333,7 @@ enum MetadataWriter {
             if interrupt.isCancelled { throw MetadataEditError("Canceled. The file was not changed.") }
             if EditStamp(url) != stamp { throw changed(url) }
             if let known = error as? MetadataEditError { throw known }
-            LogStore.shared.record(.warning, "Edit Details", "Writing the new file failed: \(error)")
+            LogStore.shared.record(.warning, "Edit Details", "Writing the new file failed: \(LogRedaction.withoutName(of: url, in: "\(error)"))")
             throw MetadataEditError("Reel could not copy this file into a new one: \(error.localizedDescription) The file was not changed.")
         }
     }

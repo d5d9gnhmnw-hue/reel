@@ -467,7 +467,15 @@ final class LibraryWatcher: @unchecked Sendable {
     func start(paths: [String], latency: TimeInterval = 1.0) {
         stop()
         guard !paths.isEmpty else { return }
-        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
+        // The stream keeps the watcher alive: a report that has begun when `stop` returns still finds it. `stop` releases the stream, and so this hold.
+        var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: { info in
+            guard let info else { return nil }
+            _ = Unmanaged<LibraryWatcher>.fromOpaque(info).retain()
+            return info
+        }, release: { info in
+            guard let info else { return }
+            Unmanaged<LibraryWatcher>.fromOpaque(info).release()
+        }, copyDescription: nil)
         let callback: FSEventStreamCallback = { _, info, count, eventPaths, flags, _ in
             guard let info else { return }
             let watcher = Unmanaged<LibraryWatcher>.fromOpaque(info).takeUnretainedValue()

@@ -1,9 +1,10 @@
+import AppKit
 import Foundation
 import Observation
 
 /// File ▸ Open URL… ▸ Record in Background: a network stream is copied into the recording folder without opening a window or playing a sound.
 /// The same packet-copy recorder the player's Record uses (so the same protection check, reconnects and the owner's time, size and part limits).
-/// Shown in the Conversions list while it runs and stopped from there or from Playback ▸ Stop Background Recordings.
+/// Stopped from Playback ▸ Stop Background Recordings, whose help tag says since when it runs. One that fails or loses its stream is told in an alert.
 @MainActor
 @Observable
 final class BackgroundRecordings {
@@ -14,7 +15,8 @@ final class BackgroundRecordings {
         /// The address without a login or secret: all the owner ever sees.
         let shown: String
         let recorder: LiveRecorder
-        let started = Date()
+        /// When it began to write: for one that kept the last seconds first, when it was told to record.
+        fileprivate(set) var started = Date()
     }
 
     private(set) var entries: [Entry] = []
@@ -22,24 +24,26 @@ final class BackgroundRecordings {
     private(set) var message: String?
     /// Opened for tests and the debug flag: where recorders are made and what the sources are.
     @ObservationIgnored var preferences: ExportPreferences = .shared
+    /// Tells the person that a recording failed (title, sentence). Replaced in tests.
+    @ObservationIgnored var tell: (String, String) -> Void = BackgroundRecordings.alert
 
     var isActive: Bool { !entries.isEmpty }
     /// How far back "Record from 30 Seconds Ago" reaches, and the most memory the kept stretch may use (the oldest packets go first).
     static let preRollSeconds = 30.0
     var isListening: Bool { entries.contains { $0.recorder.isListening } }
-    /// What the listening holds right now: "Keeping the last 30 s of station (4.2 MB in memory)", or nil.
+    /// "Keeping the last 30 seconds of address in memory (at most 268.4 MB)", or nil. Like `statusText` nothing that changes by itself: a menu item's
+    /// help is made when the list changes, not when the menu opens.
     var listeningText: String? {
         guard let e = entries.first(where: { $0.recorder.isListening }) else { return nil }
-        return String(format: "Keeping the last %.0f s of %@ (%@ in memory, at most %@)", e.recorder.bufferedSeconds, e.shown,
-                      ConvertEstimate.describe(bytes: e.recorder.bufferedBytes), ConvertEstimate.describe(bytes: e.recorder.preRollMaxBytes))
+        return String(format: "Keeping the last %.0f seconds of %@ in memory (at most %@)", e.recorder.preRollSeconds, e.shown,
+                      ConvertEstimate.describe(bytes: e.recorder.preRollMaxBytes))
     }
 
-    /// "Recording in the background: station (host) · 2 min", or nil.
+    /// "Recording in the background since 8:05 PM: address", or nil.
     var statusText: String? {
         if let listening = listeningText, entries.count == 1 { return listening }
         guard let first = entries.first else { return nil }
-        let seconds = Int(Date().timeIntervalSince(first.started))
-        var text = "Recording in the background: \(first.shown) · \(seconds / 60) min \(seconds % 60) s"
+        var text = "Recording in the background since \(first.started.formatted(date: .omitted, time: .shortened)): \(first.shown)"
         if entries.count > 1 { text += " +\(entries.count - 1) more" }
         return text
     }
@@ -61,15 +65,11 @@ final class BackgroundRecordings {
         }
         if await ProtectionCheck.remotePlaylistIsProtected(source) { return fail(ProtectionCheck.message) }
         let folder: URL
-        do { folder = try preferences.preparedRecordingFolder() } catch { return fail(error.localizedDescription) }
+        do { folder = try await preferences.preparedRecordingFolder() } catch { return fail(error.localizedDescription) }
         let recorder = LiveRecorder(source: source, folder: folder, baseName: ConvertNaming.recordingBase(NetworkSource.displayName(url)), container: preferences.liveContainer)
         preferences.applyRecordingLimits(to: recorder)
         recorder.preRollSeconds = preRoll
         let entry = Entry(shown: NetworkSource.redacted(url), recorder: recorder)
-        recorder.onStarted = { [weak self] error in
-            guard let error else { return }
-            Task { @MainActor in self?.remove(entry.id); _ = self?.fail(NetworkSource.redactLogLine(error.localizedDescription)) }
-        }
         recorder.onFinished = { [weak self] result in
             Task { @MainActor in self?.finished(entry.id, result) }
         }
@@ -86,8 +86,9 @@ final class BackgroundRecordings {
     /// "Record from 30 Seconds Ago": the kept stretch is written, then the recording goes on until stopped. False when nothing was listening.
     @discardableResult
     func recordKept() -> Bool {
-        let listening = entries.filter { $0.recorder.isListening }
-        for e in listening { e.recorder.beginRecording() }
+        let listening = entries.indices.filter { entries[$0].recorder.isListening }
+        // The changed start time also has the menu made again, which would go on offering to stop the listening.
+        for i in listening { entries[i].recorder.beginRecording(); entries[i].started = Date() }
         return !listening.isEmpty
     }
 
@@ -109,19 +110,34 @@ final class BackgroundRecordings {
         return text
     }
 
-    private func remove(_ id: UUID) { entries.removeAll { $0.id == id } }
-
     private func finished(_ id: UUID, _ result: Result<LiveRecorder.Summary, Error>) {
-        remove(id)
+        // Not in the list: Quit took it out, and nothing is told any more.
+        let recorder = entries.first { $0.id == id }?.recorder
+        entries.removeAll { $0.id == id }
         switch result {
         case .success(let summary):
             var text = "Saved \(summary.url.lastPathComponent)"
             if summary.parts.count > 1 { text += " and \(summary.parts.count - 1) more part\(summary.parts.count == 2 ? "" : "s")" }
             if let why = summary.stoppedBecause { text += ". " + why }
             message = text
+            guard recorder != nil else { return }
+            RecordingRegistry.shared.lastRecording = summary.url
+            // Nobody chose this end: it may have come in the first minutes of a long recording, with nobody looking.
+            if summary.stoppedBecause?.contains(LiveRecorder.lostMessage) == true { tell("The background recording ended", text); return }
+            WindowManager.shared.current?.flash(symbol: "record.circle", text: text, duration: 4)
         case .failure(let error):
             if let e = error as? ConvertError, e == .cancelled { message = "The background recording was stopped. Nothing had been saved yet."; return }
-            message = NetworkSource.redactLogLine(error.localizedDescription)
+            let why = NetworkSource.redactLogLine(error.localizedDescription)
+            message = why
+            guard let recorder else { return }
+            let kept = recorder.packetsWritten > 0 ? recorder.parts.first : nil
+            if let kept { RecordingRegistry.shared.lastRecording = kept }
+            tell(kept == nil ? "Cannot record" : "The recording stopped early", why)
         }
+    }
+
+    /// A sheet on the front player window, or an alert of its own.
+    private static func alert(_ title: String, _ text: String) {
+        RecordingRegistry.tell(text, window: WindowManager.shared.current?.windowController?.window, title: title)
     }
 }

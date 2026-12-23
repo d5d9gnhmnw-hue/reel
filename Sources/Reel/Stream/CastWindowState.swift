@@ -9,6 +9,8 @@ final class CastWindowState {
     enum Phase: Equatable { case idle, connecting, casting }
 
     private(set) var devices: [CastDevice] = []
+    /// macOS keeps the local network from Reel (or its question is still open).
+    var isNetworkRefused = false
     var selectedID = ""
     private(set) var phase: Phase = .idle
     private(set) var failure: String?
@@ -63,6 +65,7 @@ final class CastWindowState {
 
     func startDiscovery() {
         discovery.onChange = { [weak self] list in Task { @MainActor in self?.apply(list) } }
+        discovery.onRefusal = { [weak self] refused in Task { @MainActor in self?.isNetworkRefused = refused } }
         discovery.start()
     }
 
@@ -148,6 +151,7 @@ final class CastWindowState {
 
     /// The warning for the chosen device and the open file, before anything is sent (the sheet shows it next to the Cast button).
     func previewNote(model: PlayerModel) -> String {
+        if isNetworkRefused, devices.isEmpty { return "No Chromecast can be found while Reel is turned off in System Settings ▸ Privacy & Security ▸ Local Network." }
         if !compatibilityNote.isEmpty, isActive { return compatibilityNote }
         guard model.live == nil, let info = model.info, let device = selectedDevice, let profile = CastReceiverProfile.profile(model: device.model) else { return "" }
         return profile.assess(info).warning ?? ""

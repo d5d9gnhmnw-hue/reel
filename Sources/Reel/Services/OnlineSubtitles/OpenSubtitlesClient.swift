@@ -50,6 +50,7 @@ enum OnlineSubtitleError: Error, Equatable, LocalizedError {
     case tooLarge
     case unsupportedFile
     case blockedAddress
+    case secretsNotRead
 
     var errorDescription: String? {
         switch self {
@@ -66,6 +67,7 @@ enum OnlineSubtitleError: Error, Equatable, LocalizedError {
         case .tooLarge: "OpenSubtitles sent more than a subtitle file should be, so Reel stopped."
         case .unsupportedFile: "This download is a zip or another kind of file, not a plain subtitle."
         case .blockedAddress: "OpenSubtitles pointed to an address Reel does not use, so nothing was downloaded."
+        case .secretsNotRead: "macOS did not let Reel read what you saved for OpenSubtitles. Try again and choose Always Allow."
         }
     }
 }

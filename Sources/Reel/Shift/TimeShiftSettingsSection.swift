@@ -12,7 +12,7 @@ struct TimeShiftSettingsSection: View {
             .accessibilityLabel("Pause and rewind live streams")
             Text(choice == .off
                  ? "Live streams can only be watched as they arrive."
-                 : "Reel keeps the last \(choice.label) of a live stream so you can pause, go back and return to live. It is kept in a private temporary folder, up to a quarter of the free disk space (at most 2 GB), and deleted when the stream closes or Reel quits.")
+                 : "Reel keeps the last \(choice.label) of a live stream so you can pause, go back and return to live. It is kept in a private temporary folder, up to a quarter of the free disk space (at most 2 GB), and deleted when the stream closes or Reel quits. A paused stream keeps loading until you close it.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         } header: {

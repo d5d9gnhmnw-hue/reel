@@ -294,8 +294,10 @@ def describe(repository, version, notes):
           "  4. Drag in every file of dist/publish/release/. Keep \"Set as the latest release\" on; Publish release.\n"
           "  5. tools/publish.sh --check\n"
           "Library sources (first release, and when a library version changes): tools/library-sources.sh --download, then a\n"
-          "release tagged libraries-DATE with those files and \"Set as the latest release\" OFF.\n"
-          % (repository or "OWNER/REPOSITORY", version, version))
+          "release tagged libraries-DATE with those files and \"Set as the latest release\" OFF (with gh: gh release create\n"
+          "libraries-DATE FILES --repo %s --latest=false). A latest release without appcast.xml ends the updates of every copy\n"
+          "without a word, so then run tools/publish.sh --check again.\n"
+          % (repository or "OWNER/REPOSITORY", version, version, repository or "OWNER/REPOSITORY"))
 
 
 def sums_of_release():

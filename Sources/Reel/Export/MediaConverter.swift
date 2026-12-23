@@ -73,6 +73,8 @@ final class MediaConverter: @unchecked Sendable {
     var onProgress: (@Sendable (ConvertProgress) -> Void)?
     /// Test hook: a packet count at which a read error is simulated (for the "source went away" path).
     var simulatedReadFailureAfter: Int?
+    /// Test hook: the largest file the destination's disk holds (FAT32: 4 GB).
+    var largestFileOverride: Int64?
     /// Test hook: where the run stops with a cancel, for "cancel at every stage".
     enum Stage: String, CaseIterable { case opened, headerWritten, firstPacket, midway, beforeTrailer }
     var stageHook: (@Sendable (Stage) -> Void)?
@@ -134,12 +136,18 @@ final class MediaConverter: @unchecked Sendable {
         if ConvertNaming.sameFile(request.source, dest) { throw ConvertError.wouldOverwriteSource }
         try ExportTarget.refuseFolder(dest)
         let folder = dest.deletingLastPathComponent()
+        if request.makesFolder { try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory), isDirectory.boolValue else {
             throw ConvertError.failed("The folder \(folder.lastPathComponent) does not exist.")
         }
         guard FileManager.default.isWritableFile(atPath: folder.path) else {
             throw ConvertError.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder.")
+        }
+        // Only a copy's size is known well enough to refuse before the start; an encode that grows past the limit says so when it gets there.
+        if plan.isPureCopy, let limit = largestFileOverride ?? (try? folder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init),
+           leastBytesOfCopy > limit {
+            throw ConvertError.failed(Self.tooLargeForDisk.prefix(1).uppercased() + Self.tooLargeForDisk.dropFirst())
         }
         // "Important usage" counts space the system could free, but reads 0 on small or removable volumes; the plain figure is what is really free.
         if let values = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]),
@@ -307,6 +315,7 @@ final class MediaConverter: @unchecked Sendable {
         let track = OutTrack(inIndex: plan.sourceIndex, kind: kind, stream: out, action: plan.action)
         _ = av_dict_copy(&out.pointee.metadata, src.pointee.metadata, 0)
         out.pointee.disposition = src.pointee.disposition
+        if !self.plan.keepsDefaultMark(plan, of: demuxer.info) { out.pointee.disposition &= ~AV_DISPOSITION_DEFAULT }
         out.pointee.sample_aspect_ratio = src.pointee.sample_aspect_ratio
 
         switch plan.action {
@@ -465,8 +474,29 @@ final class MediaConverter: @unchecked Sendable {
         throw ConvertError.failed("\(context): \(Self.plainMessage(code))")
     }
 
+    /// What a pure copy will need at least. Matroska and transport streams often state no rate for the picture, so the plan's estimate can be the
+    /// sound alone: a copy that keeps the picture and every sound track is then as large as its share of the source. A copy that would fit must not be
+    /// refused, so an eighth is taken off (a transport stream shrinks in another container), and half for a part of a video (some parts need far
+    /// less than the average).
+    private var leastBytesOfCopy: Int64 {
+        // The file of a disc holds all its titles, menus and languages: how much of it this title is, is not known.
+        if ["DVD-Video", "Blu-ray"].contains(where: info.containerLongName.hasPrefix) { return 0 }
+        var bytes = plan.estimatedBytes
+        let dropsSome = plan.tracks.contains { track in
+            guard track.kind == .video || track.kind == .audio, case .drop = track.action else { return false }
+            return true
+        }
+        if !dropsSome, info.duration > 0, let size = (try? request.source.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+            bytes = max(bytes, Int64(Double(size) * min(1, plan.duration / info.duration)))
+        }
+        return bytes - bytes / (plan.trimStart != nil || plan.trimEnd != nil ? 2 : 8)
+    }
+
+    static let tooLargeForDisk = "this disk holds files up to 4 GB. Choose another disk, or format it as exFAT."
+
     static func plainMessage(_ code: Int32) -> String {
         switch -code {
+        case EFBIG: return tooLargeForDisk
         case ENOSPC: return "the disk is full."
         case EDQUOT: return "the disk quota is used up."
         case EACCES, EPERM: return "Reel is not allowed to write there."
@@ -579,11 +609,25 @@ final class MediaConverter: @unchecked Sendable {
                     continue
                 }
                 if time < cutStart - 0.0005, track.kind != .video {
-                    continue   // sound and subtitles before the first kept key frame
+                    // Sound and subtitles before the first kept key frame. A line of text that is still on screen there is kept from there on.
+                    guard keepRest(of: pkt.pointer, startingAt: time, track: track, tb: tb) else { continue }
+                    try copy(pkt, track: track, tb: tb, time: cutStart)
+                    continue
                 }
             }
             try copy(pkt, track: track, tb: tb, time: time)
         }
+    }
+
+    /// A copied line of text that begins before the cut and ends in it: it now begins with the cut. False when nothing of it is left (or it is no text).
+    private func keepRest(of packet: UnsafeMutablePointer<AVPacket>, startingAt time: Double, track: OutTrack, tb: AVRational) -> Bool {
+        guard track.kind == .subtitle, let codec = avcodec_descriptor_get(track.stream.pointee.codecpar.pointee.codec_id), codec.pointee.props & AV_CODEC_PROP_TEXT_SUB != 0,
+              let length = FFmpeg.seconds(packet.pointee.duration, tb), time + length > cutStart + 0.0005 else { return false }
+        let start = av_rescale_q(Int64((cutStart * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb)
+        packet.pointee.duration -= start - (packet.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointee.pts : packet.pointee.dts)
+        packet.pointee.pts = start
+        packet.pointee.dts = start
+        return packet.pointee.duration > 0
     }
 
     /// The next packet of the source and FFmpeg's result code. A disc title is read through the disc reader, which puts its clips and
@@ -600,7 +644,10 @@ final class MediaConverter: @unchecked Sendable {
         guard let packet = Packet() else { return nil }
         let code = av_read_frame(ic, packet.pointer)
         // Here, not later: with the clock jumps gone, the times worked out from the packets that follow are right across a join too.
-        if code >= 0 { demuxer.moveOntoTimeline(packet) }
+        if code >= 0 {
+            Demuxer.limitTimes(packet.pointer, demuxer.timeBase(packet.streamIndex))
+            demuxer.moveOntoTimeline(packet)
+        }
         return (packet, code)
     }
 

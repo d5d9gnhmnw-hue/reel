@@ -16,6 +16,8 @@ struct PlaybackStatistics: Equatable {
     var lateFrames: Int?             // native: pictures noticed late by the frame meter; extended: frames enqueued after their presentation time
     var audioUnderruns: Int?         // extended engine only: times the sound ran dry while playing (clock past the end of the sound handed to the renderer)
     var audioUnderrunSeconds: Double?  // extended engine only: total seconds of that silence
+    var sourceWaits = 0              // extended engine only: times the film stood because its drive or server did not answer
+    var sourceWaitSeconds = 0.0      // extended engine only: how long in all
     var audioCodec: String?          // "AC-3 · 5.1"
     var audioPath: String?           // "libavcodec → PCM float 6 ch · 48 kHz" / "AVFoundation"
     var audioOutput: String?         // "5.1 → PCM float 6 ch · MPEG 5.1 A": source layout → what the renderer is handed
@@ -49,6 +51,9 @@ struct PlaybackStatistics: Equatable {
         guard let count = audioUnderruns else { return nil }
         return count == 0 ? "none" : "\(count) · \(String(format: "%.2f", audioUnderrunSeconds ?? 0)) s of silence"
     }
+
+    /// "2 · 9.1 s"; nil while the drive or the server kept up.
+    var sourceWaitText: String? { sourceWaits == 0 ? nil : "\(sourceWaits) · \(String(format: "%.1f", sourceWaitSeconds)) s" }
 
     static func fps(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "—" }

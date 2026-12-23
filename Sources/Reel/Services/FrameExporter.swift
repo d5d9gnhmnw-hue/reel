@@ -35,11 +35,7 @@ enum FrameExporter {
                        wantsHDRData: Bool = false) async throws -> RenderedFrame {
         guard url.isFileURL else { throw FrameError("Frames can only be saved from local files") }
         let request = FrameRequest(seconds: max(0, seconds), maxDimension: maxDimension, exact: true, wantsHDRData: wantsHDRData)
-        func ffmpeg() async throws -> RenderedFrame {
-            try await Task.detached(priority: .userInitiated) {
-                try FFmpegFrameGenerator(url: url).frame(request)
-            }.value
-        }
+        func ffmpeg() async throws -> RenderedFrame { try await exactFrame(url, request) }
         // FFmpeg's values would be wrong for profile 5, so it has no fallback.
         let onlySystem = info?.primaryVideo?.hdr.needsDolbyVisionProcessing == true
         switch source(info: info, engine: engine) {
@@ -63,8 +59,15 @@ enum FrameExporter {
         guard source(info: info, engine: engine) == .unavailable else {
             return try await render(url: url, info: info, engine: engine, seconds: seconds, maxDimension: maxDimension)
         }
-        let request = FrameRequest(seconds: seconds, maxDimension: maxDimension, exact: true)
-        return try await Task.detached(priority: .userInitiated) { try FFmpegFrameGenerator(url: url).frame(request) }.value
+        return try await exactFrame(url, FrameRequest(seconds: seconds, maxDimension: maxDimension, exact: true))
+    }
+
+    /// Ends with the task that asked: in a file without an index the decoding can go on for minutes after the one who wanted the picture has given up.
+    private static func exactFrame(_ url: URL, _ request: FrameRequest) async throws -> RenderedFrame {
+        let stop = IOInterruptToken()
+        return try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) { try FFmpegFrameGenerator(url: url).frame(request, isCancelled: { stop.isCancelled }) }.value
+        } onCancel: { stop.cancel() }
     }
 
     /// A small preview exactly as the timeline would make it (used by `--thumbnail`).
@@ -72,7 +75,13 @@ enum FrameExporter {
         guard ThumbnailProvider.isEligible(url: url, info: info) else { throw FrameError("No previews for streams or audio files") }
         let request = FrameRequest(seconds: seconds, maxDimension: ThumbnailProvider.previewDimension, exact: false)
         switch source(info: info, engine: engine) {
-        case .native: return try await NativeFrameGenerator(url: url).frame(request)
+        case .native:
+            do { return try await NativeFrameGenerator(url: url).frame(request) } catch {
+                // A picture the system cannot decode: the file plays in the extended engine (see SystemPlayerCheck), so it can make this one too.
+                guard !Task.isCancelled, info?.primaryVideo?.hdr.needsDolbyVisionProcessing != true,
+                      let frame = try? await Task.detached(priority: .utility, operation: { try FFmpegFrameGenerator(url: url).frame(request) }).value else { throw error }
+                return frame
+            }
         case .unavailable: throw FrameError(dolbyVisionFiveReason)
         case .ffmpeg:
             return try await Task.detached(priority: .utility) { try FFmpegFrameGenerator(url: url).frame(request) }.value

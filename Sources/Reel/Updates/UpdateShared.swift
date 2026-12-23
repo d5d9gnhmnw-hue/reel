@@ -21,6 +21,16 @@ extension UpdateController {
         busy.isEditing = { BatchWork.hasActive || EditWork.hasActive }
         busy.hasUnsavedSheet = { MainActor.assumeIsolated { models().contains { $0.isPresentingSheet } } }
         controller.busy = busy
+        // Never over another message, before a film is there, behind a sheet, or in a window nobody can see.
+        controller.announce = { text in
+            MainActor.assumeIsolated {
+                let all = models()
+                guard let model = all.first(where: { $0 === WindowManager.shared.current }) ?? all.last, model.hud == nil, model.status != .loading, !model.isPresentingSheet,
+                      model.windowController?.window?.occlusionState.contains(.visible) != false else { return false }
+                model.flash(symbol: "arrow.down.circle", text: text)
+                return true
+            }
+        }
         // As for the end of a playlist: a film still opening, one that goes on after sleep and a TV that is playing all count.
         controller.isPlaying = {
             MainActor.assumeIsolated {

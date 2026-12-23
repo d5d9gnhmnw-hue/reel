@@ -32,10 +32,10 @@ struct SystemLiveDeviceCatalog: LiveDeviceCatalog {
         let types: [AVCaptureDevice.DeviceType] = [.builtInWideAngleCamera, .external, .continuityCamera, .deskViewCamera]
         let session = AVCaptureDevice.DiscoverySession(deviceTypes: types, mediaType: .video, position: .unspecified)
         return session.devices.filter { $0.isConnected && !$0.isSuspended }.map { device in
-            let raw = device.formats.compactMap { format -> (Int, Int, Double, Double)? in
+            // One entry for each range: joined, they would offer rates between two that the device does not have.
+            let raw = device.formats.flatMap { format in
                 let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-                guard let range = Self.combined(format.videoSupportedFrameRateRanges) else { return nil }
-                return (Int(dims.width), Int(dims.height), range.min, range.max)
+                return format.videoSupportedFrameRateRanges.map { (Int(dims.width), Int(dims.height), $0.minFrameRate, $0.maxFrameRate) }
             }
             return LiveDevice(id: device.uniqueID, name: device.localizedName, kind: .camera, isExternal: device.deviceType == .external,
                               formats: LiveFormatList.formats(from: raw), isBuiltIn: device.deviceType == .builtInWideAngleCamera)
@@ -51,11 +51,6 @@ struct SystemLiveDeviceCatalog: LiveDeviceCatalog {
 
     /// 'bltn': the transport type of the Mac's own hardware.
     static let builtInTransport: Int32 = 0x626C_746E
-
-    private static func combined(_ ranges: [AVFrameRateRange]) -> (min: Double, max: Double)? {
-        guard let first = ranges.first else { return nil }
-        return ranges.reduce((first.minFrameRate, first.maxFrameRate)) { (Swift.min($0.0, $1.minFrameRate), Swift.max($0.1, $1.maxFrameRate)) }
-    }
 
     func access(for kind: LiveSourceKind) -> LiveAccess {
         switch kind {
@@ -136,9 +131,9 @@ final class AVCaptureLiveBackend: NSObject, LiveCaptureBackend, AVCaptureVideoDa
             if let chosen {
                 do {
                     try video.lockForConfiguration()
-                    video.activeFormat = chosen.format
-                    if chosen.rate > 0 {
-                        let duration = CMTime(seconds: 1 / chosen.rate, preferredTimescale: 600_000)
+                    video.activeFormat = chosen
+                    // Without one of its own that fits, the device keeps the rate it has.
+                    if let duration = Self.frameDuration(for: request.frameRate, in: chosen.videoSupportedFrameRateRanges.map { ($0.minFrameDuration, $0.maxFrameDuration) }) {
                         video.activeVideoMinFrameDuration = duration
                         video.activeVideoMaxFrameDuration = duration
                     }
@@ -212,7 +207,7 @@ final class AVCaptureLiveBackend: NSObject, LiveCaptureBackend, AVCaptureVideoDa
     }
 
     /// The format of the device that matches the size (and, within it, the frame rate), preferring uncompressed formats.
-    static func pickFormat(for device: AVCaptureDevice, width: Int, height: Int, frameRate: Double) -> (format: AVCaptureDevice.Format, rate: Double)? {
+    static func pickFormat(for device: AVCaptureDevice, width: Int, height: Int, frameRate: Double) -> AVCaptureDevice.Format? {
         let preferred: Set<FourCharCode> = [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
                                            kCVPixelFormatType_422YpCbCr8, kCVPixelFormatType_422YpCbCr8_yuvs, kCVPixelFormatType_32BGRA,
                                            kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange]
@@ -222,10 +217,19 @@ final class AVCaptureLiveBackend: NSObject, LiveCaptureBackend, AVCaptureVideoDa
         }
         let capable = sized.filter { f in frameRate <= 0 || f.videoSupportedFrameRateRanges.contains { frameRate >= $0.minFrameRate - 0.01 && frameRate <= $0.maxFrameRate + 0.01 } }
         let pool = capable.isEmpty ? sized : capable
-        let best = pool.first { preferred.contains(CMFormatDescriptionGetMediaSubType($0.formatDescription)) } ?? pool.first
-        guard let best else { return nil }
-        let top = best.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 30
-        return (best, frameRate > 0 ? min(frameRate, top) : 0)
+        return pool.first { preferred.contains(CMFormatDescriptionGetMediaSubType($0.formatDescription)) } ?? pool.first
+    }
+
+    /// The time of one picture to ask for: that of the wanted rate, moved into the range of the format that has the rate. AVFoundation compares exactly and
+    /// ends the app over a time outside every range, and a USB camera's "30" is 30.00003: a thirtieth of a second is outside. nil: ask for nothing.
+    static func frameDuration(for rate: Double, in ranges: [(min: CMTime, max: CMTime)]) -> CMTime? {
+        guard rate > 0 else { return nil }
+        let wanted = CMTime(seconds: 1 / rate, preferredTimescale: 600_000)
+        for range in ranges where range.min.isNumeric && range.max.isNumeric && range.min > .zero && range.max >= range.min {
+            guard rate >= 1 / range.max.seconds - 0.01, rate <= 1 / range.min.seconds + 0.01 else { continue }
+            return max(range.min, min(range.max, wanted))
+        }
+        return nil
     }
 
     // MARK: Delegates

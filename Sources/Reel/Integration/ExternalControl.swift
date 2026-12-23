@@ -65,6 +65,12 @@ final class ExternalControl {
         // Open cleared the resume point; this is the start asked for, held to the file's length once it is known.
         model.fallbackSeek = seconds
     }
+    /// Opens a station playlist a link names, at a time if there is one. Replaced in tests.
+    @ObservationIgnored var openStationList: (URL, Double?) -> Void = { url, seconds in
+        let model = WindowManager.shared.windowForOpening()
+        model.openNetworkStream(url, fromLink: true)
+        if let seconds { model.fallbackSeek = seconds }
+    }
     /// Folders a link may open from, besides the fixed ones. Replaced in tests.
     @ObservationIgnored var extraTrustedFolders: () -> [URL] = { OpenRequest.recentFolders }
     @ObservationIgnored var home: String = NSHomeDirectory()
@@ -455,12 +461,15 @@ enum SnapshotDestination {
 
     /// Writes a hidden file next to the target, then moves it into place only if nothing is there (a symbolic link counts as something): a failure
     /// leaves no partial file, and nothing is ever replaced.
-    static func write(_ data: Data, to url: URL) throws {
+    static func write(_ data: Data, to url: URL,
+                      renameExclusive: (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_EXCL)) }) throws {
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".reel-snapshot-\(UUID().uuidString.prefix(8)).tmp")
         do {
             try data.write(to: temporary, options: .withoutOverwriting)
-            guard renamex_np(temporary.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
-                throw CocoaError(.fileWriteFileExists)
+            if renameExclusive(temporary.path, url.path) != 0 {
+                // exFAT and FAT32 do not know this kind of rename. The system's move does not go over an existing file either.
+                guard errno == ENOTSUP else { throw CocoaError(.fileWriteFileExists) }
+                try FileManager.default.moveItem(at: temporary, to: url)
             }
         } catch {
             try? FileManager.default.removeItem(at: temporary)

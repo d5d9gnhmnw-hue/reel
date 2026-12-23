@@ -165,7 +165,8 @@ final class NowPlayingController {
             MPMediaItemPropertyTitle: model.title,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: model.isPlaying ? Double(model.rate) : 0,
+            // A film that waits for its drive or server stands, and so does the system's clock for it.
+            MPNowPlayingInfoPropertyPlaybackRate: model.isPlaying && (model.engine as? HybridEngine)?.isWaitingForSource != true ? Double(model.rate) : 0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: (model.isAudioOnly ? MPNowPlayingInfoMediaType.audio : .video).rawValue,
         ]

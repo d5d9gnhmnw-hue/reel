@@ -43,11 +43,16 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private var firstPlayStart = 0.0
     /// The viewer paused and has not played since: an end-of-file announcement that was already on its way must not start playback again.
     private var pausedByViewer = false
+    /// A local file: whether its drive is still there (the player does not say so).
+    private var driveWatch: NativeDriveWatch?
+    private var driveIsGone = false
+    private var standstill = Standstill()
     private(set) var isPlaying = false {
         didSet {
             guard isPlaying != oldValue else { return }
             // Nothing is counted while nothing plays; the next read of the statistics brings the meter back.
             if !isPlaying { frameMeter.detach() }
+            if isPlaying { driveWatch?.start() } else { driveWatch?.stop() }
             delegate?.engine(self, playbackStateDidChange: isPlaying)
         }
     }
@@ -244,6 +249,11 @@ final class NativeEngine: NSObject, PlaybackEngine {
         self.item = item
         updatePitchAlgorithm()   // by the speed already set: a song opened at 1.25× gets the music algorithm
         refreshAudioMix()
+        if url.isFileURL {
+            driveWatch = NativeDriveWatch(path: url.path) { [weak self] in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.driveWentAway() } }
+            }
+        }
         let limit = Self.silenceLimit
         DispatchQueue.main.asyncAfter(deadline: .now() + limit) { [weak self, weak item] in
             MainActor.assumeIsolated {
@@ -314,10 +324,38 @@ final class NativeEngine: NSObject, PlaybackEngine {
         Task { await loadMetadata() }
     }
 
+    private func driveWentAway() {
+        guard driveWatch != nil, isPlaying else { return }
+        // The clock ran on over a frozen picture: the place to come back to is the one before that.
+        let seen = max(0, currentTime - (NativeDriveWatch.interval + NativeDriveWatch.again) * Double(desiredRate))
+        delegate?.engine(self, timeDidChange: seen)
+        pause()
+        guard let delegate else { return }   // a song that is not on screen yet: asked again when it plays there
+        driveIsGone = true
+        delegate.engine(self, didFail: PlainFailure(ResilienceWording.driveGone))
+    }
+
+    /// Asked once a second about a film from a server: how long it has stood although it is meant to play. A player that has given up asking its server
+    /// (see Standstill) is woken; it goes on at the same place once the server is back.
+    func secondsStanding() -> Double {
+        guard let item, item.status == .readyToPlay else { return 0 }
+        let loaded = item.loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
+        if standstill.look(place: currentTime, loaded: loaded, rate: desiredRate, plays: isPlaying, jumps: isSeeking, now: ProcessInfo.processInfo.systemUptime) {
+            player.playImmediately(atRate: desiredRate)
+        }
+        return standstill.seconds
+    }
+
     private func loadMetadata() async {
+        defer { heardFromAsset(nil) }
         do {
             let (duration, audible, legible) = try await (asset.load(.duration), asset.loadMediaSelectionGroup(for: .audible), asset.loadMediaSelectionGroup(for: .legible))
             loadedDuration = duration.isNumeric ? duration.seconds : 0
+            if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info) {
+                heardFromAsset(missing)
+                return
+            }
+            heardFromAsset(nil)
             // AVFoundation's own reading of the track's color tags and HDR metadata (colr, mdcv, clli, dvcC).
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
                let descriptions = try? await track.load(.formatDescriptions), let description = descriptions.first {
@@ -357,10 +395,15 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private func statusChanged(_ item: AVPlayerItem) {
         switch item.status {
         case .readyToPlay:
+            guard !isRefused else { return }
             presentationSize = item.presentationSize
             if loadedDuration == 0, item.duration.isNumeric { loadedDuration = item.duration.seconds }
-            delegate?.engineDidBecomeReady(self)
-            if pendingPlay { pendingPlay = false; play() }
+            guard info != nil, !assetHasAnswered else { becomeReady(); return }
+            // The answer usually came first. A file that takes its time is not held up for long: the answer then counts when it comes.
+            waitsForAsset = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.assetAnswerLimit) { [weak self] in
+                MainActor.assumeIsolated { if let self, self.waitsForAsset, !self.isClosed { self.becomeReady() } }
+            }
         case .failed:
             delegate?.engine(self, didFail: item.error ?? NSError(domain: "Reel", code: 2, userInfo: [NSLocalizedDescriptionKey: "AVFoundation could not play this file"]))
         default:
@@ -369,6 +412,65 @@ final class NativeEngine: NSObject, PlaybackEngine {
     }
 
     private var pendingPlay = false
+
+    // MARK: - What the system player will really show and play (SystemPlayerCheck.swift)
+
+    /// How long "ready" waits for the asset's answer. The answer takes milliseconds; the tracks are loaded by then.
+    nonisolated(unsafe) static var assetAnswerLimit: TimeInterval = 1
+    private var assetHasAnswered = false
+    /// The item is ready and the asset has not answered yet.
+    private var waitsForAsset = false
+    /// The asset said that something of the file would be missing here; the extended engine takes it.
+    private var isRefused = false
+    private var isClosed = false
+
+    private func becomeReady() {
+        waitsForAsset = false
+        delegate?.engineDidBecomeReady(self)
+        if pendingPlay { pendingPlay = false; play() }
+    }
+
+    private func heardFromAsset(_ missing: String?) {
+        guard !assetHasAnswered, !isClosed else { return }
+        assetHasAnswered = true
+        if let missing {
+            waitsForAsset = false
+            isRefused = true
+            delegate?.engine(self, didFail: NSError(domain: "Reel", code: 4, userInfo: [NSLocalizedDescriptionKey: missing]))
+        } else if waitsForAsset {
+            becomeReady()
+        }
+    }
+
+    /// How long a local file may play without a picture before Reel asks where it is.
+    nonisolated(unsafe) static var pictureLimit: TimeInterval = 2
+    private var pictureIsWatched = false
+    private var pictureWasAsked = false
+
+    /// The net under all of it: the asset said it can decode the picture, the clock runs, and none ever came (Motion JPEG with an odd sampling does this). The
+    /// layer knows, also without a window or with the screen locked; for a file that is right it says so before the first Play, and nothing is asked at all.
+    private func watchFirstPicture() {
+        guard !pictureIsWatched, !pictureWasAsked, let item, info?.primaryVideo != nil, url.isFileURL, !playerLayer.isReadyForDisplay else { return }
+        pictureIsWatched = true
+        let start = currentTime
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.pictureLimit) { [weak self, weak item] in
+            MainActor.assumeIsolated {
+                guard let self, let item, self.item === item, !self.isClosed else { return }
+                self.pictureIsWatched = false
+                // Paused: the next Play watches again. A receiver shows the picture itself.
+                guard self.isPlaying, !self.playerLayer.isReadyForDisplay, !self.player.isExternalPlaybackActive else { return }
+                guard abs(self.currentTime - start) > 0.3 else { self.watchFirstPicture(); return }   // it has not begun
+                self.pictureWasAsked = true
+                Task { [weak self, url = self.url, place = self.currentTime] in
+                    guard await SystemPlayerCheck.staysBlack(url, at: place), let self, !self.isClosed, !self.playerLayer.isReadyForDisplay, !self.player.isExternalPlaybackActive else { return }
+                    self.delegate?.engine(self, didFail: NSError(domain: "Reel", code: 5, userInfo: [NSLocalizedDescriptionKey: "AVFoundation shows no picture of this file"]))
+                }
+            }
+        }
+    }
+
+    /// Where the viewer wants to be: a jump on its way counts before the player's clock shows it.
+    var wantedTime: Double { pendingSeekTarget ?? currentTime }
 
     /// Where the newest seek is going until the player confirms it (its clock reads the old position meanwhile).
     private var pendingSeekTarget: Double?
@@ -387,7 +489,8 @@ final class NativeEngine: NSObject, PlaybackEngine {
     }
 
     func play() {
-        guard item?.status == .readyToPlay else { pendingPlay = true; return }
+        guard !driveIsGone else { return }
+        guard item?.status == .readyToPlay, !waitsForAsset, !isRefused else { pendingPlay = true; return }
         // A seek still in flight decides where playback is: the player's own clock may still read the old position (the end).
         if Self.playStartsOver(pendingSeek: pendingSeekTarget, current: currentTime, duration: duration) { seek(to: 0) }
         pausedByViewer = false
@@ -396,6 +499,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         frameMeter.setRate(desiredRate)
         isPlaying = true
         watchFirstPlay()
+        watchFirstPicture()
     }
 
     /// A local file AVFoundation calls ready but then never plays (the player pauses itself at once; an MP3 inside an MP4 does this at random) would sit
@@ -419,7 +523,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     var isAboutToPlay: Bool { pendingPlay }
 
-    var canStartAtHostTime: Bool { item?.status == .readyToPlay && !isPlaying && pendingSeekTarget == nil && loadedDuration > 0 }
+    var canStartAtHostTime: Bool { item?.status == .readyToPlay && !isRefused && !isPlaying && pendingSeekTarget == nil && loadedDuration > 0 }
 
     /// Music hand-over: the first sample plays at `host` on the host clock.
     func startPlaying(atHostTime host: CMTime) {
@@ -479,7 +583,10 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     func shutdown() {
         EngineCensus.watch?(self, true)
+        isClosed = true
         frameMeter.detach()
+        driveWatch?.stop()
+        driveWatch = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         observers.removeAll()
@@ -503,7 +610,8 @@ final class NativeEngine: NSObject, PlaybackEngine {
             if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) || option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility) { parts.append("SDH") }
             return TrackOption(id: "\(prefix):\(index)", title: parts.joined(separator: " · "),
                                language: Self.language(of: option),
-                               isForced: prefix == "l" && option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+                               isForced: prefix == "l" && option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
+                               isMachineMade: prefix == "l" && option.hasMediaCharacteristic(.machineGenerated))
         }
     }
 

@@ -38,7 +38,8 @@ final class ThumbnailProvider {
     }
 
     init?(url: URL, info: MediaInfo?, engine: EngineKind, duration: Double) {
-        guard Self.isEligible(url: url, info: info), duration > 0 else { return nil }
+        // Bare H.264 and HEVC have no index: every picture would be the first one, or cost reading the file up to its place.
+        guard Self.isEligible(url: url, info: info), info?.isRawPictures != true, duration > 0 else { return nil }
         self.duration = duration
         self.url = url
         // HDR files go through FFmpeg whichever engine plays them: AVAssetImageGenerator returns HDR pictures washed out.

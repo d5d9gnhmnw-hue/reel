@@ -108,8 +108,8 @@ extension PlayerModel {
     }
 
     /// Opens an address from the Open URL sheet, the browser or a feed: logins move to the vault, the address goes into
-    /// the stream history, a station playlist is resolved to its first stream.
-    func openNetworkStream(_ requested: URL) {
+    /// the stream history, a station playlist is resolved to its first stream. `fromLink`: what the playlist names has to pass the rules for links too.
+    func openNetworkStream(_ requested: URL, fromLink: Bool = false) {
         let url = NetworkLogin.adopt(requested)
         StreamHistory.shared.note(url)
         let ticket = newOpenRequest()
@@ -123,9 +123,22 @@ extension PlayerModel {
             if ticket.request == self.networkPlayback.openRequest { self.clearFlash(symbol: "dot.radiowaves.left.and.right") }
             guard self.claimOpenRequest(ticket) else { return }   // something else was opened meanwhile
             switch answer {
-            case .success(let stream): self.open(stream)
-            case .failure(let error): self.failLoad(error.localizedDescription)
+            case .success(let stream):
+                if fromLink, case .failure(let refusal) = OpenRequest.stream(stream, policy: .link) { self.stationFailed(url, refusal.reason, fromLink: true) } else { self.open(stream) }
+            case .failure(let error): self.stationFailed(url, error.localizedDescription, fromLink: fromLink)
             }
         }
+    }
+
+    /// The playlist of the station at `address` could not be read, or names what a link may not open. Trying again keeps the rules for links.
+    private func stationFailed(_ address: URL, _ why: String, fromLink: Bool) {
+        switch status {
+        case .ready, .loading:   // what plays there, or is being opened, goes on
+            flash(symbol: "exclamationmark.triangle", text: "Can't play \(address.lastPathComponent). \(why)", duration: 4)
+            return
+        case .failed: close()   // the card that is there is about something else
+        case .empty: break
+        }
+        failLoad(why, asked: FailedRequest(address: address) { $0.openNetworkStream(address, fromLink: fromLink) })
     }
 }

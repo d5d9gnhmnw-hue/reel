@@ -18,6 +18,10 @@ final class RecordingSession: Identifiable {
     let sourceURL: URL
     let title: String
     let started = Date()
+    /// The folder looked up when the recording started (a recording of a file names its copy from it without asking the drive again).
+    fileprivate var folder: URL?
+    /// The time limit of the settings for a camera or screen recording, in seconds (0: none).
+    fileprivate var stopAfter = 0.0
     fileprivate(set) var failure: String?
     fileprivate var recorder: LiveRecorder?
     /// A camera, screen or microphone window: the pictures and sound go to the system's hardware encoders (LiveFileRecorder).
@@ -49,10 +53,13 @@ final class RecordingRegistry {
     private(set) var sessions: [ObjectIdentifier: RecordingSession] = [:]
     @ObservationIgnored private var models: [ObjectIdentifier: WeakModel] = [:]
     @ObservationIgnored private var watchdog: Timer?
-    /// The last place a recording was saved (for "Show Recording in Finder").
-    private(set) var lastRecording: URL?
+    /// The last place a recording was saved (for "Show Recording in Finder"); background recordings set it too.
+    var lastRecording: URL?
     @ObservationIgnored var queue: ConversionQueue { ConversionQueue.shared }
-    @ObservationIgnored var preferences: ExportPreferences { ExportPreferences.shared }
+    /// Replaced in tests.
+    @ObservationIgnored var preferences = ExportPreferences.shared
+    /// Replaced in tests: the clock of the time limit.
+    @ObservationIgnored var now: () -> Date = Date.init
 
     /// Recordings of files handed to the conversion queue (Quit makes the ones still unfinished itself).
     @ObservationIgnored private var saving: [ConversionJob] = []
@@ -94,11 +101,13 @@ final class RecordingRegistry {
             // Copy protection first: nothing is opened for writing until it is clear.
             if let why = await Self.protectionReason(for: model, url: url) { Self.tell(why, window: model.windowController?.window); return }
             let folder: URL
-            do { folder = try preferences.preparedRecordingFolder() } catch {
+            do { folder = try await preferences.preparedRecordingFolder() } catch {
                 Self.tell(error.localizedDescription, window: model.windowController?.window)
                 return
             }
-            guard sessions[key] == nil else { return }
+            // The drive may have taken its time: the window may show something else by now.
+            guard sessions[key] == nil, model.url == url else { return }
+            session.folder = folder
             if live {
                 let base = ConvertNaming.recordingBase(model.title)
                 let recorder = LiveRecorder(source: url, folder: folder, baseName: base, container: preferences.liveContainer)
@@ -150,14 +159,22 @@ final class RecordingRegistry {
         return nil
     }
 
-    private static func tell(_ text: String, window: NSWindow?, title: String = "Cannot record") {
+    /// Replaced in tests: shows the alert that has no window and waits for OK.
+    static var waitForOK: (@MainActor (NSAlert) -> Void)?
+
+    /// A sheet on `window`. Without one, or when it is closed by now, an alert of its own, started from the run loop and not from inside the task that
+    /// asks: the main queue (a film in another window, other recordings) goes on being served while it waits for OK.
+    static func tell(_ text: String, window: NSWindow?, title: String = "Cannot record") {
+        let host = window?.isVisible == true ? window : nil
         // A debug run or a test has no one to press OK: say it on stderr and go on (a modal alert there stops the whole run).
-        if window == nil, StateIsolation.isActive { FileHandle.standardError.write(Data("Cannot record: \(text)\n".utf8)); return }
+        if host == nil, waitForOK == nil, StateIsolation.isActive { FileHandle.standardError.write(Data("\(title): \(text)\n".utf8)); return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.addButton(withTitle: "OK")
-        if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
+        if let host { alert.beginSheetModal(for: host); return }
+        let wait: @MainActor (NSAlert) -> Void = waitForOK ?? { _ = $0.runModal() }
+        RunLoop.main.perform { MainActor.assumeIsolated { wait(alert) } }
     }
 
     private func abort(_ key: ObjectIdentifier, message: String, window: NSWindow?) {
@@ -168,10 +185,20 @@ final class RecordingRegistry {
 
     /// A camera, capture card, microphone or screen: the same buffers the window shows go to a movie file through the hardware encoders.
     private func startLive(_ model: PlayerModel) {
-        guard !isRecording(model), unavailableReason(for: model) == nil, let engine = model.liveEngine, let info = engine.startInfo else { return }
+        guard !isRecording(model), unavailableReason(for: model) == nil, let engine = model.liveEngine, engine.startInfo != nil else { return }
+        let question = preferences.askForRecordingFolder()
+        if let now = question.answer.now() { return beginLive(model, engine: engine, result: now, of: question) }
+        Task { @MainActor in
+            let later = await question.answer.later(within: DriveQuestions.limit)
+            beginLive(model, engine: engine, result: later, of: question)
+        }
+    }
+
+    private func beginLive(_ model: PlayerModel, engine: LiveEngine, result: Result<URL, ConvertError>?, of question: ExportPreferences.FolderQuestion) {
+        guard !isRecording(model), model.liveEngine === engine, !engine.isFinished, let info = engine.startInfo else { return }
         let key = ObjectIdentifier(model)
         let folder: URL
-        do { folder = try preferences.preparedRecordingFolder() } catch {
+        do { folder = try preferences.folder(from: result, of: question) } catch {
             Self.tell(error.localizedDescription, window: model.windowController?.window)
             return
         }
@@ -181,14 +208,17 @@ final class RecordingRegistry {
         let session = RecordingSession(kind: .live, sourceURL: URL(string: "reel-live://\(UUID().uuidString)")!, title: title)
         session.liveFile = recorder
         session.liveEngine = engine
+        session.stopAfter = Double(min(preferences.recordStopMinutes, ExportPreferences.maximumMinutes)) * 60
+        recorder.sourceStandsStill = info.kind == .screen
         engine.addSink(recorder)
+        if info.kind == .screen, let picture = engine.currentPicture { recorder.handOver(picture) }
         sessions[key] = session
         models[key] = WeakModel(model)
         model.flash(symbol: "record.circle", text: "Recording", duration: 1.4)
         startWatchdog()
     }
 
-    private func finishLiveFile(_ key: ObjectIdentifier, session: RecordingSession) {
+    private func finishLiveFile(_ key: ObjectIdentifier, session: RecordingSession, because limit: String? = nil) {
         guard let recorder = session.liveFile else { return }
         let model = models[key]?.model
         session.liveEngine?.removeSink(recorder)
@@ -201,7 +231,7 @@ final class RecordingRegistry {
                 case .success(let summary):
                     self.lastRecording = summary.url
                     let saved = "Saved \(summary.url.lastPathComponent)"
-                    if let why = summary.stoppedBecause { model?.flash(symbol: "record.circle", text: why + " " + saved, duration: 6) }
+                    if let why = summary.stoppedBecause ?? limit { model?.flash(symbol: "record.circle", text: why + " " + saved, duration: 6) }
                     else { model?.flash(symbol: "record.circle", text: saved, duration: 2.4) }
                 case .failure(let error):
                     Self.tell(error.localizedDescription, window: model?.windowController?.window)
@@ -298,7 +328,8 @@ final class RecordingRegistry {
             if case .clip(let from) = session.kind {
                 if let model = models[key]?.model { notePosition(model) }
                 let to = Self.end(of: session, from: from)
-                if to - from >= 0.5, var request = try? clipRequest(session: session, from: from, to: to) {
+                if to - from >= 0.5 {
+                    var request = clipRequest(session: session, from: from, to: to)
                     request.destination = Self.free(request.destination, besides: copies.map(\.destination))
                     copies.append(request)
                 }
@@ -374,17 +405,13 @@ final class RecordingRegistry {
             model?.flash(symbol: "record.circle", text: "Recording too short", duration: 1.6)
             return
         }
-        do {
-            let request = try clipRequest(session: session, from: from, to: to)
-            saving.removeAll { $0.state.isFinal }
-            let job = queue.enqueue(request, title: "Recording of \(session.title)")
-            saving.append(job)
-            lastRecording = request.destination
-            model?.flash(symbol: "record.circle", text: "Saving the recording", duration: 1.6)
-            if showingWindow { ConversionsWindow.show() } else { showWindowIfItFails(job) }
-        } catch {
-            Self.tell(error.localizedDescription, window: model?.windowController?.window)
-        }
+        let request = clipRequest(session: session, from: from, to: to)
+        saving.removeAll { $0.state.isFinal }
+        let job = queue.enqueue(request, title: "Recording of \(session.title)")
+        saving.append(job)
+        lastRecording = request.destination
+        model?.flash(symbol: "record.circle", text: "Saving the recording", duration: 1.6)
+        if showingWindow { ConversionsWindow.show() } else { showWindowIfItFails(job) }
     }
 
     /// Nobody pressed anything, so nothing comes up over what is playing; a copy that fails is shown.
@@ -400,14 +427,17 @@ final class RecordingRegistry {
         }
     }
 
-    private func clipRequest(session: RecordingSession, from: Double, to: Double) throws -> ConvertRequest {
-        let folder = try preferences.preparedRecordingFolder()
-        let destination = ConvertNaming.uniqueURL(in: folder, base: ConvertNaming.recordingBase(session.title), ext: "mkv")
+    private func clipRequest(session: RecordingSession, from: Double, to: Double) -> ConvertRequest {
+        // Nothing is asked of the drive here (the main thread, also at Quit): the name carries the time to the second, and the converter picks a
+        // free one and makes the folder again if it is gone.
+        let folder = session.folder ?? preferences.shownRecordingFolder
+        let destination = folder.appendingPathComponent(ConvertNaming.sanitized(ConvertNaming.recordingBase(session.title))).appendingPathExtension("mkv")
         var request = ConvertRequest(source: session.sourceURL, destination: destination, preset: .keepQuality)
         request.container = .matroska
         request.from = from
         request.to = to
         request.isClip = true
+        request.makesFolder = true
         request.title = "Recording of \(session.title)"
         request.replaceable = .nothing
         return request
@@ -460,6 +490,10 @@ final class RecordingRegistry {
             if let model { notePosition(model) }
             // A recorder that can write no more ends the recording too.
             session.liveFile?.checkStalled()
+            if session.liveFile != nil, session.stopAfter > 0, now().timeIntervalSince(session.started) >= session.stopAfter {
+                finishLiveFile(key, session: session, because: String(format: "It reached the time limit you set (%@).", TimeFormatting.clock(session.stopAfter)))
+                continue
+            }
             let left = session.liveFile != nil ? (model == nil || model?.liveEngine !== session.liveEngine || session.liveEngine?.isFinished != false || session.liveFile?.failure != nil) : (model == nil || model?.url != session.sourceURL)
             if left {
                 switch session.kind {

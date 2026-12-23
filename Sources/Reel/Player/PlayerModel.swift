@@ -204,6 +204,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     @ObservationIgnored var discLookup: (url: URL, source: DiscSource?)?
     /// The open under way whose drive has not answered yet. See PlayerModel+DriveWait.swift.
     @ObservationIgnored var driveWait: DriveWait?
+    /// See PlayerModel+DriveWait.swift.
+    private(set) var failedRequest: FailedRequest?
     /// A live source in this window (camera, capture card, microphone, screen); nil for a file. See PlayerModel+Live.swift.
     var live: LiveSession?
     /// File ▸ Open Other ▸ Capture Device… and Playback ▸ Stream to Network… (the sheets, and the stream this window sends).
@@ -445,6 +447,9 @@ final class PlayerModel: PlaybackEngineDelegate {
         }
     }
 
+    /// The file being opened is only in the cloud; shown under the spinner while it loads.
+    private(set) var isDownloadingFromCloud = false
+
     var isMuted = false {
         didSet {
             engine?.isMuted = isMuted
@@ -503,6 +508,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         networkWillOpen(url)
         info = nil
         status = .loading
+        isDownloadingFromCloud = false
         currentTime = 0
         duration = 0
         naturalSize = .zero
@@ -574,6 +580,12 @@ final class PlayerModel: PlaybackEngineDelegate {
         let wantedSidecar = SubtitleSidecars.Wanted(series: seriesCarry?.subtitle, preferred: preferences.preferredSubtitleLanguage)
         Task.detached(priority: .userInitiated) { [preferences] in
             await openHold?()
+            // A file that is only in the cloud keeps the first read waiting while macOS fetches it; the spinner says so.
+            if url.isFileURL, CloudFile.isAway(url.path) {
+                await MainActor.run { [weak self] in
+                    if let self, self.loadGeneration == generation { self.isDownloadingFromCloud = true }
+                }
+            }
             // Opening can block (network connect, slow disk, probe decode); never on the main thread.
             let probe = preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy); o.demuxer.joinTimeline(); return o }
             let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
@@ -669,6 +681,8 @@ final class PlayerModel: PlaybackEngineDelegate {
         // A disc is a byte stream only the extended engine's demuxer can read (the disc layer feeds it); AVFoundation cannot open a disc folder,
         // whatever Settings ▸ Video says.
         if demuxer?.disc != nil { kind = .extended }
+        // A recording that is still being written: AVFoundation would end it at the length it has now.
+        if demuxer?.growth != nil { kind = .extended }
         startEngine(kind: kind, info: info, demuxer: demuxer)
     }
 
@@ -800,7 +814,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     }
 
     /// Ends the load with a plain message (the network code's way to fail a window).
-    func failLoad(_ message: String) {
+    func failLoad(_ message: String, asked request: FailedRequest? = nil) {
+        failedRequest = request
         status = .failed(message)
         isPlaying = false
         controlsVisible = true
@@ -831,6 +846,12 @@ final class PlayerModel: PlaybackEngineDelegate {
         info = nil
         status = .empty
         activeCues = []
+        // What the menus list belongs to the file that is gone.
+        chapters = []
+        audioTracks = []
+        embeddedSubtitleTracks = []
+        externalSubtitles = []
+        activeExternalSubtitleID = nil
         windowController?.updateTitle()
         NowPlayingController.shared.update(for: self)
     }
@@ -838,8 +859,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// Remembers where this video stands so the next open can resume there (nothing within the last 10 seconds).
     func saveResumePoint() {
         guard engine != nil, status == .ready, let url, !placeIsStillAhead else { return }
-        // A file cut short ends well before its stated length: its end is not a place to come back to.
-        let finished = reachedEnd || (duration > 0 && currentTime > duration - 10)
+        // A file cut short ends well before its stated length: its end is not a place to come back to. The end of what a recording or a download has so far is.
+        let finished = reachedEnd || (duration > 0 && currentTime > duration - 10 && (engine as? HybridEngine)?.isStillGrowing != true)
         preferences.savePosition(finished ? nil : currentTime, for: url, duration: duration)
     }
 
@@ -879,6 +900,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         pendingInterrupt?.cancel()
         pendingInterrupt = nil
         takeDriveWait()?.question.callOff()
+        failedRequest = nil
         if let engine {
             windowController?.pictureInPicture.engineWillClose()
             projection.engineClosing()
@@ -931,6 +953,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     var playIsWanted: Bool { isPlaying || isWaitingToPlay }
 
     func togglePlayPause() {
+        if retryFailedOpen() { return }
         if playIsWanted {
             guard engine != nil || status == .loading else { return }
             pause()
@@ -940,13 +963,14 @@ final class PlayerModel: PlaybackEngineDelegate {
             if status == .loading { pendingPlay = true; flash(symbol: "play.fill"); return }
             if networkPlayback.isAwaitingRetry { flash(symbol: "play.fill"); return }
             guard let engine else { return }
-            if reachedEnd || (duration > 0 && currentTime >= duration - 0.05 && liveTimeline?.isFinished != false) { seek(to: 0) }
+            if reachedEnd || (duration > 0 && currentTime >= duration - 0.05 && liveTimeline?.isFinished != false && (engine as? HybridEngine)?.readsOnAtPlay != true) { seek(to: 0) }
             engine.play()
             flash(symbol: "play.fill")
         }
     }
 
     func play() {
+        if retryFailedOpen() { return }
         pausedByViewer = false
         if status == .loading { pendingPlay = true; return }
         if networkPlayback.isAwaitingRetry { return }
@@ -954,6 +978,18 @@ final class PlayerModel: PlaybackEngineDelegate {
         guard status == .ready else { pendingPlay = true; return }
         if reachedEnd { seek(to: 0) }
         engine.play()
+    }
+
+    /// What the "Can't Play" card is about.
+    var failedAddress: URL? { failedRequest?.address ?? url }
+
+    /// A file or address that failed is opened again (its drive may be back): an engine that gave up must not be told to play.
+    @discardableResult
+    func retryFailedOpen() -> Bool {
+        guard case .failed = status, live == nil, let address = failedAddress else { return false }
+        pausedByViewer = false
+        if let failedRequest { failedRequest.again(self) } else { open(address, playlist: playlist) }
+        return true
     }
 
     /// Pause, in any state: it is kept while a file is opening or filling its queues, and while a stream reconnects.
@@ -1141,7 +1177,7 @@ final class PlayerModel: PlaybackEngineDelegate {
                 channels = probed[position].channels
             }
             return TrackCandidate(id: track.id, title: track.title, language: TrackMatching.normalizeLanguage(language) ?? TrackMatching.languageFromTitle(track.title), isForced: forced,
-                                  channels: channels, isHearingImpaired: hearingImpaired)
+                                  channels: channels, isHearingImpaired: hearingImpaired, isMachineMade: track.isMachineMade)
         }
     }
 
@@ -1481,14 +1517,16 @@ final class PlayerModel: PlaybackEngineDelegate {
         applyTrackChoices(final: true)
         audioStage.engineReady()
         windowController?.mediaDidLoad()
-        if let seek = pendingSeek, seek > 5, duration == 0 || seek < duration - 10 {
+        // (What a recording or a download has so far is not all of it: a place close to its end is one to go back to, and one past it is still to come.)
+        let stillGrows = (engine as? HybridEngine)?.isStillGrowing == true
+        if let seek = pendingSeek, seek > 5, duration == 0 || seek < duration - (stillGrows ? 1 : 10) {
             engine.seek(to: seek)
             currentTime = seek
             flash(symbol: "clock.arrow.circlepath", text: "Resumed at \(TimeFormatting.clock(seek))")
         } else if let seek = pendingSeek, seek > 5, lengthIsOpen {
             awaitedPlace = seek
             flash(symbol: "clock.arrow.circlepath", text: "Finding your place…", duration: 3)
-        } else if let seek = pendingSeek, duration > 0, let url {
+        } else if let seek = pendingSeek, duration > 0, !stillGrows, let url {
             // The file is now shorter than the saved point; drop it so it is not carried around forever.
             if preferences.savedPosition(for: url) == seek { preferences.savePosition(nil, for: url) }
         } else if pendingSeek == nil, fallbackSeek == nil, let start = discPartStart {
@@ -1515,7 +1553,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// Dolby Vision that is on screen without being processed: say so, for longer than a usual message.
     func engine(_ engine: PlaybackEngine, hdrNotice text: String) {
         guard engine === self.engine else { return }
-        if text == ResilienceWording.waitingForDrive { showDriveMessage(); return }
+        if text == ResilienceWording.waitingForDrive || text == HybridEngine.findingPlace { showDriveMessage(text); return }
         flash(symbol: "exclamationmark.triangle", text: text, duration: 6)
     }
 
@@ -1539,6 +1577,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         if engine.duration > 0, duration == 0 || (engine as? HybridEngine)?.hasJoinedTimeline == true && abs(engine.duration - duration) > 0.5 {
             let grew = duration > 0
             duration = engine.duration
+            if let found = engine.info?.duration, found > 0, info?.duration == 0 { info?.duration = found }   // the file said none
             if grew { prepareThumbnails() }   // the pictures over the timeline were set up for the shorter length
         }
         if reachAwaitedPlace() { return }
@@ -1605,6 +1644,16 @@ final class PlayerModel: PlaybackEngineDelegate {
             return
         }
         if handleLoopAtEnd() { cancelPreparedTrack(); return }
+        if let hybrid = engine as? HybridEngine, hybrid.lacksTheRest(at: currentTime), !loopEnabled, playlist.repeatMode != .one {
+            // Not the end of the film: its place is kept, nothing else opens, and Play goes on from there.
+            hybrid.readsOnAtPlay = true
+            cancelPreparedTrack()
+            isPlaying = false
+            controlsVisible = true
+            saveResumePoint()
+            flash(symbol: "hourglass", text: "The rest of this file has not arrived yet", duration: 4)
+            return
+        }
         reachedEnd = true
         preferences.savePosition(nil, for: url)
         LibraryHistory.shared.noteFinished(url)
@@ -1653,11 +1702,13 @@ final class PlayerModel: PlaybackEngineDelegate {
 
     func engine(_ engine: PlaybackEngine, didFail error: Error) {
         guard engine === self.engine else { return }
-        if engineKind == .native, !triedExtendedFallback, let info {
+        // (Not for a drive that is gone: the other engine cannot read the file either, and that would count as a file that does not open.)
+        if engineKind == .native, !triedExtendedFallback, !ResilienceWording.isDriveGone(error), let info {
             // AVFoundation refused; FFmpeg usually knows what to do with it.
             triedExtendedFallback = true
             let wasPlaying = pendingPlay || isPlaying || (error as NSError).userInfo[NativeEngine.playWantedKey] as? Bool == true
-            let position = engine.currentTime
+            // A jump that was still on its way counts: the player's clock reads the old place until it lands.
+            let position = (engine as? NativeEngine)?.wantedTime ?? engine.currentTime
             carryTrackPicksToNextEngine()
             shutdownEngine(savePosition: false)
             pendingPlay = wasPlaying

@@ -20,6 +20,14 @@ struct DriveWait {
     var work: [() -> Void] = []
 }
 
+/// What a failed open was asked for, when that is more than the one address in `url`: a folder, a list, several files, or a station whose playlist could not
+/// be read. Try Again asks for it again. Any other open, and closing the window, forgets it (`shutdownEngine`).
+struct FailedRequest {
+    /// What the card is about, when the window's own address is not that.
+    var address: URL?
+    var again: @MainActor (PlayerModel) -> Void
+}
+
 /// What a drive has said about a file that is to be opened.
 enum DriveWord {
     case known(FileLook)
@@ -32,13 +40,13 @@ extension PlayerModel {
     /// The next song of a gapless or crossfading list is open already: its drive is not asked again.
     func isPrepared(_ url: URL) -> Bool { music.gapless.adopting && music.gapless.prepared?.url == url }
 
-    /// "Waiting for the drive…" stays for as long as a jump waits, and goes when the drive has answered or the film is left.
-    func showDriveMessage() {
+    /// "Waiting for the drive…" stays for as long as a jump waits, and goes when the drive has answered or the film is left. ("Finding the place…" the same.)
+    func showDriveMessage(_ text: String = ResilienceWording.waitingForDrive) {
         guard let engine = engine as? HybridEngine else { return }
-        let text = ResilienceWording.waitingForDrive, symbol = "exclamationmark.triangle"
+        let finds = text == HybridEngine.findingPlace, symbol = finds ? "hourglass" : "exclamationmark.triangle"
         flash(symbol: symbol, text: text, duration: 60)
         Task { [weak self, weak engine] in
-            while let self, let engine, self.engine === engine, self.status == .ready, engine.secondsWaitingForPlace > 0 {
+            while let self, let engine, self.engine === engine, self.status == .ready, finds ? engine.isFindingPlace : engine.secondsWaitingForPlace > 0 {
                 // (Back after another message, the volume for example.)
                 if self.hud == nil { self.flash(symbol: symbol, text: text, duration: 60, repeating: true) }
                 try? await Task.sleep(for: .milliseconds(100))

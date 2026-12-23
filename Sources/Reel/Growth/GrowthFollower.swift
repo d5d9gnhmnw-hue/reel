@@ -57,6 +57,38 @@ final class GrowingFileSource: @unchecked Sendable {
     var ending: Ending { lock.lock(); defer { lock.unlock() }; return _ending }
     var isFinished: Bool { ending != .none }
     var size: Int64 { lock.lock(); defer { lock.unlock() }; return _size }
+    /// No new byte for as long as it takes to count the writer as finished (a reader that is not at the end has not noticed yet).
+    var isQuiet: Bool { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(lastGrowth) >= quiet }
+
+    /// The box of an MP4 that begins at `offset`: what it is, and where it ends (nil: its head is not there yet, or it has no length).
+    func box(at offset: Int64) -> (kind: String, end: Int64)? {
+        var head = [UInt8](repeating: 0, count: 16)
+        let n = readBytes(fd, &head, 16, offset)
+        guard n >= 8 else { return nil }
+        func number(_ bytes: ArraySlice<UInt8>) -> UInt64 { bytes.reduce(0) { $0 << 8 | UInt64($1) } }
+        var length = number(head[0..<4])
+        if length == 1, n == 16 { length = number(head[8..<16]) }
+        guard length >= 8, length < 1 << 60 else { return nil }
+        return (String(decoding: head[4..<8], as: UTF8.self), Int64.saturatingSum(offset, Int64(length)))
+    }
+
+    /// Where an MKV or WebM says that it ends. nil for anything else, and for one that is being recorded: its writer cannot know that yet.
+    func statedMatroskaEnd() -> Int64? {
+        var head = [UInt8](repeating: 0, count: 256)
+        let count = readBytes(fd, &head, 256, 0)
+        /// The length written at `at`, and how many bytes it takes there.
+        func length(_ at: Int) -> (value: Int64, bytes: Int)? {
+            guard at < count, head[at] > 0 else { return nil }
+            let bytes = head[at].leadingZeroBitCount + 1
+            guard at + bytes <= count else { return nil }
+            let value = head[at + 1..<at + bytes].reduce(Int64(head[at]) & (1 << (8 - bytes) - 1)) { $0 << 8 | Int64($1) }
+            return value == 1 << (7 * bytes) - 1 ? nil : (value, bytes)   // (all ones: not known)
+        }
+        guard count > 8, Array(head[0..<4]) == [0x1A, 0x45, 0xDF, 0xA3], let first = length(4), first.value < 200 else { return nil }
+        let segment = 4 + first.bytes + Int(first.value)
+        guard segment + 4 < count, Array(head[segment..<segment + 4]) == [0x18, 0x53, 0x80, 0x67], let whole = length(segment + 4) else { return nil }
+        return Int64.saturatingSum(Int64(segment + 4 + whole.bytes), whole.value)
+    }
     var position: Int64 { lock.lock(); defer { lock.unlock() }; return _position }
     var waits: Int { lock.lock(); defer { lock.unlock() }; return _waits }
     var waitSeconds: Double { lock.lock(); defer { lock.unlock() }; return _waitSeconds }
@@ -122,7 +154,12 @@ final class GrowingFileSource: @unchecked Sendable {
             lock.lock(); let at = _position; lock.unlock()
             let n = readBytes(fd, buffer, capacity, at)
             if n > 0 {
-                lock.lock(); _position = at + Int64(n); highWater = max(highWater, _position); lock.unlock()
+                lock.lock()
+                _position = at + Int64(n)
+                // The writer was quiet for so long that it counted as finished, and has gone on since: it is waited for again.
+                if _ending == .quiet, _position > highWater { _ending = .none }
+                highWater = max(highWater, _position)
+                lock.unlock()
                 return n
             }
             if n < 0 {
@@ -207,6 +244,12 @@ final class GrowthFollower: @unchecked Sendable {
     private(set) var avio: UnsafeMutablePointer<AVIOContext>?
     private let openedSize: Int64
     private let openedAt = Date()
+    /// A download that has its index in front: where in the file each picture is, and its time. (Set once, before the first packet is read.)
+    var indexed: [(position: Int64, time: Double)] = []
+    /// The length such a file will have.
+    var indexedLength = 0.0
+    /// An MKV or WebM that is being downloaded: its head was written when it was whole, and says that more is to come.
+    private(set) var isPartOfMatroska = false
 
     /// Whether `url` looks like a file somebody is still writing: a regular file touched in the last `recentWindow` seconds.
     static func looksActive(_ url: URL, now: Date = Date()) -> Bool {
@@ -246,6 +289,7 @@ final class GrowthFollower: @unchecked Sendable {
         source.looksAhead = true
         source.hidesSize = ["mp4", "m4v", "mov", "m4a", "3gp", "3g2"].contains(url.pathExtension.lowercased())
         openedSize = source.size
+        isPartOfMatroska = source.statedMatroskaEnd().map { $0 > source.size } ?? false
         let bufferSize = 64 * 1024
         guard let memory = av_malloc(bufferSize) else { return nil }
         let opaque = Unmanaged.passUnretained(source).toOpaque()
@@ -273,6 +317,38 @@ final class GrowthFollower: @unchecked Sendable {
         lastPosition = max(lastPosition, bytePosition)
     }
 
+    /// What is there now is all there will be: the writer has stopped, or a download is complete. (A download that only pauses is not over: its index knows.)
+    var isOver: Bool {
+        if let last = indexed.last { return source.lastSeenSize() > last.position }
+        return source.isFinished || source.isQuiet
+    }
+
+    private var nextBox: Int64 = 0, fragment: Int64?, wholeFragment: Int64 = 0
+
+    /// Whether another fragment of an MP4 begins behind `position` and ends within `size`, so it is written in full. Each box's head is read once, and no
+    /// further than it takes. Only for whoever reads the file.
+    func hasWholeFragment(behind position: Int64, within size: Int64) -> Bool {
+        while wholeFragment <= position, let box = source.box(at: nextBox), box.end <= size {
+            if box.kind == "moof" { fragment = nextBox } else if box.kind == "mdat", let fragment { wholeFragment = fragment }
+            nextBox = box.end
+        }
+        return wholeFragment > position
+    }
+
+    /// The end of `size` bytes of the file: the end of what has been read, scaled up while the reader is behind the writer.
+    private func end(at size: Int64) -> Double {
+        if let last = indexed.last {
+            guard size <= last.position else { return max(lastEnd, indexedLength) }
+            var low = 0, high = indexed.count
+            while low < high { let middle = (low + high) / 2; if indexed[middle].position < size { low = middle + 1 } else { high = middle } }
+            return max(lastEnd, low > 0 ? indexed[low - 1].time : 0)
+        }
+        return lastPosition > 0 && lastEnd > 0 && size > lastPosition + 4096 ? lastEnd * Double(size) / Double(lastPosition) : lastEnd
+    }
+
+    /// The length of what is written, as far as it is known.
+    var writtenLength: Double { let size = source.size; lock.lock(); defer { lock.unlock() }; return end(at: size) }
+
     /// The timeline: from 0 to the end of what has been read, scaled up to the whole file while the reader is behind the writer. Asked for at every tick of
     /// the clock, so it waits for no drive.
     var timeline: LiveTimeline? {
@@ -280,11 +356,7 @@ final class GrowthFollower: @unchecked Sendable {
         // A file that has not grown since it was opened keeps its container's own length and index: the estimate below would only be worse.
         if size == openedSize, !source.isFinished || source.ending == .quiet { return nil }
         lock.lock(); defer { lock.unlock() }
-        var end = lastEnd
-        if lastPosition > 0, lastEnd > 0, size > lastPosition + 4096 {
-            end = lastEnd * Double(size) / Double(lastPosition)
-        }
-        return LiveTimeline(kind: .growingFile, start: 0, end: end, isFinished: source.isFinished)
+        return LiveTimeline(kind: .growingFile, start: 0, end: end(at: size), isFinished: source.isFinished)
     }
 
     func summary(playhead: Double) -> String {

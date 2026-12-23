@@ -2,6 +2,97 @@
 
 ## Unreleased
 
+## 1.0.8 — 2026-12-23
+
+- Added: HDV camcorder files (.m2t) appear in the Library, in folders and as the next file.
+- Added: The "Can't Play" card has a Try Again button that asks for the same film, folder, playlist or station again, and for web addresses it offers Open URL.
+- Added: A folder of videos or songs can be dropped on a window or the Dock icon and plays as one list.
+- Added: Opening a file that is only in the cloud shows "Downloading from the cloud" while you wait.
+- Added: The help tag of Stop Background Recordings says what is being recorded and since when.
+- Added: When Reel finds an update while a film plays, one short message says so. Before, only the title of a menu item changed, so whoever always quits with Command-Q never heard of it.
+- Added: A copy of Reel started from the disk image or from the Downloads folder says that it cannot update itself there and what to do.
+- Added: Help, Reel Help opens a window with the main things Reel does, where they are in the menus and their keys. Before, macOS only said that no help was available.
+- Changed: If a video still plays without a picture after a moment, Reel switches to its other way of playing by itself, at the same place.
+- Changed: The Library and folders no longer list MIDI files as songs, because Reel cannot play them, and opening one says so instead of calling the file damaged.
+- Changed: Screens with more than 4096 x 2304 pixels (a 24-inch iMac, 5K and 6K displays, a 4K display turned upright, some MacBook Pro settings) are recorded as HEVC, which the Mac's video chip can write at every screen size. Above 4096 pixels across, H.264 was left to the processor, which hardly keeps up.
+- Changed: Settings now says that a paused live stream keeps loading until you close it.
+- Fixed: Many downloaded MP4 and MOV films played their sound with a black picture (HEVC and H.264 in a form the system player cannot show). They now play with their picture.
+- Fixed: Old QuickTime movies (Animation, Cinepak, Sorenson 3, PNG and JPEG 2000) no longer stay black.
+- Fixed: MP4 films with MP3 or MP2 sound played without any sound. The sound is there now and appears in the Audio menu.
+- Fixed: Some MP4 films with two languages played both at the same time, or listed only one of them. Reel plays one, and the Audio menu lists every language.
+- Fixed: A film converted to MP4 or MOV from an MKV with several languages plays one language, and lists all of its languages and subtitles.
+- Fixed: DVD subtitles inside an MP4 are listed and shown, and so are the text subtitles beside them.
+- Fixed: Raw video files from security cameras and similar devices (.h264, .264, .265, .hevc) were reported as damaged. They play, and the timeline works. A jump far into a long one takes a while, because Reel has to read up to that place; the window says so.
+- Fixed: WebM and MKV recordings without a stored length (made in a browser, or cut off by a crash) had a timeline that did nothing. Reel now finds the length while the video plays.
+- Fixed: Videos from an iPhone with a spatial sound track are played by the system player, so their picture can be sent over AirPlay. A sound track Reel has no decoder for is no longer offered where choosing it meant silence.
+- Fixed: A film with MP3 sound that was converted for Apple devices or for AirPlay had no sound there. The sound is converted to AAC now.
+- Fixed: When a drive or a server stops answering in the middle of an MKV, AVI, WebM or TS video or a DVD, playback now waits and goes on exactly where it stopped, with a message after three seconds. Before, the time ran on and that part was missed without picture and sound.
+- Fixed: When the drive with an MP4 or MOV is unplugged while it plays, Reel now stops and says so. Before, the picture froze, the time ran on, and at the end the film counted as finished: its place was forgotten and the next file opened. The place is kept now.
+- Fixed: An MP4 from a web address or home server goes on by itself when its server was away for a while. Before, it stood still for good after about 40 seconds without the server.
+- Fixed: When an MP4 from a server has to wait for data, the window now says "Waiting for the stream…", as it does for other formats.
+- Fixed: With a preferred subtitle language set, the subtitle file beside an MP4 or MOV is shown again. The captions that macOS makes by itself from the sound took its place. They are still in the Subtitles menu.
+- Fixed: In an MP4 with several languages, Chromecast, TV, Stream to Network, Generate Subtitles, Sync Subtitles and Normalize Volume now use the language you chose, not the first one.
+- Fixed: Convert starts with the language you are listening to, also for MP4 files that hold each language in two versions.
+- Fixed: An MP4 or MOV that is still being recorded opens at once and is followed as it grows, if the recorder adds to the file about once a second. Before, it ended at the length it had when it was opened, or the window kept loading. Recordings that are written less often are not followed yet.
+- Fixed: Styled subtitles no longer fill the picture during songs. When many small pieces of text are placed over the picture at the same time, the spoken line stays readable and the pieces are left out.
+- Fixed: The place in a film that is still being recorded or downloaded is kept when you close it a few seconds before the end of what is there so far.
+- Fixed: Convert, Stream to Network, Chromecast and TV take the subtitle track you chose from an MP4 with several subtitle languages. Before, they could take another language, or draw in subtitles that nobody had turned on.
+- Fixed: A film that is still being downloaded or recorded waits when playing catches up with it. Before, the time ran on without picture and sound.
+- Fixed: When a download stops for a while just as playing has caught up with it, that is no longer taken for the end of the film. Its place is kept, the next file does not open, and Play goes on from there.
+- Fixed: An MKV that is still being downloaded opens at once. Before, the window kept loading until the download was over.
+- Fixed: After a film failed, for example because a drive was unplugged, Play or Try Again opens it again instead of running the clock with no picture or sound.
+- Fixed: A web address or station that cannot be reached no longer blames a drive on this Mac.
+- Fixed: Dropping the address of a radio station that cannot be reached on a playing film no longer covers the film with an error.
+- Fixed: Dropping a picture, text file, PDF, MIDI file or ZIP archive on a playing film by mistake no longer ends the film and its playlist.
+- Fixed: Opening an empty folder says so, also when it starts Reel.
+- Fixed: File > Open can choose playlists, CUE sheets and disc images, and Open Disc can choose a disc image.
+- Fixed: The welcome screen no longer downloads films that are only in iCloud Drive or another cloud just to draw their pictures.
+- Fixed: Starting Reel without an external drive connected no longer removes that drive's files from the saved playlist by itself.
+- Fixed: A network drive that stops answering can no longer leave Reel unable to open any file.
+- Fixed: After the last playlist entry is removed, the menus no longer list the old film's chapters and tracks.
+- Fixed: When macOS refuses access to a folder, the message now says where to allow it in System Settings.
+- Fixed: "Show unfinished videos on the welcome screen" is dimmed when resuming playback is off.
+- Fixed: Subtitles drawn into the picture by Convert or Export Clip now show the right lines at the right time in a clip, and in recordings and camera files whose clock does not start at zero.
+- Fixed: Converting an MKV whose picture rate changes along the way no longer puts the picture behind the sound.
+- Fixed: Recording a screen or window that stands still keeps the time before the first change and after the last one. A page that never changes is recorded too, instead of ending with "Nothing was recorded."
+- Fixed: Screen recordings with a still stretch in them can always be copied with Keep Quality and Export Clip. Some failed before with "Could not write to the new file."
+- Fixed: What was recorded of a screen that stands still can be opened after a crash or power cut, except for the last few seconds.
+- Fixed: Converting a TV recording in which the broadcaster's clock starts over no longer loses its beginning or puts picture and sound apart.
+- Fixed: A clip cut from an MP4 or MOV without re-encoding keeps the subtitle that is on screen where the clip begins.
+- Fixed: Reel no longer freezes when the recording folder is on a network share or disk that is slow, asleep or not answering; after a while it says so.
+- Fixed: A recording folder that was moved to the Trash is made again at its old place, instead of recordings going into the Trash.
+- Fixed: On a disk that holds files only up to 4 GB (FAT32), a copy that is clearly too large is refused before it starts, other conversions say why they failed, and a stream recording goes on in a new part.
+- Fixed: Record in Background now says when it fails, stops early or loses the broadcast, and a saved broadcast can be shown with Show Last Recording.
+- Fixed: Recordings of a video with a very long name keep their date and time in the name.
+- Fixed: A message that something cannot be recorded no longer holds up the other windows until OK is pressed.
+- Fixed: The time limit for recordings now applies to camera, microphone and screen recordings too; Settings says which limits are for network streams only.
+- Fixed: A hidden copy left beside a film by a crash during Edit Details is removed the next time Reel starts.
+- Fixed: AppleScript snapshots can be saved to exFAT and FAT32 disks.
+- Fixed: A failed save of the log, a playlist or a frame now says why.
+- Fixed: A few texts in Settings, the View menu and the command-line help now say what really happens.
+- Fixed: After an update macOS could ask for the Mac's password several times as soon as a film opened, if you had saved an OpenSubtitles key. Reel now reads a saved key only when you search or download. macOS then asks once for each saved entry (Always Allow is the answer that lasts until the next update), and playback does not wait for it.
+- Fixed: Saving only a new user name or password for OpenSubtitles in Settings could delete the saved key while it said "Saved".
+- Fixed: Choosing a recent stream address and opening it reads its saved secret once instead of several times.
+- Fixed: When Reel is turned off for the local network in System Settings, Cast to Chromecast and Browse Network now say where to turn it on instead of searching without end.
+- Fixed: A link to a station playlist could lead to kinds of addresses that links may not open.
+- Fixed: An exported log without file names could still show words of a name that has an apostrophe in it.
+- Fixed: Open Recent, Clear Menu now also asks macOS to forget the videos Reel offered to Spotlight and Handoff.
+- Fixed: Settings said that forced subtitles still show when the preferred subtitle language is Off. The text is right now, and the switch that has no effect then is dimmed.
+- Fixed: Up and Down arrows now move the selection in the playlist and the transcript.
+- Fixed: In the Library and in the list of Settings, the arrow keys now move the selection instead of skipping or changing the volume of the film behind it.
+- Fixed: The arrow keys now move between the buttons of a DVD menu.
+- Fixed: Pressing a button in a DVD menu no longer freezes the window while a sleeping disc drive starts up again.
+- Fixed: A rare possible crash when the Library window closed, or a folder was removed, while files in it were changing.
+- Fixed: Opening a USB camera or capture card could end the app when the camera's 30 or 60 pictures a second are not exactly 30 or 60.
+- Fixed: The Open Capture Device window no longer offers rates between two that the camera really has.
+- Fixed: A damaged time in a video file could end the app while the video was sent to a TV, recorded or cut.
+- Fixed: A video whose first part has a damaged time could stop at once or not start at all when it was sent to a TV.
+- Fixed: A live address that sends an impossible time could end the app.
+- Fixed: Opening Convert or Export Clip on a video with a nonsense length could end the app.
+- Fixed: Saving Edit Details on a damaged video could end the app.
+- Fixed: Stopping a stream to a TV could have no effect while Reel was filling in silence for sound that begins much later.
+- Fixed: A stream file (.m3u8) that is still being written to your disk could make Reel contact servers named in it.
+
 ## 1.0.7 — 2026-12-23
 
 - Changed: A small version to check that Reel can update itself. Everything else is the same as in 1.0.6.

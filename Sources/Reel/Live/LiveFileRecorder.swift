@@ -3,7 +3,8 @@ import CoreMedia
 import Foundation
 
 /// Playback ▸ Record for a live source (camera, capture card, microphone, screen). It is a `LiveFrameSink`: the same pictures and sound the window
-/// shows go to the system's hardware H.264 encoder and an AAC encoder and into one movie file. Nothing is shown or decoded twice.
+/// shows go to the video chip's encoder (H.264, or HEVC for a picture too large for it, see `videoSettings`) and an AAC encoder and into one movie file.
+/// Nothing is shown or decoded twice.
 /// The movie is written in fragments, so what is on disk can be opened even when it was never finished.
 /// A source with sound records the sound; a screen records its system sound when that is on. The file is written under its final name from the start
 /// and finished when recording stops.
@@ -49,8 +50,21 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
     /// Test hook, awaited before every append: stands in for an encoder that does not answer.
     var appendHook: (@Sendable () async -> Void)?
     static let stalledMessage = "The recording could not be written any more (the Mac's video encoder or the disk is not answering), so it stopped there."
+    /// A screen or window: it sends a picture only when something on it changed. The picture that is there when recording starts is handed over
+    /// (`handOver`), the newest one is written again once a second while nothing changes (`repeatStill`) and when recording stops, so that the film is as long as
+    /// the recording was.
+    var sourceStandsStill = false
+    /// The newest picture of such a source, and the last time a picture was written with (both on the recorder's queue).
+    private var newest: StillPicture?
+    private var lastPicture = CMTime.invalid
     /// Frames waiting for the encoder beyond this are dropped, never queued: a recording must not make the live window lag.
     private let maximumPending = 12
+    /// The picture written at Stop has a length: one that lies exactly on the end of the film is not in it for whoever reads the file next (Convert, FFmpeg), and without
+    /// one of its own it gets the length of the picture before it, which may be minutes.
+    private static let lastPictureLasts = CMTime(value: 1, timescale: 30)
+    /// A still screen gets a key picture at least this often. More of them would cost much: on a 4K page full of small text a key picture is about 3 MB and a repeated
+    /// one 0.1 MB (measured), so every 5 s would nearly double the file.
+    static let stillKeySeconds = 10.0
 
     init(folder: URL, baseName: String, audioOnly: Bool) {
         self.audioOnly = audioOnly
@@ -81,8 +95,20 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
             pending += 1; return true
         }
         guard admitted else { return }
+        let arrived = sourceStandsStill ? StillPicture(sample) : nil
         queue.async { [self] in
             defer { lock.withLock { pending -= 1 } }
+            if let arrived { newest = arrived }
+            write(video: sample)
+        }
+    }
+
+    /// The picture a still source shows when recording starts. One that arrived in the meantime is newer and counts instead.
+    func handOver(_ picture: StillPicture) {
+        guard sourceStandsStill, !audioOnly, let sample = picture.now() else { return }
+        queue.async { [self] in
+            guard newest == nil, !lock.withLock({ stopped }) else { return }
+            newest = StillPicture(sample)
             write(video: sample)
         }
     }
@@ -144,26 +170,50 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
         sessionStarted = true
     }
 
-    private func write(video sample: CMSampleBuffer) {
+    /// The video chip encodes H.264 up to 4096 pixels across (measured on an M5 Max; the height is a precaution for other chips). Above that the system would take its
+    /// own software encoder, which hardly keeps up with a large screen. The chip encodes HEVC at every screen size.
+    /// `standsStill`: a screen, whose pictures may be a second apart. None is stored before one that is shown earlier: stored that far out of place it could not be copied
+    /// into another file (Keep Quality, Export Clip). And a key picture comes after `stillKeySeconds` at the latest: a copied clip can only begin at one, and 60 pictures may
+    /// be a minute.
+    static func videoSettings(width: Int, height: Int, standsStill: Bool = false) -> [String: Any] {
+        let large = width > 4096 || height > 2304
+        var encoder: [String: Any] = [AVVideoAverageBitRateKey: min(20_000_000, max(2_000_000, width * height * 3)),
+                                      AVVideoExpectedSourceFrameRateKey: 30, AVVideoMaxKeyFrameIntervalKey: 60]
+        if !large { encoder[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
+        if standsStill {
+            encoder[AVVideoAllowFrameReorderingKey] = false
+            encoder[AVVideoMaxKeyFrameIntervalDurationKey] = stillKeySeconds
+        }
+        return [AVVideoCodecKey: large ? AVVideoCodecType.hevc : AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+                AVVideoCompressionPropertiesKey: encoder]
+    }
+
+    private func write(video picture: CMSampleBuffer) {
+        var sample = picture
         guard let w = openWriter(), let image = CMSampleBufferGetImageBuffer(sample) else { return }
-        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        var time = CMSampleBufferGetPresentationTimeStamp(sample)
         guard time.isValid else { return }
+        // Taken a moment before the picture handed over at the start, but newer: the writer ends at a time that goes back, so it follows right after.
+        if sourceStandsStill, lastPicture.isValid, time <= lastPicture {
+            guard (lastPicture - time).seconds < 1, let later = StillPicture.copy(sample, at: lastPicture + CMTime(value: 1, timescale: 1000)) else { return }
+            sample = later
+            time = CMSampleBufferGetPresentationTimeStamp(later)
+        }
         // A source with sound waits (up to a second and a half) for its first sound buffer, which says the sound's rate and channels; a track cannot be
         // added after writing has started.
         if expectsSound, audio == nil, !sessionStarted {
             let now = Date()
-            if waitingSince == nil { waitingSince = now }
+            if waitingSince == nil {
+                waitingSince = now
+                // No other picture may come from a still screen: the one that waits is kept, and written when the sound starts or the wait is over.
+                if sourceStandsStill { queue.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.startWithoutSound() } }
+            }
             if now.timeIntervalSince(waitingSince!) < 1.5 { return }
             expectsSound = false
         }
         if video == nil {
             let width = CVPixelBufferGetWidth(image) & ~1, height = CVPixelBufferGetHeight(image) & ~1
-            let settings: [String: Any] = [
-                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: min(20_000_000, max(2_000_000, width * height * 3)),
-                                                  AVVideoExpectedSourceFrameRateKey: 30, AVVideoMaxKeyFrameIntervalKey: 60,
-                                                  AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel]]
-            let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings, sourceFormatHint: CMSampleBufferGetFormatDescription(sample))
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: Self.videoSettings(width: width, height: height, standsStill: sourceStandsStill), sourceFormatHint: CMSampleBufferGetFormatDescription(sample))
             Self.expectRealTime(input)
             guard w.canAdd(input) else { fail("Could not record this source's pictures"); return }
             let receiver = w.inputReceiver(for: input)
@@ -183,8 +233,10 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
             }
         }
         beginIfReady(at: time)
+        if sourceStandsStill, sessionStarted, !repeating { repeating = true; repeatStill() }
         guard sessionStarted, let video, w.status == .writing else { if w.status == .failed { fail(w.error) }; return }
         _ = video
+        lastPicture = time
         lock.withLock { if videoWaiting == nil { videoWaiting = ProcessInfo.processInfo.systemUptime } }
         if case .dropped = videoFeed?.yield(Box(sample: sample)) { lock.withLock { _dropped += 1 } }
     }
@@ -193,6 +245,24 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
     var expectsSound = false
     private var pendingAudioHint: CMFormatDescription?
     private var waitingSince: Date?
+
+    private var repeating = false
+    /// While nothing changes, the picture is written again once a second: what is on disk after a crash or a power cut is then whole up to its last seconds, and a clip can
+    /// begin anywhere in the film.
+    private func repeatStill() {
+        queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, !lock.withLock({ self.stopped || self._failure != nil }) else { return }
+            if let still = newest?.now(), (CMSampleBufferGetPresentationTimeStamp(still) - lastPicture).seconds >= 0.9 { write(video: still) }
+            repeatStill()
+        }
+    }
+
+    /// The sound did not come (or recording stops before it could): the picture that waited for it is written.
+    private func startWithoutSound() {
+        guard !sessionStarted, let newest, !lock.withLock({ stopped || _failure != nil }) else { return }
+        expectsSound = false
+        write(video: newest.sample)
+    }
 
     private func addAudioInput(to w: AVAssetWriter, hint: CMFormatDescription?) {
         var channels = 1
@@ -231,6 +301,7 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
             if w.status == .unknown {
                 if let hint = CMSampleBufferGetFormatDescription(sample) { pendingAudioHint = hint }
                 addAudioInput(to: w, hint: pendingAudioHint)
+                if sourceStandsStill, !sessionStarted, let newest { write(video: newest.sample) }
             } else { return }
         }
         beginIfReady(at: audioOnly ? time : time)
@@ -243,7 +314,9 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
     }
 
     private func counted(video sample: CMSampleBuffer) {
-        let end = CMSampleBufferGetPresentationTimeStamp(sample) + CMSampleBufferGetDuration(sample)
+        // (A screen's pictures have no length of their own.)
+        let length = CMSampleBufferGetDuration(sample)
+        let end = CMSampleBufferGetPresentationTimeStamp(sample) + (length.isNumeric ? length : .zero)
         lock.withLock { videoWaiting = nil; _frames += 1; if end > lastTime { lastTime = end } }
     }
 
@@ -280,7 +353,22 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
                 }
             }
         }
+        let asked = CMClockGetTime(CMClockGetHostTimeClock())
         queue.async { [self] in
+            // What a still screen shows stays until now: the last picture is written once more, with the time it is now.
+            var end: CMTime?
+            if sourceStandsStill, let newest, failure == nil {
+                if !sessionStarted { expectsSound = false; write(video: newest.sample) }
+                if sessionStarted, writer?.status == .writing {
+                    if let last = newest.now(asked, lasting: Self.lastPictureLasts), case let time = CMSampleBufferGetPresentationTimeStamp(last), time > lastPicture {
+                        write(video: last)
+                        // Twice: a page that never changed would otherwise be a film of two pictures minutes apart. Convert takes that for its picture rate and
+                        // shows the last one as long again.
+                        if let again = StillPicture.copy(last, at: time + Self.lastPictureLasts, lasting: Self.lastPictureLasts) { write(video: again) }
+                    }
+                    end = lastPicture + Self.lastPictureLasts
+                }
+            }
             guard let w = writer, sessionStarted else {
                 writer?.cancelWriting()
                 try? FileManager.default.removeItem(at: outputURL)
@@ -296,6 +384,7 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
                 if w.status == .writing {
                     for pump in pumps { await pump?.value }
                 }
+                if w.status == .writing, let end { w.endSession(atSourceTime: end) }
                 if w.status == .writing { await w.finishWriting() }
                 let seconds = max(0, (self.lock.withLock { self.lastTime } - first).seconds)
                 let bytes = (try? FileManager.default.attributesOfItem(atPath: self.outputURL.path)[.size] as? Int64) ?? 0
@@ -314,5 +403,28 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
                 }
             }
         }
+    }
+}
+
+/// The newest picture of a source that sends one only when something changed, and when it arrived: it can be written later with the time it is then.
+struct StillPicture: @unchecked Sendable {
+    let sample: CMSampleBuffer
+    private let arrived = CMClockGetTime(CMClockGetHostTimeClock())
+
+    init(_ sample: CMSampleBuffer) { self.sample = sample }
+
+    /// The same picture with the time it is now on the source's own clock (the time it came with, and what has passed since).
+    func now(_ host: CMTime = CMClockGetTime(CMClockGetHostTimeClock()), lasting length: CMTime = .invalid) -> CMSampleBuffer? {
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        return time.isNumeric ? Self.copy(sample, at: time + max(.zero, host - arrived), lasting: length) : nil
+    }
+
+    /// Made new around the same picture: the attachments of the sample itself may be written to on the capture queue at this moment.
+    static func copy(_ sample: CMSampleBuffer, at time: CMTime, lasting length: CMTime = .invalid) -> CMSampleBuffer? {
+        guard let image = CMSampleBufferGetImageBuffer(sample), let format = CMSampleBufferGetFormatDescription(sample) else { return nil }
+        var timing = CMSampleTimingInfo(duration: length, presentationTimeStamp: time, decodeTimeStamp: .invalid)
+        var made: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: image, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &made)
+        return made
     }
 }

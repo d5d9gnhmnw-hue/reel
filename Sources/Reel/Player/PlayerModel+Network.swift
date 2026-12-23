@@ -242,10 +242,13 @@ extension PlayerModel {
             networkPlayback.announcedReconnects = reconnects
             flash(symbol: "arrow.triangle.2.circlepath", text: "Connection dropped and resumed", duration: 2)
         }
-        // After a jump nothing is read ahead at the new place, whatever the old one had.
-        let jumping = status == .ready && session.secondsSinceData > 3 && ((engine as? HybridEngine)?.secondsWaitingForPlace ?? 0) > 3
-        let stalled = jumping || Self.isStalled(playing: isPlaying && status == .ready, snapshot: session.snapshot(playhead: currentTime), idle: session.secondsSinceData)
-        if stalled {
+        // After a jump nothing is read ahead at the new place, whatever the old one had. A film that stands waits for a server that is slow as well as for a silent one.
+        let hybrid = engine as? HybridEngine
+        let waits = status == .ready && (hybrid?.secondsWaitingForPlace ?? 0) > 3 && (session.secondsSinceData > 3 || hybrid?.isWaitingForSource == true)
+        let stalled = waits || Self.isStalled(playing: isPlaying && status == .ready, snapshot: session.snapshot(playhead: currentTime), idle: session.secondsSinceData)
+        // The system player keeps what it has read to itself: its clock tells.
+        let stands = status == .ready && ((engine as? NativeEngine)?.secondsStanding() ?? 0) > 3
+        if stalled || stands {
             networkPlayback.stalled = true
             flash(symbol: "wifi.exclamationmark", text: "Waiting for the stream…", duration: 2, repeating: true)
         } else if networkPlayback.stalled {

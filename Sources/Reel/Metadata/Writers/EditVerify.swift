@@ -135,7 +135,7 @@ enum EditVerify {
                 let stamp = x.pts != REEL_AV_NOPTS_VALUE ? x.pts : x.dts
                 if stamp != REEL_AV_NOPTS_VALUE {
                     let base = left[slot].pointee.time_base
-                    let end = Double(stamp + max(x.duration, 0)) * av_q2d(base)
+                    let end = (Double(stamp) + Double(max(x.duration, 0))) * av_q2d(base)   // a damaged file can give any two numbers
                     lastEnd = max(lastEnd, end)
                     seen += 1
                     if seen % 500 == 0, duration > 0 { progress(min(1, max(0, end / duration))) }

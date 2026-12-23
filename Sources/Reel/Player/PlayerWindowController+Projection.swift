@@ -40,7 +40,7 @@ extension PlayerWindowController {
             return true
         case .keyDown:
             guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty, !model.controlOwnsArrows,
-                  !model.transcript.searchHasFocus, !model.listPanel.listHasFocus, (window.firstResponder as? NSTextView)?.isEditable != true else { return false }
+                  !model.transcript.searchHasFocus, !model.transcript.listHasFocus, !model.listPanel.listHasFocus, (window.firstResponder as? NSTextView)?.isEditable != true else { return false }
             let arrow: ProjectionController.Arrow
             switch event.keyCode {
             case 123: arrow = .left

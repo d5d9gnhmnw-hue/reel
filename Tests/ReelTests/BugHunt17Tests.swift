@@ -806,7 +806,8 @@ final class BugHunt17NativeHangTests: BugHunt17AudioBase {
         let url = try make("mp3-only.mp4", seconds: 3, audio: ["-f", "lavfi", "-i", "sine=f=440:r=44100"], codec: ["-ac", "2", "-c:a", "libmp3lame"], video: false)
         NativeEngine.silenceLimit = 1.5   // the shipped limit is 6 s
         defer { NativeEngine.silenceLimit = 6 }
-        let model = PlayerModel(preferences: prefs(.automatic))
+        // Automatic no longer hands such a file to AVFoundation at all (HuntP7FilesTests), so this asks for it.
+        let model = PlayerModel(preferences: prefs(.native))
         model.isMuted = true
         model.open(url, autoplay: true)
         spin(14) { model.status == .ready && model.currentTime > 0.3 }

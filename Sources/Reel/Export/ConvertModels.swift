@@ -254,6 +254,8 @@ struct ConvertRequest: Sendable {
     var title: String?
     /// Everything that can go wrong is described, never thrown away; a recording of a live source uses the same writer.
     var isClip = false
+    /// The destination's folder is made if it is gone (the recording folder, put in the Trash while a recording ran).
+    var makesFolder = false
     /// What may be replaced at the destination: the one file that was there when the job was agreed to (the queue notes it), or nothing.
     /// nil: looked at when the run starts.
     var replaceable: Replaceable?
@@ -347,6 +349,16 @@ struct ConvertPlan: Equatable, Sendable {
 
     /// Tracks that end up as tracks of the new file (a subtitle drawn into the picture is not one).
     var keptTracks: [TrackPlan] { tracks.filter { if case .drop = $0.action { false } else if case .burnIn = $0.action { false } else { true } } }
+    /// In an MP4 or MOV a sound track marked default is one that is switched on, and all of those play together; each marked track also gets a group of choices
+    /// of its own, so the menus list only one. Sound and subtitles that are a choice keep the mark on the first one only (in an MKV every track has it).
+    func keepsDefaultMark(_ track: TrackPlan, of source: MediaInfo) -> Bool {
+        guard container.isAppleBox, track.kind == .audio || track.kind == .subtitle, let stream = source.streams.first(where: { $0.index == track.sourceIndex }) else { return true }
+        let marked = keptTracks.prefix { $0.sourceIndex != track.sourceIndex }.compactMap { kept in source.streams.first { $0.index == kept.sourceIndex } }
+            .filter { $0.kind == track.kind && $0.isDefault }
+        if marked.isEmpty { return true }
+        // A camera's microphones, music beside effects: from a file of the same family and without two languages, they are meant to be heard together.
+        return track.kind == .audio && source.container.contains("mov") && Set((marked + [stream]).compactMap { LanguageCodes.normalize($0.language) }).count < 2
+    }
     var isPureCopy: Bool { keptTracks.allSatisfy { if case .copy = $0.action { true } else if case .copyRetagged = $0.action { true } else { false } } }
     var reencodesVideo: Bool { keptTracks.contains { if case .encodeVideo = $0.action { true } else { false } } }
     var videoEncode: VideoEncode? {
@@ -398,7 +410,9 @@ enum ConvertNaming {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-        return "\(sanitized(title)) \(f.string(from: date))"
+        // A long title is cut before the date is added: names end at 120 characters, and without its date every recording of that video would ask for
+        // the same name. 88 leaves room for " part 02" as well.
+        return "\(sanitized(String(sanitized(title).prefix(88)))) \(f.string(from: date))"
     }
 
     /// True when both names reach the same file (symbolic links, ../ and case on this volume included).

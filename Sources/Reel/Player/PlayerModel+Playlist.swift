@@ -140,6 +140,7 @@ enum PlaylistImport {
                                                           options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var files: [(path: String, url: URL)] = []
         for case let url as URL in walker {
+            DriveQuestions.looking(at: url)   // a long walk is no silent drive
             // A symlink to a media file is a media file; a folder named like a video is not.
             guard MediaTypes.isMedia(url), PlaylistImport.isPlayableFile(url.path) else { continue }
             let full = url.standardizedFileURL.path
@@ -396,7 +397,10 @@ extension PlayerModel {
 
     func applyRestored(_ restored: Playlist?) {
         guard let restored, playlist.items.isEmpty, status == .empty else { return }
+        // Entries on a drive that is not connected are not in `restored`; a start without it must not take them out of the saved list.
+        let saved = preferences.savedPlaylistData
         playlist = restored
+        preferences.savedPlaylistData = saved
     }
 
     /// At launch: the list of last time, minus files that are gone. Never over something already opened.

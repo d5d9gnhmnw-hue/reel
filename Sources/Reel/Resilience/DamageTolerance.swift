@@ -152,6 +152,7 @@ enum ResilienceWording {
 
     /// Read errors that mean the drive or share went away (EIO, ENXIO, ENODEV).
     static func isDriveGone(code: Int32) -> Bool { code == -5 || code == -6 || code == -19 }
+    static func isDriveGone(_ error: Error) -> Bool { (error as? PlainFailure)?.message == driveGone }
 }
 
 /// A failure whose message is already one plain sentence.

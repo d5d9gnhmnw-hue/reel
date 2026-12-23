@@ -240,7 +240,10 @@ struct ReelCommands: Commands {
             ConversionsMenuItem()
         }
 
-        CommandGroup(after: .help) {
+        // The system's own item can only say that there is no help book.
+        CommandGroup(replacing: .help) {
+            Button("Reel Help") { ReelHelpWindow.show() }
+                .keyboardShortcut("?", modifiers: [.command])
             Button("What's New in Reel") { WhatsNewWindow.show() }
             Button("Acknowledgments") { AcknowledgmentsWindow.show() }
             Button("Keyboard Shortcuts") { KeyboardShortcutsWindow.show() }

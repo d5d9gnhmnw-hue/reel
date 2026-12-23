@@ -268,6 +268,7 @@ final class TimeShiftBuffer: @unchecked Sendable {
             guard index >= 0, index < Int(context.pointee.nb_streams), let stream = context.pointee.streams[index] else { continue }
             let type = stream.pointee.codecpar.pointee.codec_type
             guard type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO || type == AVMEDIA_TYPE_SUBTITLE else { continue }
+            Demuxer.dropImpossibleTimes(packet.pointer, stream.pointee.time_base)
             if jumps { continuity[av_find_program_from_stream(context, nil, Int32(index))?.pointee.id ?? -1, default: TimelineContinuity()].apply(packet.pointer, timeBase: stream.pointee.time_base, leads: type != AVMEDIA_TYPE_SUBTITLE) }
             let p = packet.pointer.pointee
             let stamp = p.pts != REEL_AV_NOPTS_VALUE ? p.pts : p.dts

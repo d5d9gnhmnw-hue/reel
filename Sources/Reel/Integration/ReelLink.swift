@@ -87,7 +87,10 @@ extension ExternalControl {
     }
 
     func start(_ checked: Checked) -> ControlOutcome {
-        if let seconds = checked.request.start, !checked.isList {
+        let url = checked.request.target.url
+        if !url.isFileURL, StreamResolver.needsResolving(url) {
+            openStationList(url, checked.isList ? nil : checked.request.start)
+        } else if let seconds = checked.request.start, !checked.isList {
             openAtTime(checked.request.target.url, seconds)
         } else {
             openTargets([checked.request.target.url])

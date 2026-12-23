@@ -174,13 +174,21 @@ final class HuntF3EditDetailsTests: XCTestCase {
         XCTAssertEqual(leftovers(url), [])
     }
 
-    func testCancelSeenByNobodyInTheWriterLeavesNoCopy() async throws {
+    func testCancelSeenByNobodyInTheWriterLeavesNoCopy() async throws { try await cancelSeenByNobody(slow: 0) }
+
+    /// The same with a slow disk.
+    func testCancelSeenByNobodyInASlowWriterLeavesNoCopy() async throws { try await cancelSeenByNobody(slow: 0.6) }
+
+    private func cancelSeenByNobody(slow: Double) async throws {
         let url = try makeCopy()
         let before = try Data(contentsOf: url)
         let model = await loaded(url)
         let real = model.prepare
+        let done = DispatchSemaphore(value: 0)
         model.prepare = { url, changes, cover, chapters, token, progress in
+            defer { done.signal() }
             let made = try real(url, changes, cover, chapters, token, progress)
+            Thread.sleep(forTimeInterval: slow)
             token.cancel()   // Cancel between the last check and the end of the writer
             return made
         }
@@ -188,6 +196,9 @@ final class HuntF3EditDetailsTests: XCTestCase {
         var saved = false
         model.onSaved = { saved = true }
         model.save()
+        // (No copy is there before the writer begins either: without this the wait below was over at once, and a busy Mac had 0.3 s for all of it.)
+        var isDone = false
+        await waitFor("the writer is done") { isDone = isDone || done.wait(timeout: .now()) == .success; return isDone }
         await waitFor("the copy is dealt with") { self.leftovers(url).isEmpty && (saved || (try? Data(contentsOf: url)) == before) }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertFalse(saved)

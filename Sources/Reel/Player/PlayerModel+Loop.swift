@@ -208,7 +208,7 @@ extension PlayerModel {
                         try data.write(to: destination, options: .atomic)
                         self.flash(symbol: "photo", text: "Saved \(destination.lastPathComponent)")
                     } catch {
-                        self.flash(symbol: "exclamationmark.triangle", text: "Could not save the frame")
+                        self.flash(symbol: "exclamationmark.triangle", text: "Could not save: \(error.localizedDescription)", duration: 4)
                     }
                 }
             }

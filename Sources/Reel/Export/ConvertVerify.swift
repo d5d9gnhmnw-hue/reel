@@ -121,7 +121,7 @@ enum ConvertVerify {
         }
         // Languages and flags of audio / subtitles, in order.
         let plannedLanguages = kept.filter { $0.kind == .audio || $0.kind == .subtitle }
-            .compactMap { p in source.streams.first(where: { $0.index == p.sourceIndex }).map { ($0.kind, $0.language, $0.isDefault, $0.isForced) } }
+            .compactMap { p in source.streams.first(where: { $0.index == p.sourceIndex }).map { ($0.kind, $0.language, $0.isDefault && plan.keepsDefaultMark(p, of: source), $0.isForced) } }
         let outLanguages = out.streams.filter { $0.kind == .audio || $0.kind == .subtitle }.map { ($0.kind, $0.language, $0.isDefault, $0.isForced) }
         let rawContainers: [OutputContainer] = [.ac3, .eac3, .mp3, .flac, .adts, .opus]
         if !plannedLanguages.isEmpty, plannedLanguages.count == outLanguages.count, !rawContainers.contains(plan.container) {

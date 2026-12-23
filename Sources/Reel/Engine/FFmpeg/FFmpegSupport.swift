@@ -41,6 +41,18 @@ enum FFmpeg {
         String(cString: avcodec_get_name(id))
     }
 
+    /// Whether this FFmpeg has a decoder for the codec of that name (it knows some only by name, Apple Positional Audio for one).
+    static func canDecode(_ name: String) -> Bool {
+        guard let descriptor = avcodec_descriptor_get_by_name(name) else { return false }
+        return avcodec_find_decoder(descriptor.pointee.id) != nil
+    }
+
+    /// The letters of a format tag; nil for none and for one with characters that cannot be written.
+    static func tagText(_ tag: UInt32) -> String? {
+        let bytes = (0..<4).map { UInt8(truncatingIfNeeded: tag >> (8 * UInt32($0))) }
+        return bytes.allSatisfy { (0x20..<0x7F).contains($0) } ? String(decoding: bytes, as: UTF8.self) : nil
+    }
+
     static func codecLongName(_ id: AVCodecID) -> String? {
         guard let descriptor = avcodec_descriptor_get(id), let long = descriptor.pointee.long_name else { return nil }
         return String(cString: long)
