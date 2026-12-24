@@ -145,3 +145,24 @@ static const dvd_logger_cb read_callbacks = { read_log };
 static const dvdnav_logger_cb nav_callbacks = { nav_log };
 const dvd_logger_cb *reel_dvdread_logger(void) { return &read_callbacks; }
 const dvdnav_logger_cb *reel_dvdnav_logger(void) { return &nav_callbacks; }
+
+// MARK: - The Blu-ray library loads nothing from outside the app
+
+// libbluray looks for helper libraries on its own when a disc says it is protected or carries Java titles: by plain name, in a shared folder outside the app,
+// and wherever a Java runtime is registered. Reel plays unprotected discs and no Java titles, and bundles none of these helpers, so anything found there would
+// be somebody else's code running inside Reel. The library takes the place to look from these variables first and, given one, looks nowhere else; they are
+// set here, when this module is loaded (before any disc is opened), to places only the system can write: a system library that is not such a helper, which
+// the Blu-ray library opens, finds unsuitable and gives up on, and an empty system folder. A value inherited from the starting program is replaced.
+// tools/bundle-dylibs.sh takes the shared folder out of the bundled library as well.
+static int reel_disc_library_state = 0;
+
+__attribute__((constructor)) static void reel_disc_library_lockdown(void) {
+    int failed = setenv("LIBAACS_PATH", "/usr/lib/libSystem.B", 1);
+    failed |= setenv("LIBBDPLUS_PATH", "/usr/lib/libSystem.B", 1);
+    failed |= setenv("JAVA_HOME", "/var/empty", 1);
+    // The Java part is given by this too; never a class path from outside.
+    failed |= unsetenv("LIBBLURAY_CP");
+    reel_disc_library_state = failed ? -1 : 1;
+}
+
+int reel_disc_library_locked(void) { return reel_disc_library_state; }

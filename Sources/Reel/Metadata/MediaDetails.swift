@@ -129,8 +129,8 @@ struct MediaDetails: Equatable {
                 if let i = details.tracks.firstIndex(where: { $0.index == 0 }) { details.tracks[i].tags.removeAll { row in moved.contains(row) } }
             }
         }
-        // A picture that does not decode is no cover.
-        if let firstImage, let image = NSImage(data: firstImage), image.isValid {
+        // A picture that does not decode is no cover, nor is one that claims more pixels than any cover has: showing it would unpack gigabytes.
+        if let firstImage, let image = NSImage(data: firstImage), image.isValid, CoverPicture.withinPixelLimit(image) {
             details.coverArt = firstImage
             let size = image.representations.first.map { "\($0.pixelsWide)×\($0.pixelsHigh)" }
             details.coverDescription = [firstImageText.map { $0.contains("×") ? $0 : $0 }, size.flatMap { (firstImageText ?? "").contains("×") ? nil : $0 }]

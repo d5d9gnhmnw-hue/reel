@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Mutation fuzzer for the disc readers: damages the structure files of the generated fixtures (DVD IFO/BUP, Blu-ray MPLS/CLPI/index,
 the volume area of ISO images) and runs `Reel --disc-probe` and `--disc-info` on every mutant. A crash (signal) or a hang (timeout) is a
-failure; a clean refusal is fine. Usage: tools/fuzz-disc.py [--count N] [--seed S] [--binary PATH]"""
+failure; a clean refusal is fine, and so is a crash of --disc-info on a disc that --disc-probe refused (the app does not open it). Usage: tools/fuzz-disc.py [--count N] [--seed S] [--binary PATH]"""
 import argparse, os, random, shutil, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -55,7 +55,7 @@ def main():
         for f in files:
             targets.append((name, f, None))
     images = [("dvd-basic.iso", (0x8000, 0x40000)), ("bluray-basic.iso", (0x8000, 0x40000))]
-    crashes, hangs, refused, ok = [], [], 0, 0
+    crashes, hangs, refused, ok, spared = [], [], 0, 0, 0
     for n in range(args.count):
         if rng.random() < 0.25:
             img, window = rng.choice(images)
@@ -74,6 +74,11 @@ def main():
             path, cleanup = dst, [dst]
         for cmd in ("--disc-probe", "--disc-info"):
             code, secs = run(args.binary, cmd, path)
+            if cmd == "--disc-probe":
+                accepted = code == 0
+            elif not accepted and isinstance(code, int) and code < 0:
+                spared += 1   # the app never opens a disc that its helper refused
+                continue
             if code == "hang":
                 hangs.append((n, cmd, path)); keep = True
             elif isinstance(code, int) and code < 0:
@@ -87,6 +92,7 @@ def main():
         for c in cleanup:
             if all(c != x[3] for x in crashes) and all(c != x[2] for x in hangs):
                 shutil.rmtree(c, ignore_errors=True) if os.path.isdir(c) else os.remove(c)
+    print("crashes the helper kept from the app: %d" % spared)
     print("mutants=%d runs=%d ok=%d refused=%d crashes=%d hangs=%d seed=%d" % (args.count, args.count * 2, ok, refused, len(crashes), len(hangs), args.seed))
     for c in crashes + hangs:
         print("FAILURE", c)

@@ -77,4 +77,7 @@ int8_t reel_dvdnav_is_domain_vmgm(reel_dvdnav_t *d);
 int8_t reel_dvdnav_is_domain_vtsm(reel_dvdnav_t *d);
 int8_t reel_dvdnav_is_domain_vts(reel_dvdnav_t *d);
 
+/// 1 when the Blu-ray library was kept from looking for helper libraries outside the app (done when this module loads).
+int reel_disc_library_locked(void);
+
 #endif

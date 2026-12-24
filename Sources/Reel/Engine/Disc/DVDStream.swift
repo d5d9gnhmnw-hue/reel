@@ -172,7 +172,7 @@ final class DVDStream: DiscStream {
     }
 
     private static func openNavigation(_ source: DiscSource) -> OpaquePointer? {
-        guard let handle = reel_dvdnav_open(source.root.path, reel_dvdnav_logger()) else { return nil }
+        guard let handle = reel_dvdnav_open(DVDBackupFiles.readablePath(source.root.path), reel_dvdnav_logger()) else { return nil }
         _ = reel_dvdnav_set_readahead_flag(handle, 1)
         _ = reel_dvdnav_set_PGC_positioning_flag(handle, 1)
         return handle

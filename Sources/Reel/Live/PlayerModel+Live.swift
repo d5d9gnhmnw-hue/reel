@@ -98,7 +98,7 @@ extension PlayerModel {
         formatter.dateFormat = "yyyy-MM-dd HH-mm-ss"
         let suffix = " \(formatter.string(from: date)).png"
         var cleaned = String(title.unicodeScalars.map { $0 == "/" || $0 == ":" || $0.properties.generalCategory == .control ? "-" : Character($0) }).trimmingCharacters(in: .whitespacesAndNewlines)
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
+        cleaned = ConvertNaming.withoutLeadingDots(cleaned)
         let room = max(1, 255 - suffix.utf8.count)
         while cleaned.utf8.count > room { cleaned.removeLast() }
         return (cleaned.isEmpty ? "Frame" : cleaned) + suffix

@@ -28,7 +28,7 @@ struct DLNARenderer: Identifiable, Equatable, Sendable {
 
     /// One M-SEARCH (only when the owner opened the DLNA part of the sheet), then each answer's description is read (small, bounded).
     static func discover(address: String = SSDP.multicastAddress, port: UInt16 = SSDP.port, seconds: Double = 3,
-                         fetch: @escaping @Sendable (URL) async throws -> Data = { try await StreamResolver.fetch($0, maxBytes: 262_144, timeout: 5) }) async -> [DLNARenderer] {
+                         fetch: @escaping @Sendable (URL) async throws -> Data = { try await StreamResolver.fetch($0, maxBytes: 262_144, timeout: 5, staysOnHost: true) }) async -> [DLNARenderer] {
         let answers = await Task.detached(priority: .userInitiated) { SSDP.search(target: target, address: address, port: port, seconds: seconds) }.value
         // Side by side: a device that answers the search and not the request holds up nobody else.
         var found: [DLNARenderer] = []

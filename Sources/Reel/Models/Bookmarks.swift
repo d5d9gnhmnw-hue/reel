@@ -323,7 +323,7 @@ enum BookmarkExport {
         if csv {
             var lines = ["Time,Seconds,Name"]
             for item in list {
-                let name = (item.name ?? "").replacingOccurrences(of: "\"", with: "\"\"")
+                let name = spreadsheetText(item.name ?? "").replacingOccurrences(of: "\"", with: "\"\"")
                 lines.append("\(TimeFormatting.clock(item.time, forceHours: true)),\(String(format: "%.3f", item.time)),\"\(name)\"")
             }
             return lines.joined(separator: "\n") + "\n"
@@ -335,6 +335,13 @@ enum BookmarkExport {
             lines.append("CHAPTER\(n)NAME=\(item.name ?? TimeFormatting.clock(item.time, forceHours: true))")
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// A name as a spreadsheet cell that is text and nothing else: a name can come from a chapter title inside a video, and a cell that begins like a
+    /// formula would be worked out by the spreadsheet that opens the file. An apostrophe in front is the spreadsheets' own sign for "this is text".
+    static func spreadsheetText(_ name: String) -> String {
+        guard let first = name.unicodeScalars.first, "=+-@\t\r".unicodeScalars.contains(first) else { return name }
+        return "'" + name
     }
 
     /// 00:42:10.000

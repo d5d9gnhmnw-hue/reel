@@ -41,6 +41,21 @@ while [ ${#queue[@]} -gt 0 ]; do
   fi
 done
 
+# libbluray looks for helper libraries (decryption, Java) in a shared folder outside the app as well. Reel bundles none and wants none from there
+# (Sources/CDisc/shim.c says why), so the bundled copy looks inside the app instead, where nothing of that name is. Same length, so nothing moves.
+for lib in "$FW"/libbluray*.dylib; do
+  [ -f "$lib" ] || continue
+  python3 - "$lib" <<'PY'
+import sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+old, new = b"\0/usr/local/lib/\0", b"\0@loader_path/x/\0"
+assert len(old) == len(new)
+if old in data:
+    open(path, "wb").write(data.replace(old, new))
+PY
+done
+
 # Rewrite ids and references.
 for lib in "$FW"/*.dylib; do
   name="$(basename "$lib")"

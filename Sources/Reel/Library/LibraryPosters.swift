@@ -10,6 +10,8 @@ import UniformTypeIdentifiers
 final class LibraryPosters: @unchecked Sendable {
     /// Longest side in pixels (a cell shows them 168 points wide).
     static let dimension = 360
+    /// Most pixels a film's picture may have to get a poster: twice 8K, as in the Finder previews.
+    static let maximumPixels = 7680 * 4320 * 2
     static let fileLimit = 6000
     static let byteLimit = 400 * 1_048_576
     static let concurrency = 2
@@ -86,6 +88,8 @@ final class LibraryPosters: @unchecked Sendable {
         guard !file.isDisc, let info = try? MediaProbe.probe(url) else { return Result() }
         let duration = info.duration > 0 ? info.duration : nil
         if Task.isCancelled { return Result(image: nil, duration: duration) }
+        // The Library shows files nobody has opened: one with a gigantic picture must not cost gigabytes of memory for a small poster.
+        if let video = info.primaryVideo, video.width * video.height > Self.maximumPixels { return Result(image: nil, duration: duration) }
         if ThumbnailProvider.isEligible(url: url, info: info) {
             let engine = EngineSelector.choose(for: info, mode: .automatic)
             let length = info.duration

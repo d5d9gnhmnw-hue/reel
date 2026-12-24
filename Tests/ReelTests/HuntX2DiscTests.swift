@@ -21,9 +21,11 @@ final class HuntX2DiscTests: XCTestCase {
         try reelSkipUnless(FileManager.default.fileExists(atPath: src.path), "disc fixture is missing")
         let copy = scratch.appendingPathComponent("disc")
         try FileManager.default.copyItem(at: src, to: copy)
-        let ifo = copy.appendingPathComponent("VIDEO_TS/VIDEO_TS.IFO")
-        let data = try Data(contentsOf: ifo)
-        try data.prefix(data.count / 3).write(to: ifo)
+        for name in ["VIDEO_TS.IFO", "VIDEO_TS.BUP"] {   // the copy too: a disc with a whole copy is read from it
+            let ifo = copy.appendingPathComponent("VIDEO_TS/\(name)")
+            let data = try Data(contentsOf: ifo)
+            try data.prefix(data.count / 3).write(to: ifo)
+        }
         DiscGuard.helperExecutable = helper
         let source = try XCTUnwrap(DiscDetector.detect(copy))
         XCTAssertEqual(source.origin, .folder)

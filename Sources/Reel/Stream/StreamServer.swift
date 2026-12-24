@@ -71,6 +71,9 @@ enum StreamServerError: LocalizedError {
 /// port, and answers only `StreamRouter`'s own names from `StreamStore`.
 final class StreamServer: @unchecked Sendable {
     static let maximumConnections = 24
+    /// How many of them one address may hold at a time before it has asked for the stream by its right name, so that a single device on the network
+    /// cannot take every place and keep the viewers out. Whoever knows the stream's address is a viewer and is not held to it.
+    static let maximumPerAddress = 8
     static let headTimeout: TimeInterval = 8
 
     let store: StreamStore
@@ -78,7 +81,7 @@ final class StreamServer: @unchecked Sendable {
     let token: String
     private let queue = DispatchQueue(label: "reel.stream.server")
     private var listener: NWListener?
-    private var connections: Set<ObjectIdentifier> = []
+    private var admission = StreamAdmission<ObjectIdentifier>(total: StreamServer.maximumConnections, perAddress: StreamServer.maximumPerAddress)
     private var live: [ObjectIdentifier: NWConnection] = [:]
     private let lock = NSLock()
     private(set) var port: UInt16 = 0
@@ -132,7 +135,8 @@ final class StreamServer: @unchecked Sendable {
             case .success:
                 self.host = host
                 self.port = candidate
-                lock.withLock { self.listener = listener }
+                // A stream for this Mac only is reached by this Mac's own programs, all from one address: there the share per address means nothing.
+                lock.withLock { self.listener = listener; self.admission.perAddress = Self.isLoopback(host) ? nil : Self.maximumPerAddress }
                 return
             case .failure(let error):
                 listener.cancel()
@@ -149,7 +153,7 @@ final class StreamServer: @unchecked Sendable {
     /// Closes the port and every connection. Safe to call twice.
     func stop() {
         let (listener, open) = lock.withLock { () -> (NWListener?, [NWConnection]) in
-            defer { self.listener = nil; self.live = [:]; self.connections = [] }
+            defer { self.listener = nil; self.live = [:]; self.admission.removeAll() }
             return (self.listener, Array(self.live.values))
         }
         listener?.newConnectionHandler = nil
@@ -161,21 +165,32 @@ final class StreamServer: @unchecked Sendable {
 
     private func accept(_ connection: NWConnection) {
         let id = ObjectIdentifier(connection)
+        let remote = Self.address(of: connection.endpoint)
         let admitted = lock.withLock { () -> Bool in
-            guard listener != nil, connections.count < Self.maximumConnections else { return false }
-            connections.insert(id)
+            guard listener != nil, admission.admit(id, from: remote) else { return false }
             live[id] = connection
             return true
         }
         guard admitted else { connection.cancel(); lock.withLock { refused += 1 }; return }
         connection.stateUpdateHandler = { [weak self, weak connection] state in
-            if case .cancelled = state, let self { self.lock.withLock { self.connections.remove(id); self.live[id] = nil } }
+            if case .cancelled = state, let self { self.lock.withLock { self.admission.release(id); self.live[id] = nil } }
             if case .failed = state { connection?.cancel() }
         }
         connection.start(queue: queue)
         let timeout = DispatchWorkItem { [weak connection] in connection?.cancel() }
         queue.asyncAfter(deadline: .now() + Self.headTimeout, execute: timeout)
         receiveHead(connection, buffer: Data(), timeout: timeout)
+    }
+
+    static func isLoopback(_ host: String) -> Bool { host.hasPrefix("127.") }
+
+    /// Tests reach the server over 127.0.0.1 only, where the share per address is off: this turns it on there.
+    func setPerAddressLimit(_ limit: Int?) { lock.withLock { admission.perAddress = limit } }
+
+    /// The address a connection comes from, without its port ("" when it has none to tell).
+    static func address(of endpoint: NWEndpoint) -> String {
+        if case .hostPort(let host, _) = endpoint { return "\(host)" }
+        return ""
     }
 
     private func receiveHead(_ connection: NWConnection, buffer: Data, timeout: DispatchWorkItem) {
@@ -198,6 +213,7 @@ final class StreamServer: @unchecked Sendable {
                 self.send(.plain(status), on: connection)
             case .request(let request):
                 timeout.cancel()
+                if StreamRouter.route(path: request.path, token: self.token) != nil { self.lock.withLock { self.admission.knowsTheAddress(ObjectIdentifier(connection)) } }
                 self.send(self.respond(to: request, from: connection), on: connection)
             }
         }
@@ -261,6 +277,50 @@ final class StreamServer: @unchecked Sendable {
             }
         })
     }
+}
+
+/// Who gets one of the server's places: a limited number in all, and of those a limited number per address for connections that have not yet asked for
+/// the stream by its right name.
+struct StreamAdmission<ID: Hashable> {
+    let total: Int
+    /// Nil: no share per address.
+    var perAddress: Int?
+    /// The address each place counts against; nil inside: against none.
+    private var holders: [ID: String?] = [:]
+    private var counts: [String: Int] = [:]
+
+    init(total: Int, perAddress: Int?) {
+        self.total = total
+        self.perAddress = perAddress
+    }
+
+    var count: Int { holders.count }
+
+    mutating func admit(_ id: ID, from address: String) -> Bool {
+        guard holders.index(forKey: id) == nil, holders.count < total else { return false }
+        if let perAddress, counts[address, default: 0] >= perAddress { return false }
+        holders[id] = address
+        counts[address, default: 0] += 1
+        return true
+    }
+
+    /// A connection that asked for the stream by its right name is a viewer: it keeps its place and no longer counts against its address.
+    mutating func knowsTheAddress(_ id: ID) {
+        guard let address = holders[id], let address else { return }
+        holders[id] = .some(nil)
+        giveBack(address)
+    }
+
+    mutating func release(_ id: ID) {
+        guard let address = holders.removeValue(forKey: id), let address else { return }
+        giveBack(address)
+    }
+
+    private mutating func giveBack(_ address: String) {
+        if let left = counts[address], left > 1 { counts[address] = left - 1 } else { counts[address] = nil }
+    }
+
+    mutating func removeAll() { holders = [:]; counts = [:] }
 }
 
 /// Lets exactly one caller through (a continuation must be resumed once).

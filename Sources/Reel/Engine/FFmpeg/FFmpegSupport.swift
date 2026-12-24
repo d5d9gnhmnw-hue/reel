@@ -18,12 +18,18 @@ struct FFmpegError: LocalizedError {
 enum FFmpeg {
     /// One-time setup: FFmpeg logs warnings and errors only.
     static let configure: Void = {
-        // The bundled OpenSSL looks for certificates where Homebrew keeps them, which a Mac without Homebrew does not have: it gets the file
-        // macOS ships. A value already set is left alone.
-        setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem", 0)
+        useTheSystemsCertificates()
         reel_configure_logging(AV_LOG_WARNING)
         LogStore.installFFmpegCapture()
     }()
+
+    /// The bundled OpenSSL looks for certificates where Homebrew keeps them: a Mac without Homebrew has nothing there, and on others the place is outside the
+    /// app, where other programs or accounts may write. It gets the file and the folder of macOS instead, which only the system writes. What the person set
+    /// themselves (a company's certificate, a server of their own) is left alone. Its settings file is switched off in CFFmpeg (shim.c).
+    static func useTheSystemsCertificates() {
+        setenv("SSL_CERT_FILE", "/etc/ssl/cert.pem", 0)
+        setenv("SSL_CERT_DIR", "/etc/ssl/certs", 0)
+    }
 
     static func message(for code: Int32) -> String {
         var buffer = [CChar](repeating: 0, count: 256)

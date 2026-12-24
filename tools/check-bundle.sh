@@ -48,6 +48,14 @@ for f in "$APP"/Contents/Frameworks/*; do
 done
 [ "$COUNT" -gt 0 ] && ok "$COUNT bundled libraries checked (signed, every reference resolves inside the bundle or the system)" || fail "no libraries in Contents/Frameworks"
 [ -n "$(ls "$APP"/Contents/Frameworks/libavfilter*.dylib 2>/dev/null)" ] && ok "libavfilter bundled (deinterlacing)" || fail "libavfilter is missing from Contents/Frameworks"
+# The Blu-ray library must not look for helper libraries in a shared folder outside the app (tools/bundle-dylibs.sh takes that out).
+OUTSIDE=0
+for f in "$APP"/Contents/Frameworks/libbluray*.dylib; do
+  [ -f "$f" ] || continue
+  N="$(LC_ALL=C grep -c -a '/usr/local/lib/' "$f" || true)"
+  [ "${N:-0}" -eq 0 ] || OUTSIDE=1
+done
+[ "$OUTSIDE" -eq 0 ] && ok "the Blu-ray library looks for helpers inside the app only" || fail "the Blu-ray library still looks for helper libraries in /usr/local/lib"
 MAINBAD="$(bad_refs "$APP/Contents/MacOS/Reel")"
 [ -z "$MAINBAD" ] && ok "main binary loads only system libraries and bundled ones" || fail "main binary references $(echo "$MAINBAD" | head -1)"
 

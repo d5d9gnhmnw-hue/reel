@@ -68,7 +68,8 @@ enum StreamResolver {
 
     /// A small bounded download for text the app parses itself (playlists, feeds, device descriptions). A longer answer is an error, or with
     /// `truncates` it is cut off at `maxBytes` and returned.
-    static func fetch(_ url: URL, maxBytes: Int = StreamResolver.maxBytes, timeout: TimeInterval = 10, extraHeaders: [String: String] = [:], method: String = "GET", body: Data? = nil, truncates: Bool = false) async throws -> Data {
+    static func fetch(_ url: URL, maxBytes: Int = StreamResolver.maxBytes, timeout: TimeInterval = 10, extraHeaders: [String: String] = [:], method: String = "GET", body: Data? = nil, truncates: Bool = false,
+                      staysOnHost: Bool = false) async throws -> Data {
         let scheme = NetworkSource.scheme(of: url)
         guard scheme == "http" || scheme == "https" else { throw Failure.notAllowed("Only web addresses can be read here") }
         let configuration = URLSessionConfiguration.ephemeral
@@ -76,7 +77,7 @@ enum StreamResolver {
         configuration.timeoutIntervalForResource = timeout * 1.5
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
-        let delegate = RedirectLimit()
+        let delegate = RedirectLimit(staysOnHost: staysOnHost)
         let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: NetworkSource.stripped(url))
@@ -112,6 +113,10 @@ enum StreamResolver {
     final class RedirectLimit: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0
+        /// For what a device on the network said about itself: it may move its pages, not send this Mac to another address.
+        private let staysOnHost: Bool
+        init(staysOnHost: Bool = false) { self.staysOnHost = staysOnHost }
+
         static func dropsLogin(from: URL?, to: URL?) -> Bool {
             from?.host?.lowercased() != to?.host?.lowercased() || from?.port != to?.port || (from?.scheme?.lowercased() == "https" && to?.scheme?.lowercased() != "https")
         }
@@ -119,6 +124,7 @@ enum StreamResolver {
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? {
             let n = lock.withLock { count += 1; return count }
             guard n <= 5, let scheme = request.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+            if staysOnHost, request.url?.host?.lowercased() != task.originalRequest?.url?.host?.lowercased() { return nil }
             var next = request
             // A login belongs to the server it was typed for, not to wherever that server sends the request.
             // Nor to the same server on another port, or without the encryption it was sent under.

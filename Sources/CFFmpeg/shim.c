@@ -284,3 +284,42 @@ void reel_rgb_to_yuv444_u16(const uint16_t *g, const uint16_t *b, const uint16_t
         uv[2 * i + 1] = (uint16_t)((int)values[2] << shift);
     }
 }
+
+// MARK: - The bundled TLS library stays inside the app
+
+// The TLS library that FFmpeg uses for https was built to read a configuration file from a folder of the Mac it was built on. That folder is outside the
+// app, and on some Macs other programs or other accounts can write to it; what such a file asks for would then happen inside Reel. Reel needs no
+// configuration file, so reading one is switched off here, when this module is loaded: before FFmpeg, and so before anything that could ask for it. The
+// library is looked up among the loaded ones because Reel links it only through FFmpeg; a build of FFmpeg without it has nothing to switch off.
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <string.h>
+static int reel_tls_library_state = 0;
+
+// The system has TLS libraries of its own with functions of the same names, so a lookup by name alone can answer with one of those. The one meant is
+// the library FFmpeg brought along: loaded from somewhere other than the system's folders, named libcrypto or libssl.
+void *reel_tls_library_symbol(const char *name) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *path = _dyld_get_image_name(i);
+        if (!path || !strncmp(path, "/usr/lib/", 9) || !strncmp(path, "/System/", 8)) continue;
+        const char *file = strrchr(path, '/');
+        file = file ? file + 1 : path;
+        if (strncmp(file, "libcrypto.", 10) && strncmp(file, "libssl.", 7)) continue;
+        void *library = dlopen(path, RTLD_LAZY | RTLD_NOLOAD);
+        if (!library) continue;
+        void *symbol = dlsym(library, name);
+        dlclose(library);
+        if (symbol) return symbol;
+    }
+    return NULL;
+}
+
+__attribute__((constructor)) static void reel_tls_library_lockdown(void) {
+    int (*initialize)(uint64_t, const void *) = (int (*)(uint64_t, const void *))reel_tls_library_symbol("OPENSSL_init_crypto");
+    if (!initialize) return;
+    // 0x80: OPENSSL_INIT_NO_LOAD_CONFIG. The library decides once; later requests to load a configuration find the decision made.
+    reel_tls_library_state = initialize(0x80, NULL) == 1 ? 1 : -1;
+}
+
+int reel_tls_library_locked(void) { return reel_tls_library_state; }

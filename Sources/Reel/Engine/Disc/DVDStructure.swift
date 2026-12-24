@@ -24,7 +24,7 @@ final class DVDStructure {
     init(path: String) throws {
         self.path = path
         _ = DVDLogging.installed
-        guard let r = DVDOpen2(nil, reel_dvdread_logger(), path) else {
+        guard let r = DVDOpen2(nil, reel_dvdread_logger(), DVDBackupFiles.readablePath(path)) else {
             throw Failure(message: DiscLog.shared.lastError ?? "it has no DVD-Video structure")
         }
         reader = r

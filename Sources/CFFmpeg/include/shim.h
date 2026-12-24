@@ -129,6 +129,11 @@ void reel_limited_file_close(AVIOContext **io, ReelLimitedFile *handle);
 /// Installs a quiet log level (warnings only) once.
 void reel_configure_logging(int level);
 
+/// 1 when the bundled TLS library was told never to read a configuration file (done when this module loads), 0 when this FFmpeg has no such library, -1 when it refused.
+int reel_tls_library_locked(void);
+/// A function of the TLS library FFmpeg brought along (never one of the system's libraries of the same name); NULL when there is none.
+void *reel_tls_library_symbol(const char *name);
+
 // MARK: - Projection and 3D tags (Reel/Engine/Projection)
 
 #include <libavutil/spherical.h>

@@ -196,8 +196,9 @@ final class MediaConverter: @unchecked Sendable {
         if !FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
             throw ConvertError.failed("The folder \(folder.lastPathComponent) is gone, so the new file could not be saved.")
         }
-        if FileManager.default.fileExists(atPath: destination.path) {
-            if replaceable != .nothing, replaceable == .now(destination) {
+        // A link that leads nowhere holds the name too, and is not a file anybody agreed to replace.
+        if ConvertNaming.isTaken(destination) {
+            if replaceable != .nothing, replaceable == .now(destination), FileManager.default.fileExists(atPath: destination.path) {
                 _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp, backupItemName: nil, options: [])
                 return destination
             }

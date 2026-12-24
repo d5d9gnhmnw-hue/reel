@@ -392,19 +392,53 @@ enum ConvertNaming {
         let safe = sanitized(base)
         var candidate = folder.appendingPathComponent(safe).appendingPathExtension(ext)
         var n = 2
-        while FileManager.default.fileExists(atPath: candidate.path) {
+        while isTaken(candidate) {
             candidate = folder.appendingPathComponent("\(safe) \(n)").appendingPathExtension(ext)
             n += 1
         }
         return candidate
     }
 
+    /// True when the folder has an entry of this name, whatever it is. A link counts by itself, also one that leads nowhere: a writer that opens the
+    /// name would otherwise write wherever the link points.
+    static func isTaken(_ url: URL) -> Bool {
+        var entry = stat()
+        return lstat(url.path, &entry) == 0
+    }
+
+    /// How long a name made here may be, counted as the file system counts (a file name ends at 255): room is left for " part 02", a number, the
+    /// extension and the hidden name a conversion writes under. 120 characters are usually far less; Korean ones, or one made of hundreds of marks, are not.
+    static let nameUnits = 200
+
+    /// The first `characters` of a name, fewer when they come to more than `units` for the file system: it counts a letter with its accents, or a
+    /// Korean syllable, as the parts it is made of (é is two, 각 is three).
+    static func fitting(_ name: String, characters: Int, units: Int) -> String {
+        var out = "", left = units
+        for character in name.prefix(characters) {
+            left -= String(character).decomposedStringWithCanonicalMapping.utf16.count
+            if left < 0 { break }
+            out.append(character)
+        }
+        return out
+    }
+
+    /// A name without the dots and spaces in front: a dot there hides the file. Looked at code by code, because a dot with a mark on it is another
+    /// character to Swift and still a dot to the file system; marks left without a letter go too.
+    static func withoutLeadingDots(_ name: String) -> String {
+        let codes = name.unicodeScalars
+        let start = codes.firstIndex { code in
+            !(code == "." || code.properties.isWhitespace || code.properties.generalCategory == .nonspacingMark || code.properties.generalCategory == .enclosingMark)
+        }
+        return String(codes[(start ?? codes.endIndex)...])
+    }
+
+    /// A title (of a video, a station, a playlist entry: text from outside) as a file name. No folder separators, control characters or direction
+    /// marks; no dot in front, which would hide the file; never longer than a file name may be.
     static func sanitized(_ name: String) -> String {
         let bad = CharacterSet(charactersIn: "/:\\\0").union(.controlCharacters)
-        let cleaned = name.components(separatedBy: bad).joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
-        let limited = String(cleaned.prefix(120))
-        return limited.isEmpty || limited == "." || limited == ".." ? "Untitled" : limited
+        let cleaned = withoutLeadingDots(name.components(separatedBy: bad).joined(separator: " "))
+        let limited = fitting(cleaned, characters: 120, units: nameUnits).trimmingCharacters(in: .whitespaces)
+        return limited.isEmpty ? "Untitled" : limited
     }
 
     /// A recording's name: "Station 2026-12-17 at 14.05.33" (colons are not allowed in file names on a Mac).
@@ -414,7 +448,8 @@ enum ConvertNaming {
         f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
         // A long title is cut before the date is added: names end at 120 characters, and without its date every recording of that video would ask for
         // the same name. 88 leaves room for " part 02" as well.
-        return "\(sanitized(String(sanitized(title).prefix(88)))) \(f.string(from: date))"
+        // Counted as the file system does too: 160 for the title leaves room for the date and " part 02".
+        return "\(sanitized(fitting(sanitized(title), characters: 88, units: 160))) \(f.string(from: date))"
     }
 
     /// True when both names reach the same file (symbolic links, ../ and case on this volume included).

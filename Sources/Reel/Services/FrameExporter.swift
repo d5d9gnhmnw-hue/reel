@@ -114,8 +114,7 @@ enum FrameExporter {
             scalar == "/" || scalar == ":" || scalar.properties.generalCategory == .control || CharacterSet.newlines.contains(scalar) || isDirectionOverride(scalar) ? "-" : Character(scalar)
         }).trimmingCharacters(in: .whitespacesAndNewlines)
         // A leading dot would make a hidden file.
-        while cleaned.hasPrefix(".") { cleaned.removeFirst() }
-        cleaned = cleaned.trimmingCharacters(in: .whitespaces)
+        cleaned = ConvertNaming.withoutLeadingDots(cleaned)
         // File names top out at 255 bytes; cut the title (on a character boundary), never the timecode or extension.
         let room = max(1, 255 - suffix.utf8.count)
         while cleaned.utf8.count > room { cleaned.removeLast() }

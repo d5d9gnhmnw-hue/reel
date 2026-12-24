@@ -22,6 +22,8 @@ enum DiscReport {
 
     /// The helper process: parse the structure, print what was found. A crash or a hang here is caught by the parent.
     static func probe(_ url: URL) -> Never {
+        // A crash of the libraries ends only this process, and quietly: otherwise macOS opens a "Problem Report for Reel" while Reel runs on.
+        for signal in [SIGABRT, SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGFPE] { Darwin.signal(signal) { _ in _exit(70) } }
         guard var source = DiscDetector.detect(url) else { print("{\"titles\":0}"); exit(0) }
         var report = DiscProbeReport(kind: source.kind, label: nil, titles: 0)
         if source.kind == nil, let found = DiscDetector.classify(image: source.root) {
@@ -33,7 +35,10 @@ enum DiscReport {
         case .dvd:
             if let structure = try? DVDStructure(path: source.root.path) { report.titles = structure.titles().count }
         case .bluray:
-            if let bd = bd_open(source.root.path, nil) {
+            // A protected disc is not looked into (BlurayDisc): it passes as a disc here, and opening it says in plain words why it does not play.
+            if BlurayDisc.isProtected(root: source.root.path) {
+                report.titles = 1
+            } else if let bd = try? BlurayDisc.open(source.root.path) {
                 report.titles = BlurayStream.listTitles(bd).count
                 bd_close(bd)
             }

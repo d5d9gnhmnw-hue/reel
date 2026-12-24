@@ -126,7 +126,7 @@ enum ContentDirectory {
     // MARK: Client
 
     static func describe(_ response: SSDP.Response) async throws -> Device {
-        let data = try await StreamResolver.fetch(response.location, maxBytes: 262_144, timeout: 5)
+        let data = try await StreamResolver.fetch(response.location, maxBytes: 262_144, timeout: 5, staysOnHost: true)
         guard let device = device(from: data, location: response.location) else { throw StreamResolver.Failure.notAllowed("This device does not offer a media library") }
         return device
     }
@@ -142,7 +142,7 @@ enum ContentDirectory {
             do {
                 let data = try await StreamResolver.fetch(device.controlURL, maxBytes: 2_097_152, timeout: 8,
                                                           extraHeaders: ["SOAPACTION": "\"\(serviceType)#Browse\"", "Content-Type": "text/xml; charset=\"utf-8\""],
-                                                          method: "POST", body: browseBody(objectID: objectID, start: start, count: pageSize))
+                                                          method: "POST", body: browseBody(objectID: objectID, start: start, count: pageSize), staysOnHost: true)
                 guard let parsed = parseBrowse(data, device: device.location) else { throw StreamResolver.Failure.notAllowed("The server's answer could not be read") }
                 page = parsed
             } catch {

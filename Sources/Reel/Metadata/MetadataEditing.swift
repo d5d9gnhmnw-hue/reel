@@ -78,6 +78,11 @@ struct CoverPicture: Equatable {
         return width <= maximumPixels / height
     }
 
+    /// The same limit for a picture the system has read the header of (nothing is unpacked until it is drawn).
+    static func withinPixelLimit(_ image: NSImage) -> Bool {
+        image.representations.allSatisfy { $0.pixelsHigh <= 0 || $0.pixelsWide <= maximumPixels / $0.pixelsHigh }
+    }
+
     /// JPEG and PNG pass through as they are; any other picture the system can read (HEIC, TIFF, GIF …) becomes a JPEG.
     static func make(from data: Data) -> CoverPicture? {
         guard data.count <= maximumBytes, withinPixelLimit(data), let rep = NSBitmapImageRep(data: data), rep.pixelsWide > 0, rep.pixelsHigh > 0 else { return nil }

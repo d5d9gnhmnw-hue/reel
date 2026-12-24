@@ -38,10 +38,9 @@ final class BlurayStream: DiscStream {
     init(source: DiscSource, playlist requested: Int?) throws {
         _ = Self.loggerInstalled
         self.source = source
-        guard let handle = bd_open(source.root.path, nil) else {
-            throw DiscError.damaged(DiscLog.shared.lastError ?? "libbluray could not open it")
-        }
-        // Protected discs: refuse before anything is read. Reel carries no AACS or BD+ code and never looks for any.
+        // Protected discs are refused in there, before libbluray sees them: Reel carries no AACS or BD+ code and never looks for any.
+        let handle = try BlurayDisc.open(source.root.path)
+        // (Once more, by what libbluray found: the folder may have changed in between.)
         if let info = bd_get_disc_info(handle) {
             if info.pointee.aacs_detected != 0 || info.pointee.bdplus_detected != 0 {
                 bd_close(handle)

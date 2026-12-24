@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 1.0.11 — 2026-12-24
+
+- Fixed: A DVD folder or disc whose main index file is cut short or cannot be read now plays from the copy that every DVD brings along. Reel refused such a disc before.
+- Fixed: Opening a damaged disc no longer makes macOS show a problem report for Reel while Reel is still running.
+- Fixed: Opening a Blu-ray folder or disc image never loads anything into Reel that is not part of the app. Copy-protected discs are refused as before.
+- Fixed: Secure (https) streams rely only on what comes with Reel and macOS, whatever else is installed on the Mac.
+- Fixed: A device on your network could freeze Reel or make it use gigabytes of memory by sending an oversized picture to Browse Network. Such pictures are now left out.
+- Fixed: A song or film with a gigantic picture or cover inside no longer makes Reel use gigabytes of memory in the Library, Media Info, or Edit Details. Ordinary covers look the same.
+- Fixed: One device on your network can no longer take every connection of a stream or a cast and keep your TV or other viewers out.
+- Fixed: When Reel looks for TVs and media libraries on your network, a device can no longer send it on to another address.
+- Fixed: Recordings and saved pictures of a video or station whose title begins with a dot are no longer hidden files.
+- Fixed: A recording with a very long title in Korean, or with many accents, starts now. Its file name is shortened.
+- Fixed: A recording is never written to another place through a link that leads nowhere, and a finished conversion is no longer lost when its name belongs to such a link.
+- Changed: Bookmarks exported as a spreadsheet file keep names that begin with =, +, - or @ as plain text, with an apostrophe in front.
+
 ## 1.0.10 — 2026-12-24
 
 - Fixed: Choosing a recent stream whose address holds a secret, such as a token, no longer freezes the window while macOS asks whether Reel may read it. Reel now asks only when you open the stream, not when you cancel.

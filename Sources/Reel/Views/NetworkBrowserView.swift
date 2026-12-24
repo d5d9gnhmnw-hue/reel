@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// File ▸ Open Other ▸ Browse Network…: media servers, other servers on this network, and shares mounted in Finder, in the language
@@ -233,16 +234,40 @@ struct RemoteArtwork: View {
     }
 }
 
+/// Pictures from devices on the network, for the rows of Browse Network. A device can send a small file that describes an enormous picture, so the
+/// dimensions are read first and only a thumbnail is ever unpacked: away from the main thread, one at a time.
 @MainActor
 final class ArtworkLoader {
     static let shared = ArtworkLoader()
     private let cache = NSCache<NSURL, NSImage>()
+    /// More pixels than any cover has. A picture that claims more is not unpacked at all.
+    nonisolated static let maxPixels = 16_000_000
+    /// The longest side kept, in pixels: a row shows 64 by 36 points.
+    nonisolated static let thumbnailSide = 256
+    private nonisolated static let decoding = DispatchQueue(label: "reel.network.artwork", qos: .utility)
+
+    init() { cache.countLimit = 400 }
 
     func image(for url: URL) async -> NSImage? {
         if let hit = cache.object(forKey: url as NSURL) { return hit }
-        guard let data = try? await StreamResolver.fetch(url, maxBytes: 524_288, timeout: 5), let image = NSImage(data: data) else { return nil }
+        guard let data = try? await StreamResolver.fetch(url, maxBytes: 524_288, timeout: 5) else { return nil }
+        let decoded: CGImage? = await withCheckedContinuation { done in Self.decoding.async { done.resume(returning: Self.decode(data)) } }
+        guard let decoded else { return nil }
+        if let hit = cache.object(forKey: url as NSURL) { return hit }   // the same picture, asked for by two rows at once
+        let image = NSImage(cgImage: decoded, size: NSSize(width: decoded.width, height: decoded.height))
         cache.setObject(image, forKey: url as NSURL)
         return image
+    }
+
+    /// The picture as a thumbnail of at most `thumbnailSide` pixels; nil for anything that is not a picture or claims more than `maxPixels`.
+    nonisolated static func decode(_ data: Data) -> CGImage? {
+        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary), CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue, let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              width > 0, height > 0, width <= maxPixels, height <= maxPixels, width * height <= maxPixels else { return nil }
+        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                        kCGImageSourceThumbnailMaxPixelSize: thumbnailSide, kCGImageSourceShouldCacheImmediately: true]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
 

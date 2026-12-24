@@ -119,7 +119,7 @@ enum DiscRouter {
         switch kind {
         case .dvd: return (try? DVDStructure(path: resolved.root.path))?.titles() ?? []
         case .bluray:
-            guard let bd = bd_open(resolved.root.path, nil) else { return [] }
+            guard let bd = try? BlurayDisc.open(resolved.root.path) else { return [] }
             defer { bd_close(bd) }
             return BlurayStream.listTitles(bd)
         }
