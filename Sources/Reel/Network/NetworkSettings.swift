@@ -117,6 +117,13 @@ final class CredentialVault: @unchecked Sendable {
         return stored
     }
 
+    /// This run's memory only, for the main thread: the Keychain may wait for the person.
+    func remembered(for url: URL) -> NetworkSource.Credentials? {
+        let origin = NetworkSource.origin(of: url)
+        lock.lock(); defer { lock.unlock() }
+        return memory[origin]
+    }
+
     func store(_ credentials: NetworkSource.Credentials, for url: URL, remember: Bool) {
         let origin = NetworkSource.origin(of: url)
         lock.lock(); memory[origin] = credentials; lock.unlock()

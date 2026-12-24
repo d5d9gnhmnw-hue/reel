@@ -124,6 +124,9 @@ final class WindowManager {
         }
     }
 
+    /// Counts From Clipboard: a second one, chosen while the first still waits for the text, replaces it.
+    var clipboardRound = 0
+
     /// Most windows one open or drop may create. More files than this go into one playlist instead, whatever the
     /// "Open several files as one playlist" setting says: nobody wants three hundred windows.
     static let maximumSeparateWindows = 10
@@ -499,7 +502,7 @@ final class WindowManager {
     }
 
     func showOpenURLSheet() {
-        OpenStreamSheet.ask(model: current) { [self] choice in
+        OpenStreamSheet.ask(clipboard: ClipboardText.general, model: current) { [self] choice in
             if choice.record {
                 Task { @MainActor in
                     if let why = await BackgroundRecordings.shared.start(choice.url) { BackgroundRecordings.shared.tell("Cannot record", why) }

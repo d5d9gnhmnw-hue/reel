@@ -78,6 +78,14 @@ fi
 if [ "$RC" -eq 0 ]; then
   echo "Executed $(( ${A:-0} + ${B:-0} )) tests, with 0 failures (${B:-0} of them one at a time: they can use the video encoder)"
 else
+  # All of the output stays in .build/last-failed-run, and the names come last: a test process that a signal ended says so in one line that has
+  # neither "failed" nor a line number, and it may leave no crash report.
+  rm -rf .build/last-failed-run && mkdir -p .build/last-failed-run && cp "$OUT"/* .build/last-failed-run/ || true
+  echo "Failed tests (all output: .build/last-failed-run):" >&2
+  cat "$OUT"/* | tr '\r' '\n' | sed -nE \
+    -e "s/^Test Case '-\[ReelTests\.([^ ]+) ([^]]+)\]' failed .*/  \1\/\2/p" \
+    -e "s/^.*error: Process .* -XCTest ReelTests\.([^ ]+) .* exited with (.*)/  \1 ended by itself: \2/p" \
+    -e "s/^HANG WATCHDOG: (.*nothing has moved.*)/  \1/p" | sort -u >&2 || true
   echo "Tests failed (exit $RC): ${A:-0} ran side by side, ${B:-0} one at a time" >&2
 fi
 exit $RC

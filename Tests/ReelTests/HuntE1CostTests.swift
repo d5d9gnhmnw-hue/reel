@@ -60,7 +60,9 @@ final class HuntE1PrereadTests: XCTestCase {
         text += "13\n00:00:29,000 --> 00:00:55,000\nlong one\n\n"
         try text.write(to: srt, atomically: true, encoding: .utf8)
         return try Fixtures.make("e1-subbed.mkv", ["-i", srt.path, "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:v", "libx264", "-preset", "ultrafast",
-                                                    "-pix_fmt", "yuv420p", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M", "-bufsize", "4M", "-x264-params", "nal-hrd=cbr", "-c:a", "aac", "-c:s", "srt"], seconds: 60)
+                                                    "-pix_fmt", "yuv420p", "-b:v", "8M", "-minrate", "8M", "-maxrate", "8M", "-bufsize", "4M", "-x264-params", "nal-hrd=cbr", "-c:a", "aac", "-c:s", "srt",
+                                                    // ffmpeg waits for every track; otherwise, now and then, it wrote the lines under the long one 15 s behind their pictures.
+                                                    "-max_interleave_delta", "0"], seconds: 60)
     }
 
     /// A text track: the read stops at the seek target, and the cues that are showing there are all found.

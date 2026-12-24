@@ -139,6 +139,7 @@ final class P8Server: @unchecked Sendable {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))   // inherited by every connection (HuntW9BrokenPipeTests)
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -157,8 +158,6 @@ final class P8Server: @unchecked Sendable {
             while true {
                 let peer = accept(fd, nil, nil)
                 guard peer >= 0 else { return }
-                var quiet: Int32 = 1
-                setsockopt(peer, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
                 Thread.detachNewThread { self?.serve(peer); close(peer) }
             }
         }

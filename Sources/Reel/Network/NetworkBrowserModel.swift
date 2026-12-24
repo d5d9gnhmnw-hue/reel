@@ -61,6 +61,8 @@ final class NetworkBrowserModel {
     private(set) var servers: [ContentDirectory.Device] = []
     private(set) var services: [Service] = []
     private(set) var volumes: [Volume] = []
+    /// The volumes have answered once: before that nobody knows whether there are any.
+    private(set) var hasListedVolumes = false
     private(set) var rows: [Row] = []
     private(set) var path: [Place] = [.top]
     private(set) var isSearching = false
@@ -78,6 +80,10 @@ final class NetworkBrowserModel {
     @ObservationIgnored var usesBonjour = true
     @ObservationIgnored var mounter: ShareMounter = NetFSShareMounter()
     private(set) var isMounting = false
+    /// The mounted network shares. A seam for the tests.
+    @ObservationIgnored var listVolumes: @Sendable () -> [Volume] = { NetworkBrowserModel.mountedShares() }
+    @ObservationIgnored private var volumeRound = 0
+    @ObservationIgnored private var mountRound = 0
 
     nonisolated static func discoverOnNetwork(_ token: IOInterruptToken) async -> [ContentDirectory.Device] {
         let found = await Task.detached { SSDP.search(seconds: 3, cancel: token) }.value
@@ -170,10 +176,29 @@ final class NetworkBrowserModel {
         isLoading = false
     }
 
-    func refreshVolumes() {
+    /// Lists the shares in the background: the system asks each volume itself, and one whose server sleeps or is gone takes long. The last list
+    /// stays until the new one is there; `then` runs when it is.
+    func refreshVolumes(then: (@MainActor ([Volume]) -> Void)? = nil) {
+        volumeRound += 1
+        let round = volumeRound, list = listVolumes
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = list()
+            Task { @MainActor in
+                guard let self else { return }
+                if round == self.volumeRound {   // a newer question has its own answer
+                    self.volumes = found
+                    self.hasListedVolumes = true
+                    if !found.isEmpty, self.message == Self.nothingFound { self.message = nil }
+                }
+                then?(found)
+            }
+        }
+    }
+
+    nonisolated static func mountedShares() -> [Volume] {
         let keys: [URLResourceKey] = [.volumeIsLocalKey, .volumeNameKey]
         let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
-        volumes = urls.compactMap { url in
+        return urls.compactMap { url in
             guard let values = try? url.resourceValues(forKeys: Set(keys)), values.volumeIsLocal == false else { return nil }
             return Volume(url: url, name: values.volumeName ?? url.lastPathComponent)
         }
@@ -353,15 +378,29 @@ final class NetworkBrowserModel {
         }
     }
 
-    func cancelMount() { mounter.cancel(); isMounting = false; message = nil }
+    func cancelMount() { mounter.cancel(); mountRound += 1; isMounting = false; message = nil }
 
     func mountFinished(_ outcome: ShareMountOutcome, name: String) {
+        if case .mounted(let urls) = outcome, let first = urls.first {
+            // Connecting lasts until the list with the share's name is there.
+            let round = mountRound
+            let show: @MainActor ([Volume]) -> Void = { [weak self] shares in
+                guard let self, round == self.mountRound else { return }
+                self.mountRound += 1
+                self.isMounting = false
+                self.message = nil
+                self.push(.volume(first, title: shares.first { $0.url.standardizedFileURL == first.standardizedFileURL }?.name ?? name))
+            }
+            refreshVolumes(then: show)
+            // Another share that does not answer must not keep this one: then it opens under the name it was found by.
+            Task { try? await Task.sleep(for: .seconds(2)); show([]) }
+            return
+        }
         isMounting = false
         refreshVolumes()
         switch outcome {
-        case .mounted(let urls):
+        case .mounted:
             message = nil
-            if let first = urls.first { push(.volume(first, title: volumes.first { $0.url.standardizedFileURL == first.standardizedFileURL }?.name ?? name)) }
         case .cancelled:
             message = "Sign-in to \(name) was canceled."
         case .failed(let why):

@@ -72,6 +72,9 @@ final class StubServer: @unchecked Sendable {
         guard listener >= 0 else { throw NSError(domain: "stub", code: 1) }
         var yes: Int32 = 1
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+        // On the listener, and every connection inherits it: on an accepted connection that was already reset macOS refuses it, and the next write
+        // would end the whole process without a word.
+        setsockopt(listener, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -123,8 +126,6 @@ final class StubServer: @unchecked Sendable {
             guard let server = box.server else { if client >= 0 { Darwin.close(client) }; return }
             server.lock.lock(); let done = server.stopping; server.lock.unlock()
             if client < 0 || done { if client >= 0 { Darwin.close(client) }; return }
-            var nosigpipe: Int32 = 1
-            setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, socklen_t(MemoryLayout<Int32>.size))
             server.lock.lock(); server.open.insert(client); server.handlersRunning += 1; server.lock.unlock()
             let t = Thread { server.serve(client) }
             t.name = "stub-conn"

@@ -30,18 +30,38 @@ enum OpenStreamSheet {
         var text: String { didSet { if text != oldValue { refresh() } } }
         private(set) var hint = ""
         private(set) var isWarning = false
-        @ObservationIgnored let recent = StreamHistory.shared.entries
+        @ObservationIgnored let recent: [String]
+        @ObservationIgnored fileprivate let history: StreamHistory
         @ObservationIgnored fileprivate weak var alert: ReelAlert?
+        @ObservationIgnored fileprivate weak var box: NSComboBox?
+        /// The entry whose hidden part was asked for and did not come.
+        @ObservationIgnored fileprivate var missing: String?
+        @ObservationIgnored fileprivate var isOver = false
 
-        fileprivate init(_ pasted: String?) {
-            text = pasted.flatMap { NetworkSource.looksLikeStream($0) ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : nil } ?? ""
+        fileprivate init(_ pasted: String?, history: StreamHistory) {
+            self.history = history
+            recent = history.entries
+            text = OpenStreamSheet.address(in: pasted) ?? ""
         }
 
-        /// The address as it opens, with the hidden part of a recent one.
-        var resolved: String { StreamHistory.shared.resolved(text) }
+        /// What the line under the box and the buttons go by. The Keychain is not asked for this: what is hidden in an entry of the list is kept
+        /// for it, so such an entry counts as complete. It is read when the address is opened.
+        fileprivate var judged: String {
+            let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let known = history.remembered(typed) { return known }
+            return typed != missing && recent.contains(typed) ? typed.replacingOccurrences(of: "=hidden", with: "=kept") : typed
+        }
+
+        /// The text of the clipboard, there later than the sheet: it goes into the box only if nothing is in it yet.
+        fileprivate func paste(_ clipboard: String?) {
+            guard !isOver, text.isEmpty, box?.stringValue.isEmpty ?? true, let address = OpenStreamSheet.address(in: clipboard) else { return }
+            box?.stringValue = address
+            if box?.currentEditor() != nil { box?.selectText(nil) }
+            text = address
+        }
 
         fileprivate func refresh() {
-            let result = OpenStreamSheet.hint(for: resolved)
+            let result = OpenStreamSheet.hint(for: judged)
             hint = result.message
             isWarning = !result.canOpen && !text.isEmpty
             for button in alert?.buttons ?? [] where button.title != "Cancel" { button.isEnabled = result.canOpen }
@@ -52,14 +72,15 @@ enum OpenStreamSheet {
     }
 
     /// The question, ready to be shown.
-    static func makeAlert(pasteboardText: String?) -> (alert: ReelAlert, entry: Entry) {
+    static func makeAlert(pasteboardText: String?, history: StreamHistory = .shared, missing: String? = nil) -> (alert: ReelAlert, entry: Entry) {
         let alert = ReelAlert()
         alert.messageText = "Open Network Stream"
         alert.informativeText = "Web video and audio, HLS, internet radio, RTSP cameras, FTP, multicast and playlists of stations."
         alert.addButton(withTitle: "Open")
         alert.addButton(withTitle: "Record in Background")
         alert.addButton(withTitle: "Cancel")
-        let entry = Entry(pasteboardText)
+        let entry = Entry(pasteboardText, history: history)
+        entry.missing = missing
         entry.alert = alert
         entry.refresh()
         alert.width = size.width
@@ -69,18 +90,42 @@ enum OpenStreamSheet {
 
     private static weak var open: ReelAlert?
 
+    /// The clipboard's text as the box takes it: only when it is an address.
+    static func address(in pasted: String?) -> String? {
+        pasted.flatMap { NetworkSource.looksLikeStream($0) ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : nil }
+    }
+
     /// Asks for an address, as a sheet of the player window in front, or in a window of its own when none is. `then` gets the address and whether it is to be
-    /// recorded in the background instead of played; it is not called on Cancel.
-    static func ask(pasteboardText: String? = NSPasteboard.general.string(forType: .string), model: PlayerModel?, then: @escaping (_ choice: (url: URL, record: Bool)) -> Void) {
+    /// recorded in the background instead of played; it is not called on Cancel. `clipboard` is asked in the background, the sheet waits 0.05 s for it at most.
+    static func ask(pasteboardText: String? = nil, clipboard: (@Sendable () -> String?)? = nil, history: StreamHistory = .shared, missing: String? = nil, model: PlayerModel?,
+                    then: @escaping (_ choice: (url: URL, record: Bool)) -> Void) {
         if let window = open?.window, window.isVisible { window.makeKeyAndOrderFront(nil); return }
-        let (alert, entry) = makeAlert(pasteboardText: pasteboardText)
+        // A clipboard that answers at once is in the box from the start. The short wait is also what keeps this thread away from the clipboard while its list of
+        // types is read: AppKit crashes when two threads do that at the same moment.
+        let reading = clipboard.map { ClipboardText($0) }, quick = reading?.now(within: 0.05)
+        let (alert, entry) = makeAlert(pasteboardText: pasteboardText ?? quick ?? nil, history: history, missing: missing)
         open = alert
         model?.isPresentingSheet = true
-        let finish: (NSApplication.ModalResponse) -> Void = { response in
+        if quick == nil { reading?.then { [weak entry] in entry?.paste($0) } }
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak model] response in
             model?.isPresentingSheet = false
-            let typed = entry.resolved
-            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn, hint(for: typed).canOpen, let url = NetworkSource.parse(typed) else { return }
-            then((url, response == .alertSecondButtonReturn))
+            entry.isOver = true
+            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn, hint(for: entry.judged).canOpen else { return }
+            let typed = entry.text.trimmingCharacters(in: .whitespacesAndNewlines), record = response == .alertSecondButtonReturn
+            if let full = history.remembered(typed) {
+                if let url = NetworkSource.parse(full), hint(for: full).canOpen { then((url, record)) }
+                return
+            }
+            // The hidden part has to come from the Keychain first. What is asked for meanwhile wins over this address.
+            let ticket = record ? nil : model?.presentRequest()
+            Task { @MainActor [weak model] in
+                let full = await history.reading(typed)
+                if let ticket { guard let model, model.isUnchanged(since: ticket) else { return } }
+                if let url = NetworkSource.parse(full), hint(for: full).canOpen { then((url, record)); return }
+                // Nothing is kept for it, or the answer was no: the sheet again, which now says that the hidden part is to be filled in.
+                // From the run loop: in a window of its own it would hold the main queue from inside this task.
+                RunLoop.main.perform(inModes: [.common]) { MainActor.assumeIsolated { ask(pasteboardText: typed, history: history, missing: typed, model: model, then: then) } }
+            }
         }
         if let window = host(for: model) { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
@@ -169,6 +214,7 @@ private struct StreamAddressBox: NSViewRepresentable {
         box.addItems(withObjectValues: entry.recent)
         box.stringValue = entry.text
         box.delegate = context.coordinator
+        entry.box = box
         box.setAccessibilityLabel("Stream address")
         box.setContentHuggingPriority(.defaultLow, for: .horizontal)
         box.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

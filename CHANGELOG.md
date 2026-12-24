@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 1.0.10 — 2026-12-24
+
+- Fixed: Choosing a recent stream whose address holds a secret, such as a token, no longer freezes the window while macOS asks whether Reel may read it. Reel now asks only when you open the stream, not when you cancel.
+- Fixed: Choosing or refreshing a private podcast no longer freezes the window while macOS asks whether Reel may read its address. Once you allow it, Reel does not ask again until you quit.
+- Fixed: After you refuse a saved server login, the sign-in window no longer asks macOS for it a second time.
+- Fixed: Open URL and From Clipboard no longer freeze the window when the clipboard is slow, for example when the address was copied on an iPhone.
+- Fixed: Browse Network no longer freezes when a mounted share's server is asleep or gone, and a share you just connected to opens even when another one does not answer.
+
 ## 1.0.9 — 2026-12-23
 
 - Added: A line under Interface HDR brightness in Settings says how bright your display draws the interface right now. The same number is in the playback statistics.

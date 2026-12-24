@@ -29,7 +29,8 @@ final class HuntX2StreamTests: XCTestCase {
     /// A raw blocking client socket to 127.0.0.1:port, small receive buffer, returns the fd.
     nonisolated static func connectRaw(port: UInt16, receiveBuffer: Int32 = 0) -> Int32 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        var rb = receiveBuffer
+        var rb = receiveBuffer, quiet: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
         if receiveBuffer > 0 { setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rb, socklen_t(MemoryLayout<Int32>.size)) }
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

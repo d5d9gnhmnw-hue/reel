@@ -19,6 +19,8 @@ struct NetworkPlayback {
     var isAwaitingRetry = false
     /// The newest playlist that was asked for and is still being fetched or read (only that one may open).
     var openRequest = 0
+    /// How many of these requests were answered and used.
+    var answeredRequests = 0
     /// How many opens Reel made by itself (the next file, a reconnect): they do not cancel what was asked for.
     var automaticLoads = 0
     /// While Reel opens something by itself: where the count of the opens stood when it began.
@@ -33,7 +35,7 @@ struct NetworkPlayback {
 extension PlayerModel {
     // MARK: - Requests that take a while
 
-    struct OpenTicket { var request: Int; var opens: Int }
+    struct OpenTicket { var request: Int; var opens: Int; var answered = 0 }
 
     /// For a playlist that must be fetched or read before it can open.
     func newOpenRequest() -> OpenTicket {
@@ -43,6 +45,15 @@ extension PlayerModel {
         return OpenTicket(request: networkPlayback.openRequest, opens: opensAskedFor)
     }
 
+    /// For a choice that is not known yet (the clipboard, the Keychain): unlike `newOpenRequest` it calls nothing off.
+    func presentRequest() -> OpenTicket { OpenTicket(request: networkPlayback.openRequest, opens: opensAskedFor, answered: networkPlayback.answeredRequests) }
+
+    /// Whether nothing was asked for or opened in this window since. A station or a list that was asked for before the ticket and opened meanwhile does
+    /// not count: the choice with the ticket is still the newer one.
+    func isUnchanged(since ticket: OpenTicket) -> Bool {
+        ticket.request == networkPlayback.openRequest && (ticket.opens == opensAskedFor || ticket.answered != networkPlayback.answeredRequests)
+    }
+
     /// How many opens the viewer asked for. While Reel opens something by itself, that open is not one of them yet.
     private var opensAskedFor: Int { (networkPlayback.opensBefore ?? loadGeneration) - networkPlayback.automaticLoads }
 
@@ -50,7 +61,9 @@ extension PlayerModel {
     func claimOpenRequest(_ ticket: OpenTicket) -> Bool {
         guard ticket.request == networkPlayback.openRequest else { return false }
         networkPlayback.isAwaitingList = false
-        return ticket.opens == opensAskedFor
+        guard ticket.opens == opensAskedFor else { return false }
+        networkPlayback.answeredRequests += 1
+        return true
     }
 
     /// For the opens nobody asked for just now.
@@ -196,14 +209,18 @@ extension PlayerModel {
 
     // MARK: Login
 
+    /// Where logins are looked up and kept. Replaced in tests.
+    static var logins = CredentialVault.shared
+
     func askForLogin(url: URL) {
-        let hadLogin = CredentialVault.shared.credentials(for: url) != nil
+        // The open that just failed has asked the Keychain, in the background; what it got is in memory.
+        let hadLogin = Self.logins.remembered(for: url) != nil
         let origin = NetworkSource.origin(of: url)
         failLoad("The server wants a user name and password")
         let result = NetworkLoginSheet.ask(host: url.host ?? origin, wrongBefore: hadLogin, window: windowController?.window, model: self) { [weak self] login, remember in
             guard let self else { return }
             guard let login else { return }
-            CredentialVault.shared.store(login, for: url, remember: remember)
+            Self.logins.store(login, for: url, remember: remember)
             self.open(url, autoplay: !self.pausedByViewer)
         }
         _ = result

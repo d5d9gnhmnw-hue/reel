@@ -285,6 +285,8 @@ extension HuntX2ConvertTests {
 extension HuntX2StreamTests {
     nonisolated static func connectListener() -> (fd: Int32, port: UInt16) {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var quiet: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &quiet, socklen_t(MemoryLayout<Int32>.size))
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); addr.sin_family = sa_family_t(AF_INET); addr.sin_port = 0
         addr.sin_addr.s_addr = inet_addr("127.0.0.1")

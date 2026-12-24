@@ -50,10 +50,72 @@ enum ClipboardOpen {
     }
 }
 
+/// The text on the clipboard, asked for away from the main thread: whoever put it there may give it only now (an iPhone through Universal
+/// Clipboard, a busy app), and macOS may ask the person first.
+final class ClipboardText: @unchecked Sendable {
+    static let general: @Sendable () -> String? = { NSPasteboard.general.string(forType: .string) }
+    private static let queue = DispatchQueue(label: "reel.clipboard", qos: .userInitiated)
+    private let done = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var answer: String??
+    private var waiting: (@MainActor (String?) -> Void)?
+
+    init(_ read: @escaping @Sendable () -> String?) {
+        Self.queue.async { [self] in
+            let text = read()
+            lock.lock(); answer = .some(text); let go = waiting; waiting = nil; lock.unlock()
+            done.signal()
+            if let go { Self.deliver(text, to: go) }
+        }
+    }
+
+    /// The answer, if it is there within `limit` (it nearly always is); otherwise nil.
+    func now(within limit: TimeInterval) -> String?? {
+        _ = done.wait(timeout: .now() + limit)
+        return lock.withLock { answer }
+    }
+
+    /// Calls `go` on the main thread once the answer is there.
+    func then(_ go: @escaping @MainActor (String?) -> Void) {
+        lock.lock()
+        guard let text = answer else { waiting = go; lock.unlock(); return }
+        lock.unlock()
+        Self.deliver(text, to: go)
+    }
+
+    /// As a block of the run loop, in every mode: the sheet may be a window of its own, run from inside a task.
+    private static func deliver(_ text: String?, to go: @escaping @MainActor (String?) -> Void) {
+        CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated { go(text) } }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
+    }
+}
+
 @MainActor
 extension WindowManager {
+    /// From Clipboard: the text is read in the background. When it takes its time, what is opened or asked for meanwhile wins.
+    func openFromClipboard(reading read: @escaping @Sendable () -> String? = ClipboardText.general) {
+        clipboardRound += 1
+        controllers.forEach { $0.model.clearFlash(symbol: "doc.on.clipboard") }   // the choice before this one is not waited for any more
+        let pending = ClipboardText(read)
+        if let text = pending.now(within: 0.05) { return openFromClipboard(text: text) }
+        let round = clipboardRound, front = current
+        let ticket = front?.presentRequest()
+        front?.flash(symbol: "doc.on.clipboard", text: "Reading the clipboard…", duration: 60)
+        pending.then { [weak self, weak front] text in
+            guard let self, round == self.clipboardRound else { return }
+            if let ticket {
+                guard let front else { return }
+                front.clearFlash(symbol: "doc.on.clipboard")
+                guard front.isUnchanged(since: ticket), self.controllers.contains(where: { $0.model === front }) else { return }
+            } else if self.current?.url != nil {
+                return
+            }
+            self.openFromClipboard(text: text)
+        }
+    }
+
     /// Opens what `ClipboardOpen` accepts; says why in an alert-free way (the window's flash line) when it will not.
-    func openFromClipboard(text: String? = NSPasteboard.general.string(forType: .string)) {
+    func openFromClipboard(text: String?) {
         let path = text.flatMap { OpenRequest.path(in: $0.trimmingCharacters(in: CharacterSet(charactersIn: "\"' \n"))) }
         guard let path else { return carryOut(ClipboardOpen.classify(text)) }
         let answer = DriveQuestions.ask(about: path) { () -> ClipboardOpen.Result in

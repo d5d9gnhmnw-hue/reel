@@ -133,7 +133,7 @@ struct NetworkBrowserView: View {
                     }
                 }
                 sectionTitle("Mounted Volumes")
-                if model.volumes.isEmpty { empty("No network shares are mounted in Finder") }
+                if model.volumes.isEmpty { empty(model.hasListedVolumes ? "No network shares are mounted in Finder" : "Looking…") }
                 ForEach(model.volumes) { volume in
                     line(symbol: "externaldrive.connected.to.line.below", title: volume.name, caption: volume.url.path, chevron: true)
                         .onTapGesture(count: 2) { model.enter(volume: volume) }

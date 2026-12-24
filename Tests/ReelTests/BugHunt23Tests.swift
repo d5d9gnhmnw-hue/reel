@@ -88,6 +88,7 @@ final class BugHunt23PrimerTests: XCTestCase {
             guard let data = try? Data(contentsOf: source) else { return }
             let fd = open(fifo.path, O_WRONLY)
             guard fd >= 0 else { return }
+            _ = fcntl(fd, F_SETNOSIGPIPE, 1)   // the player may let go of the pipe first
             data.withUnsafeBytes { raw in
                 var offset = 0
                 while offset < raw.count {

@@ -130,7 +130,12 @@ final class PodcastStore: @unchecked Sendable {
     private let secrets: CredentialVault.Persistent?
     private let lock = NSLock()
     private let key = "podcastSubscriptions"
-    private var memorySecrets: [String: String] = [:]
+    /// The private addresses written or read in this run, by subscription (without a Keychain, the only place they are).
+    private var known: [String: String] = [:]
+    /// How often one was written or forgotten: an answer that was asked for before that is not kept.
+    private var changes = 0
+    /// One reader at a time: a second one finds what the first was given instead of asking again.
+    private let reader = DispatchQueue(label: "reel.podcast.secrets", qos: .userInitiated)
 
     init(defaults: UserDefaults = StateIsolation.defaults, secrets: CredentialVault.Persistent?) {
         self.defaults = defaults
@@ -161,7 +166,9 @@ final class PodcastStore: @unchecked Sendable {
         var list = load()
         if secret {
             let login = NetworkSource.Credentials(user: url.absoluteString, password: "")
-            if let secrets { secrets.write(login, origin: "podcast:\(id)") } else { memorySecrets[id] = url.absoluteString }
+            secrets?.write(login, origin: "podcast:\(id)")
+            known[id] = url.absoluteString
+            changes += 1
         }
         var entry = list.first { $0.id == id } ?? PodcastSubscription(id: id, title: title, shownAddress: shown, address: secret ? nil : clean.absoluteString)
         entry.title = title
@@ -171,18 +178,32 @@ final class PodcastStore: @unchecked Sendable {
         return entry
     }
 
-    func address(of subscription: PodcastSubscription) -> URL? {
+    /// The address, if that takes no question to the Keychain.
+    func knownAddress(of subscription: PodcastSubscription) -> URL? {
         if let a = subscription.address { return URL(string: a) }
-        lock.lock(); defer { lock.unlock() }
-        if let secrets { return secrets.read(origin: "podcast:\(subscription.id)").flatMap { URL(string: $0.user) } }
-        return memorySecrets[subscription.id].flatMap { URL(string: $0) }
+        return lock.withLock { known[subscription.id] }.flatMap { URL(string: $0) }
+    }
+
+    /// May wait for the person: macOS asks before a new build reads a secret. The lock is not held while it does. A refusal is not remembered.
+    func address(of subscription: PodcastSubscription) -> URL? {
+        if let found = knownAddress(of: subscription) { return found }
+        let before = lock.withLock { changes }
+        guard let read = secrets?.read(origin: "podcast:\(subscription.id)")?.user else { return nil }
+        lock.withLock { if changes == before { known[subscription.id] = read } }
+        return URL(string: read)
+    }
+
+    /// `address`, away from the main thread.
+    func reading(_ subscription: PodcastSubscription) async -> URL? {
+        await withCheckedContinuation { done in reader.async { done.resume(returning: self.address(of: subscription)) } }
     }
 
     func unsubscribe(_ id: String) {
         lock.lock(); defer { lock.unlock() }
         save(load().filter { $0.id != id })
         secrets?.remove(origin: "podcast:\(id)")
-        memorySecrets[id] = nil
+        known[id] = nil
+        changes += 1
     }
 
     func setPlayed(_ played: Bool, episode: String, in id: String) {

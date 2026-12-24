@@ -38,20 +38,30 @@ final class PodcastModel {
         loadTask?.cancel()
         isLoading = false
         feed = nil
-        guard let subscription = selected, let url = store.address(of: subscription) else { message = nil; return }
-        load(url, subscription: subscription)
+        message = nil
+        if let selected { load(selected) }
     }
 
-    func refresh() { if let selected, let url = store.address(of: selected) { load(url, subscription: selected) } }
+    func refresh() { if let selected { load(selected) } }
 
-    private func load(_ saved: URL, subscription: PodcastSubscription) {
+    private func load(_ subscription: PodcastSubscription) {
         loadTask?.cancel()
         loadingID = subscription.id
         isLoading = true
-        message = nil
         // A login kept with the subscription goes back into this run's memory (the request carries it from there, never in the address).
-        let url = NetworkLogin.adopt(saved)
-        loadTask = Task { [weak self, fetch] in
+        let known = store.knownAddress(of: subscription).map { NetworkLogin.adopt($0) }
+        if known != nil { message = nil }
+        loadTask = Task { [weak self, fetch, store] in
+            var address = known
+            if address == nil {
+                // A private feed: macOS may ask before the Keychain hands the address out.
+                let saved = await store.reading(subscription)
+                guard !Task.isCancelled, let self else { return }
+                guard let saved else { self.isLoading = false; return }
+                self.message = nil
+                address = NetworkLogin.adopt(saved)
+            }
+            guard let url = address else { return }
             do {
                 let parsed = try await Self.read(try await fetch(url), base: url)
                 guard !Task.isCancelled, let self, self.selectedID == subscription.id else { return }

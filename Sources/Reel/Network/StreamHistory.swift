@@ -11,9 +11,13 @@ final class StreamHistory: @unchecked Sendable {
     private let secrets: TokenStore
     private let lock = NSLock()
     private let key = "recentStreams"
-    /// The secrets read or noted in this run, by redacted address: after an update macOS asks before it hands one out, and the Open URL sheet
-    /// needs it twice (when the entry is chosen and when it is opened).
+    /// The secrets read or noted in this run, by redacted address: after an update macOS asks before it hands one out, and
+    /// it should not have to ask again for the same address.
     private var known: [String: [String: String]] = [:]
+    /// How often the list was cleared: a secret that was asked for before that is not remembered.
+    private var clears = 0
+    /// One reader at a time: a second one finds what the first was given instead of asking again.
+    private let reader = DispatchQueue(label: "reel.stream.secrets", qos: .userInitiated)
 
     init(defaults: UserDefaults = StateIsolation.defaults, secrets: TokenStore = MemoryTokenStore()) {
         self.defaults = defaults
@@ -42,12 +46,13 @@ final class StreamHistory: @unchecked Sendable {
         defaults.set(Array(list.prefix(Self.limit)), forKey: key)
         // The secrets of this address (nothing is stored when it has none, and an old secret is not kept when the new address has none).
         let found = Self.secretValues(in: url)
+        let isStored = !found.isEmpty && known[shown] == found   // just read, or written before: macOS may ask before a write, too
         known[shown] = found.isEmpty ? nil : found
-        if found.isEmpty { secrets.remove(account: shown) } else { secrets.write(found, account: shown) }
+        if found.isEmpty { secrets.remove(account: shown) } else if !isStored { secrets.write(found, account: shown) }
     }
 
     func clear() {
-        lock.lock(); defaults.removeObject(forKey: key); known = [:]; lock.unlock()
+        lock.lock(); defaults.removeObject(forKey: key); known = [:]; clears += 1; lock.unlock()
         secrets.removeAll()
     }
 
@@ -65,12 +70,29 @@ final class StreamHistory: @unchecked Sendable {
     /// An entry of the list as an address to open: the secret values come back from the Keychain. An entry whose secret is not stored comes back
     /// as it is (still hidden), which `isComplete` says.
     func resolved(_ text: String) -> String {
-        guard !Self.isComplete(text), let url = URLComponents(string: text), let items = url.percentEncodedQueryItems else { return text }
+        guard !Self.isComplete(text) else { return text }
         let account = NetworkSource.redacted(text)
-        let stored = lock.withLock { known[account] } ?? secrets.read(account: account)
+        let (kept, before) = lock.withLock { (known[account], clears) }
+        let stored = kept ?? secrets.read(account: account)
         guard !stored.isEmpty else { return text }
-        lock.withLock { known[account] = stored }
-        var components = url
+        lock.withLock { if clears == before { known[account] = stored } }
+        return Self.filled(text, with: stored)
+    }
+
+    /// `resolved`, if that takes no question to the Keychain: the address is complete, or its secrets were read or noted in this run. Otherwise nil.
+    func remembered(_ text: String) -> String? {
+        guard !Self.isComplete(text) else { return text }
+        let account = NetworkSource.redacted(text)
+        return lock.withLock { known[account] }.map { Self.filled(text, with: $0) }
+    }
+
+    /// `resolved`, away from the main thread: after an update macOS asks the person before it hands a secret out, and waits for the answer.
+    func reading(_ text: String) async -> String {
+        await withCheckedContinuation { done in reader.async { done.resume(returning: self.resolved(text)) } }
+    }
+
+    private static func filled(_ text: String, with stored: [String: String]) -> String {
+        guard var components = URLComponents(string: text), let items = components.percentEncodedQueryItems else { return text }
         components.percentEncodedQueryItems = items.map { item in
             if item.value == "hidden", let value = stored[item.name] { return URLQueryItem(name: item.name, value: value) }
             return item
