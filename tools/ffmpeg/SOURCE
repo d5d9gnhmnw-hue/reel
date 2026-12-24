@@ -1,0 +1,3 @@
+# What tools/ffmpeg/build.sh builds (the two lines are read like a Homebrew formula's)
+  url "https://ffmpeg.org/releases/ffmpeg-9.0.3.tar.xz"
+  sha256 "ca9648b3add91f598ae8fecdddc18d8e58adc210efff22fd14a3ed39664aa7da"

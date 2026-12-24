@@ -3,12 +3,12 @@ import Foundation
 import PackageDescription
 
 // Demuxing and decoding of non-Apple formats come from FFmpeg (libavformat,
-// libavcodec, libavutil, libswresample, libswscale, libavfilter). The Homebrew build is used
-// as is; build-app.sh copies the dylibs into the app bundle. Override the
-// location with FFMPEG_PREFIX=/path when it lives elsewhere.
+// libavcodec, libavutil, libswresample, libswscale, libavfilter): Reel's own build in Vendor/ffmpeg
+// (tools/ffmpeg/build.sh), or Homebrew's when there is none; build-app.sh copies the dylibs into the
+// app bundle. Override the location with FFMPEG_PREFIX=/path when it lives elsewhere.
 let ffmpegPrefix: String = {
     if let p = ProcessInfo.processInfo.environment["FFMPEG_PREFIX"], !p.isEmpty { return p }
-    for candidate in ["/opt/homebrew/opt/ffmpeg", "/usr/local/opt/ffmpeg"]
+    for candidate in [Context.packageDirectory + "/Vendor/ffmpeg", "/opt/homebrew/opt/ffmpeg", "/usr/local/opt/ffmpeg"]
     where FileManager.default.fileExists(atPath: candidate + "/include/libavformat/avformat.h") {
         return candidate
     }
@@ -36,7 +36,9 @@ let package = Package(
             path: "Sources/CFFmpeg",
             cSettings: [.unsafeFlags(["-I\(ffmpegPrefix)/include"])],
             linkerSettings: [
-                .unsafeFlags(["-L\(ffmpegPrefix)/lib"]),
+                // The run path is for builds that run from here; tools/bundle-dylibs.sh takes it out of the app. The room in the
+                // header is for the longer names the libraries get there.
+                .unsafeFlags(["-L\(ffmpegPrefix)/lib", "-Xlinker", "-rpath", "-Xlinker", "\(ffmpegPrefix)/lib", "-Xlinker", "-headerpad_max_install_names"]),
                 .linkedLibrary("avformat"), .linkedLibrary("avcodec"), .linkedLibrary("avutil"),
                 .linkedLibrary("swresample"), .linkedLibrary("swscale"), .linkedLibrary("avfilter"),
             ]

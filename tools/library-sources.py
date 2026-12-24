@@ -6,7 +6,18 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lic
 import table  # noqa: E402
 
 
+def own_recipe(package):
+    """The folder with Reel's own build recipe and patches, when the package in the app was built with it."""
+    if package == "ffmpeg" and os.path.isfile(os.path.join(table.folder(package), "VERSION")):
+        return os.path.join(table.ROOT, "tools", "ffmpeg")
+    return None
+
+
 def formula(package):
+    own = own_recipe(package)
+    if own:
+        with open(os.path.join(own, "SOURCE"), encoding="utf-8") as handle:
+            return os.path.join(own, "SOURCE"), handle.read()
     path = os.path.join(table.brew_opt(), package, ".brew", package.split("@")[0] + ".rb")
     if not os.path.isfile(path):
         path = os.path.join(table.brew_opt(), package, ".brew", package + ".rb")
@@ -62,12 +73,18 @@ def main():
     wanted, by_hand = [], []
     for package in packages:
         path, text = formula(package)
-        shutil.copyfile(path, os.path.join(out, "recipes", os.path.basename(path)))
+        if own_recipe(package):
+            shutil.copytree(own_recipe(package), os.path.join(out, "recipes", package))
+        else:
+            shutil.copyfile(path, os.path.join(out, "recipes", os.path.basename(path)))
         url, checksum, revision = sources(text)
         if not url:
             sys.exit("error: no source address in " + path)
         lines.append("%s %s" % (package, table.version(package)))
         lines.append("  " + url)
+        if own_recipe(package):   # a change of the patches alone also changes this list, so that the sources are published again
+            with open(os.path.join(table.folder(package), "RECIPE"), encoding="utf-8") as handle:
+                lines.append("  built with recipes/%s (checksum %s)" % (package, handle.read().strip()))
         if checksum:
             lines.append("  sha256 " + checksum)
             wanted.append((package, addresses(text, url), checksum))

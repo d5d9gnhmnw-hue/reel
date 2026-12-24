@@ -726,6 +726,7 @@ final class LiveRecorder: @unchecked Sendable {
             guard let (pkt, r) = times.next({
                 guard let packet = Packet() else { return nil }
                 var code = av_read_frame(demuxer.context, packet.pointer)
+                if let network = demuxer.network { code = network.settled(code) }
                 if code >= 0, let stream = demuxer.context.pointee.streams[packet.streamIndex] {
                     if Demuxer.dropImpossibleTimes(packet.pointer, stream.pointee.time_base) { droppedTimes = true }
                     // Out of place, the pictures of the whole rest would be recorded in the wrong order. One without any time is left out later.

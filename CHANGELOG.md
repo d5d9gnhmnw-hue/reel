@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 1.0.13 — 2026-12-24
+
+- Changed: Reel now comes with its own build of FFmpeg, version 9.0.3, and with OpenSSL 4. FFmpeg 9.0.3 brings many corrections for damaged and unusual files.
+- Fixed: When a web server fails while you jump in a film, Reel reconnects and goes on where you wanted to be. Before, it could take this for the end of the film, forget your place, and open the next one.
+- Fixed: When a network drive stops answering, Reel says so and keeps your place. Before, some drives' answers counted as the end of the film.
+- Fixed: Films that should show only the forced subtitles sometimes showed the full ones.
+- Fixed: A web address with a manipulated stream list can no longer fill the memory of your Mac. Reel stops reading such a list and says that it cannot play it.
+- Fixed: A web server's cookies are no longer passed on to other servers that its stream leads to.
+- Fixed: Some live streams took more and more memory the longer they played. They no longer do.
+- Fixed: A song from a web server that does not say how long it is ends at its end. Before, it could start over.
+
 ## 1.0.12 — 2026-12-24
 
 - Changed: With Interface HDR brightness on, titles, file names, messages, and the labels in Settings are now as bright as the brightest symbols. Secondary text stays quieter.

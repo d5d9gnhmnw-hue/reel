@@ -15,11 +15,14 @@ for NAME in ReelThumbnail ReelPreview; do
   mkdir -p "$X/MacOS"
   cp "$BIN_DIR/$NAME" "$X/MacOS/$NAME"
   sed -e "s/@VERSION@/$VERSION/" -e "s/@BUILD@/$BUILD/" "Resources/QuickLook/$NAME-Info.plist" > "$X/Info.plist"
-  for ref in $(otool -L "$X/MacOS/$NAME" | tail -n +2 | awk '{print $1}' | grep -E '^(/opt/homebrew|/usr/local/(Cellar|opt|lib))' || true); do
+  for ref in $(otool -L "$X/MacOS/$NAME" | tail -n +2 | awk '{print $1}' | grep -E '^(/opt/homebrew|/usr/local/(Cellar|opt|lib)|@rpath/[^/]*\.dylib$)' || true); do
     base="$(basename "$ref")"
     [ -f "$APP/Contents/Frameworks/$base" ] || { echo "error: $base is not in the app's Frameworks" >&2; exit 1; }
-    install_name_tool -change "$ref" "@executable_path/../../../../Frameworks/$base" "$X/MacOS/$NAME" 2>/dev/null
+    install_name_tool -change "$ref" "@executable_path/../../../../Frameworks/$base" "$X/MacOS/$NAME" 2>/dev/null \
+      || { echo "error: $base could not be renamed in $NAME" >&2; exit 1; }
   done
-  if otool -L "$X/MacOS/$NAME" | grep -qE '/opt/homebrew|/usr/local'; then echo "error: $NAME still references Homebrew" >&2; exit 1; fi
+  tools/drop-rpaths.sh "$X/MacOS/$NAME"
+  LEFT="$(otool -L "$X/MacOS/$NAME" | grep -E '/opt/homebrew|/usr/local|@rpath/' || true)"
+  if [ -n "$LEFT" ]; then echo "error: $NAME still references libraries outside the app: $LEFT" >&2; exit 1; fi
 done
 echo "Quick Look extensions: $(ls "$APP/Contents/PlugIns" | tr '\n' ' ')"

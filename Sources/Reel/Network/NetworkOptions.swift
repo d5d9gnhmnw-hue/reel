@@ -69,6 +69,18 @@ extension Demuxer {
         session?.markCannotResume()
     }
 
+    /// A station or a broadcast (a transport stream without a length) that closes its connection in the ordinary way has not ended: FFmpeg asks for a new
+    /// one inside the read, so playing, recording and the rewind buffer go on. FFmpeg up to 9.0.1 did so for every answer without a length, also for a song,
+    /// which then began again; since 9.0.3 it takes such a close for the end unless it is told otherwise.
+    static func keepBroadcastConnected(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?) {
+        guard let session, let pb = context.pointee.pb, pb.pointee.seekable & AVIO_SEEKABLE_NORMAL == 0, context.pointee.duration <= 0,
+              avio_size(pb) <= 0 else { return }   // one that said its length ends there
+        let format = context.pointee.iformat?.pointee.name.map { String(cString: $0) }
+        guard session.isLive || format == "mpegts" else { return }
+        av_opt_set_int(pb, "reconnect_at_eof", 1, AV_OPT_SEARCH_CHILDREN)
+        session.markGoesOnAfterClose()
+    }
+
     /// Station name, genre and advertised bit rate from the Shoutcast/Icecast response headers, and the first title.
     static func readStationHeaders(_ context: UnsafeMutablePointer<AVFormatContext>, into session: NetworkSession?) {
         guard let session else { return }

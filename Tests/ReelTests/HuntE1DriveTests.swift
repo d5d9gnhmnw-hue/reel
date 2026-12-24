@@ -22,21 +22,23 @@ enum E1Containers {
     }
 }
 
-/// Stands in for the drive: once `dead`, every read and seek of the file answers EIO.
+/// Stands in for the drive: once `dead`, every read and seek of the file answers `code` (EIO).
 private enum DeadDrive {
     typealias Read = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<UInt8>?, Int32) -> Int32
     typealias Seek = @convention(c) (UnsafeMutableRawPointer?, Int64, Int32) -> Int64
     nonisolated(unsafe) static var read: Read?
     nonisolated(unsafe) static var seek: Seek?
     nonisolated(unsafe) static var dead = false
+    nonisolated(unsafe) static var code: Int32 = -5
 
-    static func pull(_ demuxer: Demuxer) {
+    static func pull(_ demuxer: Demuxer, code: Int32 = -5) {
+        DeadDrive.code = code
         let pb = demuxer.context.pointee.pb!
         read = pb.pointee.read_packet
         seek = pb.pointee.seek
         dead = true
-        pb.pointee.read_packet = { opaque, buffer, size in DeadDrive.dead ? -5 : DeadDrive.read!(opaque, buffer, size) }
-        pb.pointee.seek = { opaque, offset, whence in DeadDrive.dead ? -5 : DeadDrive.seek!(opaque, offset, whence) }
+        pb.pointee.read_packet = { opaque, buffer, size in DeadDrive.dead ? DeadDrive.code : DeadDrive.read!(opaque, buffer, size) }
+        pb.pointee.seek = { opaque, offset, whence in DeadDrive.dead ? Int64(DeadDrive.code) : DeadDrive.seek!(opaque, offset, whence) }
     }
 }
 
@@ -75,6 +77,24 @@ final class HuntE1DriveDemuxerTests: XCTestCase {
             if !ok { wrong.append(container.name) }
         }
         XCTAssertEqual(wrong, [], "these containers call a lost drive the end of the file")
+    }
+
+    /// A network share that goes away has other answers than a drive that is pulled: "timed out", "not connected", "stale". They are no end of the film either.
+    func testAShareThatTimesOutIsNeverTheEndOfTheFile() throws {
+        try reelSkipUnless(Fixtures.available, "Homebrew ffmpeg needed to build fixtures")
+        var wrong: [String] = []
+        for container in E1Containers.all where ["mkv", "mp4", "ts", "avi"].contains(container.name) {
+            let url = try E1Containers.make(container)
+            for code in [ETIMEDOUT, ENOTCONN, ESTALE, EHOSTDOWN, ENETDOWN, ECONNRESET, EAUTH] {
+                let demuxer = try Demuxer(url: url)
+                for _ in 0..<5 { _ = demuxer.readPacket() }
+                DeadDrive.pull(demuxer, code: -code)
+                defer { DeadDrive.dead = false }
+                let (first, later) = answers(of: demuxer)
+                if !([first] + later).allSatisfy({ $0 != nil && $0 != 0 && ResilienceWording.isDriveGone(code: $0!) }) { wrong.append("\(container.name) \(code)") }
+            }
+        }
+        XCTAssertEqual(wrong, [], "these answers of a share are called the end of the file")
     }
 
     /// A file that really is cut short still ends as before, with no drive message.

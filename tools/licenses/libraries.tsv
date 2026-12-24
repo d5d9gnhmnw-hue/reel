@@ -16,8 +16,10 @@ libmp3lame.	lame	LAME	LGPL-2.0-or-later	COPYING,LICENSE	yes
 libmpg123.	mpg123	mpg123	LGPL-2.1-only	COPYING	yes
 libintl.	gettext	gettext (libintl)	LGPL-2.1-or-later	./tools/licenses/LGPL-2.1.txt	yes
 liblzma.	xz	XZ Utils (liblzma)	0BSD	COPYING,COPYING.0BSD	no
-libcrypto.	openssl@3	OpenSSL (libcrypto)	Apache-2.0	LICENSE.txt	no
-libssl.	openssl@3	OpenSSL (libssl)	Apache-2.0	LICENSE.txt	no
+libcrypto.4.	openssl@4	OpenSSL (libcrypto)	Apache-2.0	LICENSE.txt	no
+libcrypto.3.	openssl@3	OpenSSL (libcrypto)	Apache-2.0	LICENSE.txt	no
+libssl.4.	openssl@4	OpenSSL (libssl)	Apache-2.0	LICENSE.txt	no
+libssl.3.	openssl@3	OpenSSL (libssl)	Apache-2.0	LICENSE.txt	no
 libdav1d.	dav1d	dav1d	BSD-2-Clause	COPYING	no
 libSvtAv1Enc.	svt-av1	SVT-AV1	BSD-3-Clause-Clear	LICENSE.md,LICENSE-BSD2.md	no
 libvpx.	libvpx	libvpx	BSD-3-Clause	LICENSE	no

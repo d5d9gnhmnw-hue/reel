@@ -2,6 +2,7 @@
 Reel.app/
 dist/
 Fixtures/
+Vendor/ffmpeg/
 .DS_Store
 *.xcodeproj
 .swiftpm/

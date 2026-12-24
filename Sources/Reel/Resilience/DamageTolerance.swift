@@ -150,8 +150,9 @@ enum ResilienceWording {
     static let soundOutputFailed = "The sound output stopped working, so this file cannot be played. Choose another output and open it again."
     static let soundStopped = "Sound stopped: the output is not working. Choose the audio track again to retry."
 
-    /// Read errors that mean the drive or share went away (EIO, ENXIO, ENODEV).
-    static func isDriveGone(code: Int32) -> Bool { code == -5 || code == -6 || code == -19 }
+    /// Read errors that mean the drive or share went away: no device, no network, no server, no answer in time, no login any more. Damage in a file never gives these.
+    static func isDriveGone(code: Int32) -> Bool { goneCodes.contains(-code) }
+    private static let goneCodes: Set<Int32> = [EIO, ENXIO, ENODEV, ENETDOWN, ENETUNREACH, ENETRESET, ECONNABORTED, ECONNRESET, ENOTCONN, ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH, ESTALE, EAUTH]
     static func isDriveGone(_ error: Error) -> Bool { (error as? PlainFailure)?.message == driveGone }
 }
 

@@ -18,11 +18,17 @@ final class HuntO1LimitTests: AdvO1Case {
         if let crc = file.kids(info).first, crc.id == 0xBF { let v = HuntO1RandomMatroskaTests.crc(Array(file.data[crc.end..<info.end])); file.data.replaceSubrange(crc.at..<crc.end, with: v) }
         try Data(file.data).write(to: url)
         print("O1 huge length: \((try? MediaProbe.probe(url).duration) ?? -1)")
-        let damaged = try Data(contentsOf: url)
+        let before = try packets(url)
         let outcome = edit(url, chapters: [ChapterEdit(start: 0, title: "A"), ChapterEdit(start: 1, title: "B")])
         print("O1 huge length: \(outcome)")
-        XCTAssertFalse(outcome.isSaved, "\(outcome)")
-        XCTAssertEqual(try Data(contentsOf: url), damaged)
+        // FFmpeg 9.0.3 takes an impossible length for an unknown one (9.0.1 passed it on, and Reel refused the edit): the chapters are saved, and every
+        // picture is still there with its time.
+        XCTAssertTrue(outcome.isSaved, "\(outcome)")
+        XCTAssertEqual(before.count, 20)
+        XCTAssertEqual("\(try packets(url))", "\(before)")
+        let chapters = try MediaProbe.probe(url).chapters
+        XCTAssertEqual(chapters.map(\.title), ["A", "B"])
+        XCTAssertEqual(chapters.map(\.start), [0, 1])
     }
 
     /// The time of the last cluster is damaged (the largest number).

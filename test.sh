@@ -15,6 +15,10 @@ if ! xcodebuild -version >/dev/null 2>&1; then
   export DEVELOPER_DIR="$XCODE/Contents/Developer"
 fi
 
+# The FFmpeg of the app, said aloud: SwiftPM remembers what Package.swift found the first time, also after Vendor/ffmpeg has come or gone.
+FFMPEG_PREFIX="$(tools/ffmpeg/prefix.sh)"
+export FFMPEG_PREFIX
+
 # The hardware video encoder is one device for the whole Mac. Tests that can use it (tools/encoder-tests.py reads them from
 # the test sources) run one after another, and in one copy of the project at a time (the lock file): several endless
 # encodes at once, ended by force, can make the system's encoder driver panic. Everything else runs beside them in

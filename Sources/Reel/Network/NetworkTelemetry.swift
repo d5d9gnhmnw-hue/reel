@@ -53,6 +53,16 @@ final class NetworkSession: @unchecked Sendable {
     private(set) var cannotResume = false
     func markCannotResume() { lock.lock(); cannotResume = true; lock.unlock() }
 
+    /// FFmpeg asks for a new connection when this source closes its connection (Demuxer.keepBroadcastConnected).
+    private var goesOnAfterClose = false
+    func markGoesOnAfterClose() { lock.lock(); goesOnAfterClose = true; lock.unlock() }
+    /// What a read came to: a broadcast that closed its connection and whose address is gone since (404) has ended, it did not fail.
+    func settled(_ result: Int32) -> Int32 {
+        guard result == NetworkError.notFound else { return result }
+        lock.lock(); defer { lock.unlock() }
+        return goesOnAfterClose ? REEL_AVERROR_EOF : result
+    }
+
     /// Radio, cameras and broadcasts: a source that ending means the connection dropped, not that a program finished.
     var isLive: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -181,7 +191,22 @@ enum ReconnectLog {
 
     private static func thread() -> UInt64 { var id: UInt64 = 0; pthread_threadid_np(nil, &id); return id }
 
-    static func bump() { lock.lock(); counts[thread(), default: 0] += 1; lock.unlock() }
+    /// Reads that are broken off when they connect too often, by thread.
+    nonisolated(unsafe) private static var breakable: [UInt64: IOInterruptToken] = [:]
+
+    static func bump() {
+        lock.lock(); defer { lock.unlock() }
+        let id = thread()
+        counts[id, default: 0] += 1
+        if counts[id, default: 0] >= ReconnectGovernor.limit { breakable[id]?.breakOff() }
+    }
+
+    /// Runs one read or jump that ends at the governor's limit: libavformat starts its tries over several times inside a single call, which took a minute and a half.
+    static func breakingOff<T>(_ token: IOInterruptToken, _ body: () -> T) -> T {
+        lock.withLock { breakable[thread()] = token }
+        defer { lock.withLock { breakable[thread()] = nil } }
+        return body()
+    }
 
     /// Reconnects counted on this thread since the last call.
     static func take() -> Int {

@@ -1,0 +1,154 @@
+--- a/libavformat/hls.c
++++ b/libavformat/hls.c
+@@ -57,6 +57,11 @@
+ #define MPEG_TIME_BASE_Q (AVRational){1, MPEG_TIME_BASE}
+ 
+ #define PACKED_AUDIO_FORMATS "aac,ac3,eac3,mp3"
++
++/* Reel: what all lists of one stream may hold together, and how many lists one stream may name. A compressed list of a few
++ * kilobytes can otherwise fill the memory. A day of two-second segments in twelve qualities needs about 150 MB. */
++#define MAX_LIST_MEMORY (512 * 1024 * 1024)
++#define MAX_LISTS 1000
+ 
+ /*
+  * An apple http stream consists of a playlist with media segment files,
+@@ -129,6 +134,7 @@
+     int64_t start_time_offset;
+     int n_segments;
+     struct segment **segments;
++    size_t list_memory; /* Reel: what the segments take, part of HLSContext.list_memory */
+     int needed;
+     int broken;
+     int64_t cur_seq_no;
+@@ -249,8 +255,22 @@
+     int seg_max_retry;
+     AVIOContext *playlist_pb;
+     HLSCryptoContext  crypto_ctx;
++    size_t list_memory; /* Reel: what all lists take, see MAX_LIST_MEMORY */
+ } HLSContext;
+ 
++/* Reel: counts one more entry of a list before it is kept; refuses it when the lists grow beyond all measure. */
++static int count_entry(HLSContext *c, struct playlist *pls, size_t size)
++{
++    if (size > MAX_LIST_MEMORY - c->list_memory || c->n_playlists > MAX_LISTS) {
++        av_log(c->ctx, AV_LOG_ERROR, "The playlist is too large\n");
++        return AVERROR_INVALIDDATA;
++    }
++    c->list_memory += size;
++    if (pls)
++        pls->list_memory += size;
++    return 0;
++}
++
+ static void free_segment_dynarray(struct segment **segments, int n_segments)
+ {
+     int i;
+@@ -266,6 +286,28 @@
+     free_segment_dynarray(pls->segments, pls->n_segments);
+     av_freep(&pls->segments);
+     pls->n_segments = 0;
++}
++
++/* Reel: lets go of what a list held before it was loaded again, also when that failed. Upstream keeps the old list after a failure,
++ * and every init section until the stream is closed, so that a live stream grows without end. The section in use stays. */
++static void free_previous_list(HLSContext *c, struct playlist *pls, struct segment **segments, int n_segments,
++                               int n_init_sections, size_t list_memory)
++{
++    int kept = 0;
++    free_segment_dynarray(segments, n_segments);
++    av_free(segments);
++    for (int i = 0; i < pls->n_init_sections; i++) {
++        struct segment *sec = pls->init_sections[i];
++        if (i >= n_init_sections || sec == pls->cur_init_section) {
++            pls->init_sections[kept++] = sec;
++        } else {
++            av_free(sec->key);
++            av_free(sec->url);
++            av_free(sec);
++        }
++    }
++    pls->n_init_sections = kept;
++    c->list_memory -= list_memory;
+ }
+ 
+ static void free_init_section_list(struct playlist *pls)
+@@ -837,6 +879,8 @@
+     int is_http = av_strstart(url, "http", NULL);
+     struct segment **prev_segments = NULL;
+     int prev_n_segments = 0;
++    int prev_n_init_sections = 0;
++    size_t prev_list_memory = 0;
+     int64_t prev_start_seq_no = -1;
+     int64_t start_time_offset = 0;
+     int time_offset_flag = 0;
+@@ -889,6 +933,9 @@
+         prev_n_segments = pls->n_segments;
+         pls->segments = NULL;
+         pls->n_segments = 0;
++        prev_n_init_sections = pls->n_init_sections;
++        prev_list_memory = pls->list_memory; /* still counted in c->list_memory until it is freed below */
++        pls->list_memory = 0;
+ 
+         pls->finished = 0;
+         pls->type = PLS_TYPE_UNSPECIFIED;
+@@ -928,6 +975,10 @@
+                 goto fail;
+             }
+             ff_parse_key_value(ptr, handle_rendition_args, &info);
++            ret = count_entry(c, NULL, sizeof(struct rendition) + 2 * sizeof(void *) +
++                                       (info.uri[0] ? sizeof(struct playlist) + sizeof(AVPacket) : 0));
++            if (ret < 0)
++                goto fail;
+             new_rendition(c, &info, url);
+         } else if (av_strstart(line, "#EXT-X-TARGETDURATION:", &ptr)) {
+             int64_t t;
+@@ -996,6 +1047,10 @@
+             } else {
+                 cur_init_section->key = NULL;
+             }
++            ret = count_entry(c, pls, sizeof(struct segment) + sizeof(void *) + strlen(cur_init_section->url) +
++                                      (cur_init_section->key ? strlen(cur_init_section->key) : 0));
++            if (ret < 0)
++                goto fail;
+ 
+         } else if (av_strstart(line, "#EXT-X-START:", &ptr)) {
+             const char *time_offset_value = NULL;
+@@ -1037,6 +1092,9 @@
+             continue;
+         } else if (line[0]) {
+             if (is_variant) {
++                ret = count_entry(c, NULL, sizeof(struct variant) + 2 * sizeof(void *) + sizeof(struct playlist) + sizeof(AVPacket));
++                if (ret < 0)
++                    goto fail;
+                 if (!new_variant(c, &variant_info, line, url)) {
+                     ret = AVERROR(ENOMEM);
+                     goto fail;
+@@ -1094,7 +1152,9 @@
+                     goto fail;
+                 }
+ 
+-                ret = test_segment(c->ctx, pls->ctx ? pls->ctx->iformat : NULL, pls, seg);
++                ret = count_entry(c, pls, sizeof(struct segment) + sizeof(void *) + strlen(seg->url) + (seg->key ? strlen(seg->key) : 0));
++                if (ret >= 0)
++                    ret = test_segment(c->ctx, pls->ctx ? pls->ctx->iformat : NULL, pls, seg);
+                 if (ret < 0) {
+                     av_free(seg->url);
+                     av_free(seg->key);
+@@ -1143,8 +1203,6 @@
+             av_log(c->ctx, AV_LOG_WARNING, "Media sequence changed unexpectedly: %"PRId64" -> %"PRId64"\n",
+                    prev_start_seq_no, pls->start_seq_no);
+         }
+-        free_segment_dynarray(prev_segments, prev_n_segments);
+-        av_freep(&prev_segments);
+     }
+     if (pls)
+         pls->last_load_time = av_gettime_relative();
+@@ -1171,6 +1229,8 @@
+     }
+ 
+ fail:
++    if (pls)
++        free_previous_list(c, pls, prev_segments, prev_n_segments, prev_n_init_sections, prev_list_memory);
+     av_free(new_url);
+     if (close_in)
+         ff_format_io_close(c->ctx, &in);

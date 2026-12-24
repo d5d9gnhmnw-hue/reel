@@ -12,7 +12,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ALLOW = ["Package.swift", "Sources", "Tests", "Resources", "Vendor", "tools", "docs/FEATURES.md", "build-app.sh", "package.sh",
          "test.sh", "README.md", "CHANGELOG.md", "LICENSE", ".gitignore"]
 REQUIRED = ["Package.swift", "Sources", "README.md", "LICENSE", "build-app.sh"]
-LEFT_OUT = {os.path.join("tools", "ship.sh")}  # installs into the maintainer's Applications folder
+# ship.sh installs into the maintainer's Applications folder; Vendor/ffmpeg is built from tools/ffmpeg.
+LEFT_OUT = {os.path.join("tools", "ship.sh"), os.path.join("Vendor", "ffmpeg")}
 
 
 def ignored(folder, names):

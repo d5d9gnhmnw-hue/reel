@@ -86,6 +86,10 @@ int reel_interrupt_load(const int *flag) {
     return __atomic_load_n(flag, __ATOMIC_RELAXED);
 }
 
+void reel_interrupt_mark(int *flag, int bits) { __atomic_fetch_or(flag, bits, __ATOMIC_ACQ_REL); }
+
+void reel_interrupt_unmark(int *flag, int bits) { __atomic_fetch_and(flag, ~bits, __ATOMIC_ACQ_REL); }
+
 // MARK: - Deinterlacing
 
 struct ReelDeinterlacer {

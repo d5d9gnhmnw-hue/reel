@@ -56,6 +56,14 @@ for f in "$APP"/Contents/Frameworks/libbluray*.dylib; do
   [ "${N:-0}" -eq 0 ] || OUTSIDE=1
 done
 [ "$OUTSIDE" -eq 0 ] && ok "the Blu-ray library looks for helpers inside the app only" || fail "the Blu-ray library still looks for helper libraries in /usr/local/lib"
+# Libraries are looked for inside the app only: no run path may lead out of it (into Homebrew or the project folder).
+RPATHS="$(for f in "$APP/Contents/MacOS/Reel" "$APP"/Contents/Frameworks/*.dylib "$APP"/Contents/PlugIns/*.appex/Contents/MacOS/*; do
+  [ -f "$f" ] && otool -l "$f" | sed -n '/LC_RPATH/,/ path /s/^ *path \([^@].*\) (offset [0-9]*)$/\1/p'; done | sort -u)"
+[ -z "$RPATHS" ] && ok "no run path leads out of the app" || fail "a run path leads out of the app: $(echo "$RPATHS" | head -1)"
+# Reel's own FFmpeg refuses endless stream lists (tools/ffmpeg/hls-limits.patch); another build does not.
+if LC_ALL=C grep -q -a 'The playlist is too large' "$APP"/Contents/Frameworks/libavformat.*.dylib; then ok "FFmpeg is Reel's own build"
+elif [ "${REEL_ANY_FFMPEG:-}" = "1" ]; then echo "  warning: this is not Reel's own FFmpeg (tools/ffmpeg/build.sh)"
+else fail "this is not Reel's own FFmpeg (tools/ffmpeg/build.sh; REEL_ANY_FFMPEG=1 accepts another one)"; fi
 MAINBAD="$(bad_refs "$APP/Contents/MacOS/Reel")"
 [ -z "$MAINBAD" ] && ok "main binary loads only system libraries and bundled ones" || fail "main binary references $(echo "$MAINBAD" | head -1)"
 

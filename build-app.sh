@@ -20,12 +20,14 @@ if ! xcodebuild -version >/dev/null 2>&1; then
 fi
 echo "▸ Using $(xcodebuild -version | head -1) at ${DEVELOPER_DIR:-$(xcode-select -p)}"
 
-FFMPEG_PREFIX="${FFMPEG_PREFIX:-/opt/homebrew/opt/ffmpeg}"
+# Reel's own FFmpeg (tools/ffmpeg/build.sh) when it is there, Homebrew's otherwise.
+FFMPEG_PREFIX="$(tools/ffmpeg/prefix.sh)"
 if [ ! -f "$FFMPEG_PREFIX/include/libavformat/avformat.h" ]; then
-  echo "error: FFmpeg not found at $FFMPEG_PREFIX (brew install ffmpeg, or set FFMPEG_PREFIX)." >&2
+  echo "error: FFmpeg not found at $FFMPEG_PREFIX (tools/ffmpeg/build.sh, or brew install ffmpeg, or set FFMPEG_PREFIX)." >&2
   exit 1
 fi
 export FFMPEG_PREFIX
+echo "▸ FFmpeg from $FFMPEG_PREFIX"
 
 CONFIG="${1:-release}"
 

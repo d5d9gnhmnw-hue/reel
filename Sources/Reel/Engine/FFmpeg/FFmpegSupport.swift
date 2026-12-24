@@ -170,9 +170,18 @@ final class IOInterruptToken: @unchecked Sendable {
 
     deinit { flag.deallocate() }
 
-    func cancel() { reel_interrupt_store(flag, 1) }
-    func reset() { reel_interrupt_store(flag, 0) }
-    var isCancelled: Bool { reel_interrupt_load(flag) != 0 }
+    func cancel() { reel_interrupt_mark(flag, 1) }
+    func reset() { reel_interrupt_unmark(flag, 1) }
+    var isCancelled: Bool { reel_interrupt_load(flag) & 1 != 0 }
+
+    /// Ends only the read that is running, which had to connect again too often (see `ReconnectLog`): nobody stopped the player.
+    func breakOff() { reel_interrupt_mark(flag, 2) }
+    /// Whether the read was broken off; the next one runs again.
+    func takeBreak() -> Bool {
+        guard reel_interrupt_load(flag) & 2 != 0 else { return false }
+        reel_interrupt_unmark(flag, 2)
+        return true
+    }
 }
 
 extension FFmpeg {

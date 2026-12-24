@@ -42,8 +42,8 @@ def main():
         if not matching:
             fail("%s is bundled but not in tools/licenses/libraries.tsv" % name)
         row = matching[0]
-        if name.endswith(".dylib") and not os.path.exists(os.path.join(table.brew_opt(), row["package"], "lib", name)):
-            fail("%s does not come from the Homebrew package %s named for it" % (name, row["package"]))
+        if name.endswith(".dylib") and not os.path.exists(os.path.join(table.folder(row["package"]), "lib", name)):
+            fail("%s does not come from the package %s named for it" % (name, row["package"]))
         used.append((row, name))
     for archive in table.static_libraries(os.path.join(table.ROOT, "Package.swift")):
         matching = [r for r in rows if r["match"] == "static:" + archive]
@@ -68,7 +68,7 @@ def main():
         numbers = []
         for file in row["files"]:
             own = row["package"] == "-" or file.startswith("./")
-            path = os.path.join(table.ROOT, file) if own else os.path.join(table.brew_opt(), row["package"], file)
+            path = os.path.join(table.ROOT, file) if own else os.path.join(table.folder(row["package"]), file)
             text = read(path)
             for index, (other, users) in enumerate(texts):
                 if other == text:

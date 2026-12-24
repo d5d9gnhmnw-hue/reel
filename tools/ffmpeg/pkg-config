@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+# The little of pkg-config that FFmpeg's configure asks for. Reads the .pc files of the libraries named in PKG_CONFIG_PATH; installs nothing.
+import os, re, sys
+DIRS = [d for d in os.environ.get("PKG_CONFIG_PATH", "").split(":") if d]
+def load(name):
+    for d in DIRS:
+        p = os.path.join(d, name + ".pc")
+        if os.path.isfile(p):
+            var, field = {"pcfiledir": d}, {}
+            for line in open(p):
+                line = line.split("#")[0].strip()
+                m = re.match(r"([\w.]+)\s*([=:])\s*(.*)", line)
+                if m: (var if m[2] == "=" else field)[m[1]] = m[3]
+            def ex(s, depth=0):
+                return s if depth > 20 or "${" not in s else ex(re.sub(r"\$\{([\w.]+)\}", lambda k: var.get(k[1], ""), s), depth + 1)
+            return {k: ex(v) for k, v in field.items()}, {k: ex(v) for k, v in var.items()}
+    return None
+def ver(s): return [int(x) for x in re.findall(r"\d+", s)]
+def ok(have, op, want):
+    a, b = ver(have), ver(want); n = max(len(a), len(b)); a += [0]*(n-len(a)); b += [0]*(n-len(b))
+    return {">=": a >= b, "<=": a <= b, "=": a == b, ">": a > b, "<": a < b, "!=": a != b}[op]
+def wants(text):
+    return re.findall(r"([\w.+-]+)(?:\s*(>=|<=|!=|=|<|>)\s*([\w.]+))?", text.replace(",", " "))
+flags = [a for a in sys.argv[1:] if a.startswith("--")]
+words = " ".join(a for a in sys.argv[1:] if not a.startswith("--"))
+if "--version" in flags: print("0.29.2"); sys.exit(0)
+seen, cflags, libs, first = [], [], [], None
+def visit(text, static):
+    global first
+    for name, op, want in wants(text):
+        if name in seen: continue
+        got = load(name)
+        if not got: sys.stderr.write("Package %s was not found\n" % name); sys.exit(1)
+        f, v = got
+        if op and not ok(f.get("Version", "0"), op, want): sys.stderr.write("%s is %s, wanted %s %s\n" % (name, f.get("Version"), op, want)); sys.exit(1)
+        seen.append(name); first = first or got
+        cflags.extend(f.get("Cflags", "").split()); libs.extend(f.get("Libs", "").split())
+        if static: libs.extend(f.get("Libs.private", "").split())
+        visit(f.get("Requires", ""), static)
+        if static: visit(f.get("Requires.private", ""), static)
+visit(words, "--static" in flags)
+for a in flags:
+    if a == "--modversion": print(first[0].get("Version", ""))
+    if a.startswith("--variable="): print(first[1].get(a.split("=", 1)[1], ""))
+out = []
+if any(a.startswith("--cflags") for a in flags): out += cflags
+if any(a.startswith("--libs") for a in flags): out += libs
+if out: print(" ".join(dict.fromkeys(out)))

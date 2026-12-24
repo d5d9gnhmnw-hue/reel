@@ -34,7 +34,11 @@ final class K6Server: @unchecked Sendable {
             let from = min(request.headers["range"].flatMap { Int($0.dropFirst(6).prefix { $0.isNumber }) } ?? 0, data.count - 1)
             connection.send("HTTP/1.1 206 Partial Content\r\nContent-Type: video/x-matroska\r\nAccept-Ranges: bytes\r\nContent-Length: \(data.count - from)\r\n"
                             + "Content-Range: bytes \(from)-\(data.count - 1)/\(data.count)\r\nConnection: close\r\n\r\n")
-            for at in stride(from: from, to: data.count, by: 32 << 10) { guard connection.send(data[at..<min(data.count, at + 32 << 10)]) else { break } }
+            for at in stride(from: from, to: data.count, by: 32 << 10) {
+                // Hanging up ends what is still being sent too: over that connection FFmpeg 9.0.3 plays on to the end, and nothing would have failed.
+                if case .hangsUp = self.lock.withLock({ self.answer }) { connection.drop(); return }
+                guard connection.send(data[at..<min(data.count, at + 32 << 10)]) else { break }
+            }
             connection.close()
         }
     }
@@ -151,7 +155,8 @@ final class HuntK6NetworkTests: XCTestCase {
         server.answers(.hangsUp)
         let pulse = K6.Pulse()
         e.seek(to: 50)
-        K6.spin(40) { !events.failures.isEmpty || events.ends > 0 }
+        // Usually 13 s. When the open connection goes silent too, FFmpeg waits for it twice (20 s each) between its tries: 55 s, and never longer (it was without an end).
+        K6.spin(75) { !events.failures.isEmpty || events.ends > 0 }
         let longest = pulse.stop()
         print("K6 failed seek: \(events.failures) ends \(events.ends) longest \(longest)")
         XCTAssertEqual(events.failures, [ResilienceWording.driveGone])

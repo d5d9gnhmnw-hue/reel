@@ -159,6 +159,8 @@ final class Demuxer {
         network?.noteOpened()
         Self.limitReconnectForFiniteUnseekable(opened, session: network)
         Self.readStationHeaders(opened, into: network)
+        Self.keepBroadcastConnected(opened, session: network)
+        if network != nil, let pb = opened.pointee.pb { serverFilmSize = avio_size(pb) }
         info = MediaProbe.info(from: opened, url: url)
         activeStreams = Set(0..<Int(opened.pointee.nb_streams))
         startOffsetSeconds = Self.startOffset(of: opened, local: url.isFileURL)
@@ -410,7 +412,11 @@ final class Demuxer {
 
     func readPacket() -> ReadResult {
         if let packet = pushedBack { pushedBack = nil; return .packet(packet) }
-        if let shift { return shift.next(interrupt: interrupt) }
+        if let shift {
+            let result = shift.next(interrupt: interrupt)
+            if case .failure(let code) = result, network?.settled(code) == REEL_AVERROR_EOF { return .endOfStream }
+            return result
+        }
         if relabel != nil { return readRelabeled() }
         while true {
             let result = readRaw()
@@ -451,13 +457,23 @@ final class Demuxer {
     private func readRaw() -> ReadResult {
         guard let packet = Packet() else { return .failure(-1) }
         Self.beforeRead?()
-        var r = av_read_frame(context, packet.pointer)
+        if serverCheck.lost || (serverCheck.jumpFailed && !jumpsAgain()) { return .failure(Self.connectionGaveUp) }
+        var r = breakable { av_read_frame(context, packet.pointer) }
+        if serverCheck.lost { network?.noteReconnects(ReconnectLog.take()); return .failure(Self.connectionGaveUp) }
         if r == REEL_AVERROR_EOF, let growth, growth.source.reviveIfGrown() {
             // The writer was only slow: the "end" was not final.
             Self.clearGrowthEOF(context)
             r = av_read_frame(context, packet.pointer)
         }
-        if let network, noteNetworkRead(network, result: r, packet: packet) { return .failure(Self.connectionGaveUp) }
+        if let network {
+            r = network.settled(r)
+            if noteNetworkRead(network, result: r, packet: packet) { serverCheck.lost = isFilmFromServer; return .failure(Self.connectionGaveUp) }
+            switch judge(r, packet) {
+            case .stands: break
+            case .lost: return .failure(Self.connectionGaveUp)
+            case .again: r = av_read_frame(context, packet.pointer); if r == 0 { serverCheck.noteRead(nil) }
+            }
+        }
         // The disc's synthetic one-byte packets (see DiscStreamBuilder) only exist to make FFmpeg list a stream.
         while r == 0, disc != nil, packet.pointer.pointee.size <= Int32(DiscStreamBuilder.syntheticPayloadSize) {
             av_packet_unref(packet.pointer)
@@ -481,6 +497,99 @@ final class Demuxer {
         }
         if r == REEL_AVERROR_EOF { return .endOfStream }
         return .failure(r)
+    }
+
+    // MARK: The end of a film from a server
+
+    /// What is known since the last jump about a film that a server sends.
+    private struct ServerCheck {
+        /// The server does not answer any more: nothing is read until the next jump.
+        var lost = false
+        /// The jump itself said that it failed; what is read now would come from the place before it.
+        var jumpFailed = false
+        /// Where the jump went, for doing it once more.
+        var target: Int64?
+        var hasRead = false
+        /// The newest time read, in seconds on the file's clock.
+        var newest = -Double.infinity
+        /// The reads since the last packet failed, and the server was asked about it.
+        var brokeOff = false, asked = false
+        var questions = 0
+        mutating func noteRead(_ time: Double?) { hasRead = true; brokeOff = false; asked = false; if let time { newest = max(newest, time) } }
+    }
+    private var serverCheck = ServerCheck()
+    /// The length of the film in bytes as the server said when it was opened: FFmpeg forgets it when a later request fails.
+    private var serverFilmSize: Int64 = 0
+    private enum Verdict { case stands, lost, again }
+
+    /// A film of known length that a server sends in pieces as asked for; nil for stations, broadcasts, stream lists and everything local.
+    private var filmFromServer: UnsafeMutablePointer<AVIOContext>? { isFilmFromServer ? context.pointee.pb : nil }
+    private lazy var isFilmFromServer: Bool = {
+        guard let network, disc == nil, shift == nil, growth == nil, !network.isLive, let pb = context.pointee.pb, pb.pointee.seekable & AVIO_SEEKABLE_NORMAL != 0,
+              context.pointee.duration > 0, serverFilmSize > 1 else { return false }
+        return !["hls", "dash"].contains(context.pointee.iformat?.pointee.name.map { String(cString: $0) } ?? "")
+    }()
+
+    /// A read or jump of a film from a server, which counts as lost when it had to connect again too often. Then the player opens the film once more, with waits.
+    private func breakable<T>(_ body: () -> T) -> T {
+        guard isFilmFromServer else { return body() }
+        let result = ReconnectLog.breakingOff(interrupt, body)
+        if interrupt.takeBreak() { serverCheck.lost = true }
+        return result
+    }
+
+    /// libavformat says "end of file" or "damaged" when a jump could not be made because the server hung up or answered with an error, and keeps no trace of it.
+    /// Taken for the end of the film, that erases the viewer's place and opens the next file. So an end before the film's last second is only
+    /// believed when the server still answers.
+    private func judge(_ result: Int32, _ packet: Packet) -> Verdict {
+        if result == 0 {
+            let stamp = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
+            serverCheck.noteRead(stamp != REEL_AV_NOPTS_VALUE ? FFmpeg.seconds(stamp, timeBase(packet.streamIndex)) : nil)
+            return .stands
+        }
+        guard result != REEL_AVERROR_EAGAIN, let pb = filmFromServer, !interrupt.isCancelled else { return .stands }
+        let ended = result == REEL_AVERROR_EOF
+        if pb.pointee.error != 0, pb.pointee.error != REEL_AVERROR_EOF { serverCheck.brokeOff = true }
+        if ended, serverCheck.hasRead, !serverCheck.brokeOff {
+            let length = Double(context.pointee.duration) / Double(AV_TIME_BASE) + startOffsetSeconds
+            if serverCheck.newest >= length - 1.5 || avio_tell(pb) >= serverFilmSize { return .stands }
+        }
+        // Once for a row of failed reads: a damaged film is not asked about at every packet.
+        if !ended, serverCheck.asked { return .stands }
+        serverCheck.asked = true
+        guard serverAnswers(pb) else {
+            if interrupt.isCancelled { return .stands }
+            serverCheck.lost = true
+            return .lost
+        }
+        // It answers again. What was missed while it did not is fetched by the player, which opens the film once more at its place.
+        if ended, serverCheck.brokeOff { serverCheck.lost = true; return .lost }
+        guard !serverCheck.hasRead, let target = serverCheck.target else { return .stands }
+        serverCheck.target = nil
+        return (try? seekAt(target)) != nil && (try? landOnKeyframe(target)) != nil ? .again : .stands
+    }
+
+    /// The jump of before failed: makes it once more when the server answers; false when it does not.
+    private func jumpsAgain() -> Bool {
+        serverCheck.jumpFailed = false
+        guard let pb = filmFromServer, let target = serverCheck.target else { return true }
+        serverCheck.target = nil
+        guard serverAnswers(pb) || interrupt.isCancelled else { serverCheck.lost = true; return false }
+        if (try? seekAt(target)) != nil { try? landOnKeyframe(target) }
+        return true
+    }
+
+    /// Asks the server for one byte far from the place that was read last (nearer ones may still be in the buffer), then goes back there.
+    private func serverAnswers(_ pb: UnsafeMutablePointer<AVIOContext>) -> Bool {
+        let size = serverFilmSize, place = avio_tell(pb)
+        guard serverCheck.questions < 50 else { return true }
+        serverCheck.questions += 1
+        clearStickyReadError()
+        guard avio_seek(pb, place > size / 2 ? 0 : size - 1, SEEK_SET) >= 0 else { return false }
+        _ = breakable { avio_r8(pb) }
+        guard !serverCheck.lost, pb.pointee.error == 0, pb.pointee.eof_reached == 0 else { return false }
+        _ = avio_seek(pb, place, SEEK_SET)
+        return true
     }
 
     // MARK: Ogg seek labels
@@ -742,6 +851,7 @@ final class Demuxer {
         awaitsLanding = nil
         lastTimes = [:]
         jumpedTo = startOffsetSeconds
+        serverCheck = ServerCheck()
         if let shift { _ = shift.seek(to: -.infinity); return }
         clearStickyReadError()
         if let disc { try seekDisc { disc.restart() }; return }
@@ -768,6 +878,7 @@ final class Demuxer {
         awaitsLanding = nil
         lastTimes = [:]
         jumpedTo = seconds + startOffsetSeconds
+        serverCheck = ServerCheck()
         if let shift {
             guard shift.seek(to: seconds) else { throw FFmpegError(-1, "Nothing is buffered yet") }
             return
@@ -799,7 +910,8 @@ final class Demuxer {
         readFragments(to: target)
         relabel = nil
         if isChainedAudioOgg { try chainedSeek(to: seconds + startOffsetSeconds); return }
-        try seekAt(target)
+        serverCheck.target = target
+        do { try seekAt(target) } catch { serverCheck.jumpFailed = filmFromServer != nil; throw error }
         try landOnKeyframe(target)
         beginRelabel()
         if dropsLeadingPictures, !isUnindexedStream { awaitsLanding = readVideoStream }
@@ -816,7 +928,8 @@ final class Demuxer {
     }
 
     private func seekAt(_ target: Int64) throws {
-        let r = avformat_seek_file(context, -1, Int64.min, target, target, AVSEEK_FLAG_BACKWARD)
+        let r = breakable { avformat_seek_file(context, -1, Int64.min, target, target, AVSEEK_FLAG_BACKWARD) }
+        if serverCheck.lost { throw FFmpegError(Self.connectionGaveUp, "Seek failed") }
         if r < 0 {
             // Some demuxers only implement the older entry point.
             try FFmpeg.check(av_seek_frame(context, -1, target, AVSEEK_FLAG_BACKWARD), "Seek failed")

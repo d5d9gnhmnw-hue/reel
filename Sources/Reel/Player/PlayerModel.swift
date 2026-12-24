@@ -1266,6 +1266,7 @@ final class PlayerModel: PlaybackEngineDelegate {
                     let decision = TrackMatching.decideAudio(remembered: carriedAudioChoice ?? rememberedForFile?.audio, preferred: preferences.preferredAudioLanguage,
                                                              candidates: cands, currentID: selectedAudioTrackID)
                     if case .select(let id) = decision { setAudioTrack(id, announce: false); refreshTracks() }
+                    else if carriedAudioChoice != nil || rememberedForFile?.audio != nil || !preferences.preferredAudioLanguage.isEmpty { pinShownTrack(audio: true) }
                 }
             }
         }
@@ -1288,6 +1289,8 @@ final class PlayerModel: PlaybackEngineDelegate {
                     // The engine already showed the forced track the rule would pick: say why it is there.
                     if let forcedPick, forcedPick.trackID == selectedEmbeddedSubtitleID, carriedSubtitleChoice == nil, rememberedForFile?.subtitle == nil { noteSubtitleWhy(forcedPick.trackID, forced: forcedPick) }
                     // Nothing is showing and the choice is Off: pin it so a late automatic selection by the engine cannot turn one on.
+                    let wanted = preferences.preferredSubtitleLanguage
+                    if (carriedSubtitleChoice ?? rememberedForFile?.subtitle) != nil || forcedPick != nil || !(wanted.isEmpty || wanted == "off") { pinShownTrack(audio: false) }
                     let wantsOff = (carriedSubtitleChoice ?? rememberedForFile?.subtitle).map { $0.kind == .off } ?? (preferences.preferredSubtitleLanguage == "off")
                     if wantsOff, selectedEmbeddedSubtitleID == nil { engine?.selectSubtitleTrack(nil) }
                 case .select(let id):
@@ -1309,6 +1312,13 @@ final class PlayerModel: PlaybackEngineDelegate {
             }
         }
         secondSubtitleSourcesChanged()
+    }
+
+    /// The track that shows is the one Reel would choose. The system player may only have come by it on the way: until somebody chooses, it goes on choosing by itself
+    /// for a moment after the file is ready, and the forced subtitles became the full ones.
+    private func pinShownTrack(audio: Bool) {
+        guard engineKind == .native, let engine, let id = audio ? engine.selectedAudioTrackID : engine.selectedSubtitleTrackID else { return }
+        if audio { engine.selectAudioTrack(id) } else { engine.selectSubtitleTrack(id) }
     }
 
     /// The subtitle choice of the last episode, when this file has none of its own and has an equivalent. False means nothing was carried

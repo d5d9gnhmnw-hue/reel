@@ -49,7 +49,7 @@ A copy you build yourself has no updater and asks nothing, unless you fill in `R
 ## Requirements
 
 - To run: macOS 27.0 or later on Apple silicon (Package.swift sets `.macOS(.v27)`).
-- To build: Xcode with the macOS 27 SDK (the scripts pick `/Applications/Xcode*.app` when `xcodebuild` is not already selected), python3, and Homebrew packages `ffmpeg`, `libdvdread`, `libdvdnav`, `libbluray` and `libudfread` (`brew install ffmpeg libdvdread libdvdnav libbluray libudfread`; override the locations with `FFMPEG_PREFIX` and `DISC_PREFIX`). The FFmpeg libraries and libbluray are copied into the app bundle, so the built app does not need Homebrew. Library versions are not pinned: a much newer Homebrew FFmpeg may need
+- To build: Xcode with the macOS 27 SDK (the scripts pick `/Applications/Xcode*.app` when `xcodebuild` is not already selected), python3, and Homebrew packages `ffmpeg`, `libdvdread`, `libdvdnav`, `libbluray` and `libudfread` (`brew install ffmpeg libdvdread libdvdnav libbluray libudfread`; override the locations with `FFMPEG_PREFIX` and `DISC_PREFIX`). Releases use Reel's own FFmpeg, version 9.0.3 with one patch: `tools/ffmpeg/build.sh --download` builds it into `Vendor/ffmpeg` in about a minute (it needs `brew install openssl@4` and the libraries that come with Homebrew's `ffmpeg`), and every later build uses it. Without it the Homebrew `ffmpeg` is used, and `build-app.sh` has to be told that this is meant: `REEL_ANY_FFMPEG=1 ./build-app.sh`. The FFmpeg libraries and libbluray are copied into the app bundle, so the built app does not need Homebrew. Library versions are not pinned: a much newer Homebrew FFmpeg may need
   changes, and a library that `tools/licenses/libraries.tsv` does not name stops the build.
 - Fixtures for the tests and the smoke script are made with the Homebrew `ffmpeg` command (nothing is downloaded).
 
@@ -306,7 +306,7 @@ What is stored, and where:
 ## Layout
 
 ```
-Sources/CFFmpeg            Clang module over Homebrew FFmpeg + tiny C shim
+Sources/CFFmpeg            Clang module over FFmpeg + tiny C shim
 Sources/CDisc              libdvdread / libdvdnav / libbluray bridge
 Sources/Reel/Engine        PlaybackEngine protocol, NativeEngine, HybridEngine, EngineSelector, audio stage, projection, discs
 Sources/Reel/Engine/FFmpeg Demuxer, MediaProbe, Video/Audio/SubtitleDecoder, queues

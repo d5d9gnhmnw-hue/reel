@@ -12,17 +12,24 @@ mkdir -p "$FW"
 # Homebrew paths referenced by a binary.
 deps() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -E '^(/opt/homebrew|/usr/local/(Cellar|opt|lib))' || true; }
 
-# Libraries that name a dependency @rpath/<lib> (brotli, from freetype) carry an rpath into Homebrew; find the file there.
-rpath_refs() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -E '^@rpath/' || true; }
+# Reel's own FFmpeg names its libraries @rpath/<lib>, and so do a few Homebrew libraries (brotli, from freetype). FFmpeg's folder comes first,
+# so that a Homebrew ffmpeg of another version is never taken.
+FFMPEG_LIB="${FFMPEG_PREFIX:-}/lib"
+rpath_refs() { otool -L "$1" | tail -n +2 | awk '{print $1}' | grep -E '^@rpath/[^/]*\.dylib$' || true; }
 rpath_source() {
   local name; name="$(basename "$1")"
-  for dir in /opt/homebrew/lib /opt/homebrew/opt/*/lib; do
+  for dir in "$FFMPEG_LIB" /opt/homebrew/lib /opt/homebrew/opt/*/lib; do
     if [ -f "$dir/$name" ]; then echo "$dir/$name"; return; fi
   done
 }
 
 queue=()
 while IFS= read -r d; do queue+=("$d"); done < <(deps "$BIN")
+for r in $(rpath_refs "$BIN"); do
+  found="$(rpath_source "$r")"
+  [ -n "$found" ] || { echo "error: $r not found (FFMPEG_PREFIX=${FFMPEG_PREFIX:-not set})" >&2; exit 1; }
+  queue+=("$found")
+done
 copied=()
 while [ ${#queue[@]} -gt 0 ]; do
   src="${queue[0]}"; queue=("${queue[@]:1}")
@@ -67,9 +74,10 @@ for lib in "$FW"/*.dylib; do
     install_name_tool -change "$ref" "@loader_path/$(basename "$ref")" "$lib" 2>/dev/null
   done
 done
-for ref in $(deps "$BIN"); do
+for ref in $(deps "$BIN") $(rpath_refs "$BIN"); do
   install_name_tool -change "$ref" "@executable_path/../Frameworks/$(basename "$ref")" "$BIN"
 done
+"$(dirname "$0")/drop-rpaths.sh" "$BIN" "$FW"/*.dylib
 
 remaining="$(deps "$BIN"; for lib in "$FW"/*.dylib; do deps "$lib"; done)"
 if [ -n "$remaining" ]; then

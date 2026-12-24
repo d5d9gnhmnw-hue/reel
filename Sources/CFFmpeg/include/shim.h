@@ -119,6 +119,9 @@ enum AVPixelFormat reel_get_format_videotoolbox(AVCodecContext *s, const enum AV
 int reel_interrupt_callback(void *opaque);
 void reel_interrupt_store(int *flag, int value);
 int reel_interrupt_load(const int *flag);
+/// Sets or clears single bits, without touching the others.
+void reel_interrupt_mark(int *flag, int bits);
+void reel_interrupt_unmark(int *flag, int bits);
 
 /// A local file that libavformat sees as ending at `limit` bytes: an AVI whose index is damaged is opened with the index cut off,
 /// which libavformat then treats like any AVI without an index (it reads the chunks in order and finds keyframes itself).
