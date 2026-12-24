@@ -13,14 +13,14 @@ struct NetworkSettingsPane: View {
                 Picker("Network cache", selection: $mode) {
                     ForEach(NetworkCacheMode.allCases) { Text($0.label).tag($0) }
                 }
-                .hdrControl()
+                .hdrControl(words: true)
                 .pickerStyle(.radioGroup)
                 .accessibilityLabel("Network cache")
                 Text(mode.explanation)
                     .font(.footnote)
                     .foregroundStyle(.hdrSecondary)
             } header: {
-                Text("Buffering").hdrControl()
+                Text("Buffering").hdrControl(words: true)
             } footer: {
                 Text("Applies to streams opened from now on.")
                     .foregroundStyle(.hdrSecondary)

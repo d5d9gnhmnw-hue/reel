@@ -27,17 +27,17 @@ struct AudioEffectsSettingsSection: View {
             Picker("Stereo widener", selection: $audio.effects.widener) {
                 ForEach(StereoWidth.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .hdrControl()
+            .hdrControl(words: true)
             .accessibilityLabel("Stereo widener")
             Picker("Headphone crossfeed", selection: $audio.effects.crossfeed) {
                 ForEach(CrossfeedLevel.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .hdrControl()
+            .hdrControl(words: true)
             .accessibilityLabel("Headphone crossfeed")
             Picker("Karaoke (center cut)", selection: $audio.effects.karaoke) {
                 ForEach(KaraokeAmount.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .hdrControl()
+            .hdrControl(words: true)
             .accessibilityLabel("Karaoke, center cut")
             Toggle("Compressor", isOn: Binding(get: { audio.effects.compressor.enabled }, set: { audio.effects.compressor.enabled = $0 }))
                 .accessibilityLabel("Compressor")
@@ -47,7 +47,7 @@ struct AudioEffectsSettingsSection: View {
                     ForEach(CompressorPreset.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                     Text("Custom").tag("custom")
                 }
-                .hdrControl()
+                .hdrControl(words: true)
                 .accessibilityLabel("Compressor preset")
             slider("Threshold", compressor.thresholdDB, CompressorSettings.thresholdRange, unit: "dB", digits: 0)
             slider("Ratio", compressor.ratio, CompressorSettings.ratioRange, unit: ": 1", digits: 1)
@@ -68,7 +68,7 @@ struct AudioEffectsSettingsSection: View {
         LabeledContent(title) {
             HStack(spacing: 10) {
                 Slider(value: value, in: range)
-                    .hdrControl()
+                    .hdrControl(words: true)
                     .frame(width: 180)
                     .disabled(!audio.effects.compressor.enabled)
                     .accessibilityLabel("Compressor \(title)")

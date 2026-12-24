@@ -61,6 +61,47 @@ final class HDRWholeInterfaceTests: XCTestCase {
         XCTAssertLessThan(gray.r, 0.3)
     }
 
+    /// The owner's wish (Dec 24 2026): ordinary text is as bright as a pure white mark, not the 85 % the system draws labels with. The quieter levels
+    /// stay quieter, and dark text on a light window stays as it is.
+    func testOrdinaryTextHasTheFullPeakAndQuieterTextStaysQuieter() throws {
+        for (strength, peak) in [(InterfaceHDRStrength.subtle, 1.6), (.bright, 2.5), (.maximum, 8)] {
+            var env = environment(resolve(strength, headroom: 8))
+            env.colorScheme = .dark
+            let text = linear(try XCTUnwrap(HDRForeground(level: .primary).boostedColor(in: env)), env)
+            XCTAssertEqual(text.r, peak, accuracy: 1e-3)
+            XCTAssertEqual(text.a, 1, accuracy: 1e-4, "\(strength)")
+            let second = linear(try XCTUnwrap(HDRForeground(level: .secondary).boostedColor(in: env)), env)
+            let third = linear(try XCTUnwrap(HDRForeground(level: .tertiary).boostedColor(in: env)), env)
+            XCTAssertLessThan(second.a, 0.7)
+            XCTAssertLessThan(third.a, second.a)
+            env.colorScheme = .light
+            let dark = linear(try XCTUnwrap(HDRForeground(level: .primary).boostedColor(in: env)), env)
+            XCTAssertEqual(dark.r, 0, accuracy: 1e-3)
+            XCTAssertLessThan(dark.a, 0.95, "dark text is not touched")
+        }
+    }
+
+    /// The color `Color.primary` is ordinary text too (the playlist's file names use it).
+    func testTheColorPrimaryIsOrdinaryTextToo() throws {
+        var env = environment(resolve(.maximum, headroom: 4))
+        env.colorScheme = .dark
+        let text = linear(try XCTUnwrap(HDRForeground(Color.primary).boostedColor(in: env)), env)
+        XCTAssertEqual(text.r, 4, accuracy: 1e-3)
+        XCTAssertEqual(text.a, 1, accuracy: 1e-4)
+    }
+
+    /// The measure used on every window: ordinary text at the full level is right, anything raised a second time is still noticed, at every level.
+    func testThePixelMeasureStillNoticesWhatIsRaisedTwice() {
+        func picture(_ lights: [Float]) -> HDR1Picture { HDR1Picture(width: lights.count, height: 1, pixels: lights.flatMap { [$0, $0, $0, 1] }) }
+        for gain in [Float(1.6), 2.5, 4, 8] {
+            let marks: [Float] = [0.5, 0.6, 0.69, 0.8, 1]
+            XCTAssertEqual(HDR1Comparison(off: picture(marks), on: picture(marks.map { $0 * gain }), gain: gain).over, 0)
+            XCTAssertEqual(HDR1Comparison(off: picture([0.69]), on: picture([gain]), gain: gain).over, 0, "ordinary text at the level itself")
+            XCTAssertEqual(HDR1Comparison(off: picture(marks), on: picture(marks.map { $0 * gain * gain }), gain: gain).over, marks.count, "raised twice at \(gain)")
+            XCTAssertEqual(HDR1Comparison(off: picture([0.69]), on: picture([gain * 1.4]), gain: gain).over, 1, "above the level itself")
+        }
+    }
+
     /// Subtle, Bright and Maximum draw white at their own peak, whatever else is going on. (Until 1.0.8 Subtle and Bright faded and went off with
     /// four system settings.)
     func testEachLevelDrawsWhiteAtItsPeak() throws {

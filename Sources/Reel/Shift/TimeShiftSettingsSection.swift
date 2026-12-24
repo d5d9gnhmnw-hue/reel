@@ -9,7 +9,7 @@ struct TimeShiftSettingsSection: View {
             Picker("Pause and rewind live streams", selection: $choice) {
                 ForEach(TimeShiftChoice.allCases) { Text($0.label).tag($0) }
             }
-            .hdrControl()
+            .hdrControl(words: true)
             .accessibilityLabel("Pause and rewind live streams")
             Text(choice == .off
                  ? "Live streams can only be watched as they arrive."
@@ -17,7 +17,7 @@ struct TimeShiftSettingsSection: View {
                 .font(.footnote)
                 .foregroundStyle(.hdrSecondary)
         } header: {
-            Text("Live Streams").hdrControl()
+            Text("Live Streams").hdrControl(words: true)
         } footer: {
             Text("Applies to streams opened from now on. Files, discs and streams with a known length are not buffered.")
                 .foregroundStyle(.hdrSecondary)

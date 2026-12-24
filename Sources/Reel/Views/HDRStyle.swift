@@ -32,6 +32,15 @@ struct HDRForeground: ShapeStyle {
         }
     }
 
+    /// Ordinary text. The system draws it, light on dark, as white at 85 %; raised, it gets the whole of the brightness the person chose.
+    private var isOrdinaryText: Bool {
+        switch base {
+        case .primary: true
+        case .color(let c): c == .primary
+        default: false
+        }
+    }
+
     /// The color that gets scaled.
     private var source: Color {
         switch base {
@@ -50,11 +59,15 @@ struct HDRForeground: ShapeStyle {
         // The accent color resolves to a gray in a disabled view, although the view draws it in color.
         var enabled = environment
         enabled.isEnabled = true
-        return hdr.boosted(source.resolve(in: enabled))
+        var color = source.resolve(in: enabled)
+        if isOrdinaryText, color.linearRed > 0.5 { color.opacity = 1 }
+        return hdr.boosted(color)
     }
 
     func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
         if let color = boostedColor(in: environment) { return AnyShapeStyle(color) }
+        // Inside a control that is raised as a whole: the control brings the brightness, the text only has to be white.
+        if environment.hdrRaisedAsAWhole, isOrdinaryText, source.resolve(in: environment).linearRed > 0.5 { return AnyShapeStyle(Color.white) }
         return plain
     }
 }

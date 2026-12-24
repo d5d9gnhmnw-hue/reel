@@ -14,14 +14,42 @@ import SwiftUI
 
 private struct HDRControl: ViewModifier {
     let inLightWindows: Bool
+    let words: Bool
     @Environment(\.hdrInterface) private var hdr
     @Environment(\.colorScheme) private var scheme
 
+    private var isRaised: Bool { hdr.isActive && (inLightWindows || scheme == .dark) }
+
     func body(content: Content) -> some View {
         content
+            .modifier(HDRWords(isOn: words))
             // Marks inside the control (a label's symbol, a tint) follow the factor, so they must not be raised a second time.
             .environment(\.hdrInterface, .off)
-            .colorMultiply(hdr.isActive && (inLightWindows || scheme == .dark) ? hdr.white() : .white)
+            .transformEnvironment(\.hdrRaisedAsAWhole) { $0 = $0 || isRaised }
+            .colorMultiply(isRaised ? hdr.white() : .white)
+    }
+}
+
+extension EnvironmentValues {
+    /// Inside a control that `hdrControl()` raises: its marks are drawn at normal white and multiplied afterward.
+    @Entry var hdrRaisedAsAWhole = false
+}
+
+/// The words of a control (a switch's label, a row's name, a form's heading) are ordinary text: the system draws them, light on dark, as white at 85 %,
+/// here they are white, so that they come out as bright as the text beside the control. Words of a control that is switched off stay as the system
+/// draws them. Only for controls whose words have no color of their own: a link or a plain button would lose it.
+private struct HDRWords: ViewModifier {
+    let isOn: Bool
+    @Environment(\.hdrRaisedAsAWhole) private var isRaised
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if isOn, isRaised, isEnabled, scheme == .dark {
+            content.foregroundStyle(Color.white, Color(nsColor: .secondaryLabelColor), Color(nsColor: .tertiaryLabelColor))
+        } else {
+            content
+        }
     }
 }
 
@@ -93,7 +121,7 @@ private struct HDRMenuStyle: MenuStyle {
 }
 
 private struct HDRToggleStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View { Toggle(configuration).hdrControl() }
+    func makeBody(configuration: Configuration) -> some View { Toggle(configuration).hdrControl(words: true) }
 }
 
 private struct HDRProgressStyle: ProgressViewStyle {
@@ -101,7 +129,9 @@ private struct HDRProgressStyle: ProgressViewStyle {
 }
 
 private struct HDRRowStyle: LabeledContentStyle {
-    func makeBody(configuration: Configuration) -> some View { LabeledContent(configuration).hdrControl() }
+    func makeBody(configuration: Configuration) -> some View {
+        LabeledContent { configuration.content } label: { configuration.label.modifier(HDRWords(isOn: true)) }.hdrControl()
+    }
 }
 
 struct HDRGlassButtonStyle: PrimitiveButtonStyle {
@@ -121,7 +151,8 @@ extension PrimitiveButtonStyle where Self == HDRGlassButtonStyle {
 extension View {
     /// Raises a control that the system draws to the brightness of the interface (see the file comment). `inLightWindows: false` is for a sidebar's
     /// headings, which are a solid gray: a brighter gray would vanish on a light background.
-    func hdrControl(inLightWindows: Bool = true) -> some View { modifier(HDRControl(inLightWindows: inLightWindows)) }
+    /// `words: true` gives the control's own words the whole brightness (see `HDRWords`).
+    func hdrControl(inLightWindows: Bool = true, words: Bool = false) -> some View { modifier(HDRControl(inLightWindows: inLightWindows, words: words)) }
 
     /// What every plain control in a window gets without being asked for (used by `reelHDREnvironment`).
     func hdrDefaults() -> some View {

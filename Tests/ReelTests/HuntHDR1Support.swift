@@ -46,7 +46,10 @@ struct HDR1Comparison {
                 let i = y * off.width + x, light = off.top(i)
                 guard light >= floor, !except.contains(where: { $0.contains(CGPoint(x: x, y: y)) }) else { continue }
                 marks += 1
-                if on.top(i) > 1.25 * gain * light + 0.1 { over += 1 }
+                // Ordinary text is drawn by the system as white at 85 % (0.69 of its light) and has the whole brightness with the interface on (the owner's
+                // wish, Dec 24 2026): up to 1.45 times its share, never above the level itself. Raised twice is 1.6 times its share or more.
+                let share = gain * light
+                if on.top(i) > 1.5 * share + 0.03 || (on.top(i) > 1.25 * share + 0.1 && on.top(i) > 1.03 * gain) { over += 1 }
                 if on.top(i) >= 0.8 * gain * light { raised += 1 } else { left.append(CGPoint(x: x, y: y)) }
             }
         }

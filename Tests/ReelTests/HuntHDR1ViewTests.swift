@@ -22,6 +22,23 @@ final class HuntHDR1ViewTests: HDR1Case {
         try check(try sheets(), look: ", in front")
     }
 
+    /// The owner's wish (Dec 24 2026): ordinary text has the whole brightness, wherever it is: in a list, in a form, beside a switch.
+    func testOrdinaryTextReachesTheLevelItselfEverywhere() throws {
+        let library = SampleWindows.libraryModelNow(), entry = try XCTUnwrap(library.groups.flatMap(\.items).first { !$0.isMissing })
+        let kinds: [Kind] = [
+            Self.hosted("Text: playlist row", CGSize(width: 300, height: 60)) { AnyView(PlaylistRow(url: URL(fileURLWithPath: "/tmp/MMMM MMMM.mkv"), isCurrent: false, isPlaying: false, isSelected: false).padding(8)) },
+            Self.hosted("Text: Library list row", CGSize(width: 700, height: 40)) { AnyView(LibraryListRow(item: entry, model: library)) },
+            Self.hosted("Text: switch", CGSize(width: 300, height: 40)) { AnyView(Toggle("MMMM MMMM", isOn: .constant(false)).toggleStyle(.checkbox)) },
+            Self.hosted("Text: form", CGSize(width: 400, height: 200)) {
+                AnyView(Form { LabeledContent("MMMM MMMM") { EmptyView() }; Text("MMMM MMMM") }.formStyle(.grouped))
+            },
+        ]
+        for kind in kinds {
+            let on = try read(kind, .maximum)
+            XCTAssertEqual(on.peak, Float(Self.headroom), accuracy: Float(Self.headroom) * 0.03, kind.name)
+        }
+    }
+
     /// Left out: album art is a picture, not a mark.
     private static let pictures: [String: [CGRect]] = ["Music Now Playing": [CGRect(x: 36, y: 20, width: 242, height: 242)],
                                                        // The row that says how bright the interface is: other words with Off.

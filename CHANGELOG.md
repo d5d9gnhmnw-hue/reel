@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.0.12 — 2026-12-24
+
+- Changed: With Interface HDR brightness on, titles, file names, messages, and the labels in Settings are now as bright as the brightest symbols. Secondary text stays quieter.
+
 ## 1.0.11 — 2026-12-24
 
 - Fixed: A DVD folder or disc whose main index file is cut short or cannot be read now plays from the copy that every DVD brings along. Reel refused such a disc before.
