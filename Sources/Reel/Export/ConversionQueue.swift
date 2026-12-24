@@ -27,6 +27,13 @@ final class ConversionJob: Identifiable {
     private(set) var result: ConvertResult?
     private(set) var checks: [ConvertVerify.Check] = []
     let created = Date()
+    /// Set by the converting thread once the new file is in its place; the state says so only when the main thread gets to it.
+    let written = Flag()
+    final class Flag: @unchecked Sendable {
+        private let lock = NSLock(); private var on = false
+        func set() { lock.lock(); on = true; lock.unlock() }
+        var value: Bool { lock.lock(); defer { lock.unlock() }; return on }
+    }
     /// Raised by Cancel; the running converter and the probe both watch it.
     let interrupt = IOInterruptToken()
     /// Pause and Resume: a waiting job is held back (the ones behind it go first); the running one stops between packets and keeps its place.
@@ -186,14 +193,14 @@ final class ConversionQueue {
     }
 
     /// Quit: takes these jobs out of the queue, waiting (at most `timeout` s) for a running one to remove its partial file, and returns what they were
-    /// going to make.
+    /// going to make. A job that has written its file meanwhile is not among them.
     func withdraw(_ wanted: [ConversionJob], timeout: TimeInterval = 8) -> [ConvertRequest] {
         let active = wanted.filter { $0.state.isActive }
         let current = running, ended = runningDone
         for job in active { cancel(job) }
         // The signal is put back for `cancelAllAndWait`, which follows.
         if let current, let ended, active.contains(where: { $0.id == current.id }), ended.wait(timeout: .now() + timeout) == .success { ended.signal() }
-        return active.map(\.request)
+        return active.filter { !$0.written.value }.map(\.request)
     }
 
     /// Holds a job. A running one waits where it is (the queue stays on it until Resume or Cancel); a waiting one is skipped until Resume.
@@ -268,6 +275,7 @@ final class ConversionQueue {
                 if noEncoder, plan.reencodesVideo { throw ConvertError.failed(ConversionQueue.encoderStuckMessage) }
                 let result = try runner(snapshot, converter)
                 returned.set()
+                job.written.set()
                 var checks = ConvertVerify.verify(plan: plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
                 // Closed captions inside the picture: checked when they stay, saved beside the file as a .srt when this conversion cannot keep them.
                 if let changed = ConvertVerify.sourceChangedCheck(before: stampBefore, source: request.source) { checks.append(changed) }

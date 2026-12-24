@@ -57,6 +57,8 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
     /// The newest picture of such a source, and the last time a picture was written with (both on the recorder's queue).
     private var newest: StillPicture?
     private var lastPicture = CMTime.invalid
+    /// This recorder's writer started, so the file under `outputURL` is its own (on the recorder's queue).
+    private var madeTheFile = false
     /// Frames waiting for the encoder beyond this are dropped, never queued: a recording must not make the live window lag.
     private let maximumPending = 12
     /// The picture written at Stop has a length: one that lies exactly on the end of the film is not in it for whoever reads the file next (Convert, FFmpeg), and without
@@ -68,8 +70,27 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
 
     init(folder: URL, baseName: String, audioOnly: Bool) {
         self.audioOnly = audioOnly
-        outputURL = ConvertNaming.uniqueURL(in: folder, base: baseName, ext: audioOnly ? "m4a" : "mov")
+        outputURL = Self.reserve(folder: folder, base: baseName, ext: audioOnly ? "m4a" : "mov")
     }
+
+    deinit { _ = Self.reservedLock.withLock { Self.reserved.remove(outputURL.path) } }
+
+    /// The file appears only with the first picture or sound, so two recordings begun in the same second would be given one name. Each keeps its name
+    /// to itself from the start.
+    private static func reserve(folder: URL, base: String, ext: String) -> URL {
+        reservedLock.withLock {
+            var url = ConvertNaming.uniqueURL(in: folder, base: base, ext: ext)
+            var number = 2
+            while reserved.contains(url.path) {
+                url = ConvertNaming.uniqueURL(in: folder, base: "\(base) \(number)", ext: ext)
+                number += 1
+            }
+            reserved.insert(url.path)
+            return url
+        }
+    }
+    private static let reservedLock = NSLock()
+    private nonisolated(unsafe) static var reserved: Set<String> = []
 
     var videoFrames: Int { lock.withLock { _frames } }
     var audioBuffers: Int { lock.withLock { _audioBuffers } }
@@ -161,10 +182,12 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
     }
 
     private func beginIfReady(at time: CMTime) {
-        guard let writer, !sessionStarted else { return }
+        // A start that failed is not tried again: the writer ends the app when asked twice, and samples already in line still come here.
+        guard let writer, !sessionStarted, writer.status == .unknown else { return }
         // Wait for the first picture before starting, unless there is no picture to wait for.
         if !audioOnly, video == nil { return }
         do { try writer.start() } catch { fail("Could not start the recording: \(error.localizedDescription)"); return }
+        madeTheFile = true
         writer.startSession(atSourceTime: time)
         firstTime = time
         sessionStarted = true
@@ -371,7 +394,8 @@ final class LiveFileRecorder: LiveFrameSink, @unchecked Sendable {
             }
             guard let w = writer, sessionStarted else {
                 writer?.cancelWriting()
-                try? FileManager.default.removeItem(at: outputURL)
+                // Only a file this recorder began: a writer that could not start may have found another one under the name.
+                if madeTheFile { try? FileManager.default.removeItem(at: outputURL) }
                 completion(.failure(ConvertError.failed(failure ?? "Nothing was recorded.")))
                 return
             }

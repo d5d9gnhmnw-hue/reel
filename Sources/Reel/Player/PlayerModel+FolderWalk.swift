@@ -10,9 +10,10 @@ extension PlayerModel {
 
     func loadFolderWalk(of url: URL) {
         let generation = loadGeneration
-        Task.detached(priority: .utility) { [model = self] in
-            let files = PlaylistImport.neighbors(of: url, before: 10_000, after: 10_000)
-            await model.applyFolderWalk(files, for: url, generation: generation)
+        let answer = DriveQuestions.ask(about: url.path) { PlaylistImport.neighbors(of: url, before: 10_000, after: 10_000) }
+        Task { [weak self] in
+            guard let files = await answer.later(within: DriveQuestions.limit) else { return }
+            self?.applyFolderWalk(files, for: url, generation: generation)
         }
     }
 

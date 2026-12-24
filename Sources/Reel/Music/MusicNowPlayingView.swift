@@ -108,7 +108,7 @@ private struct MusicArtView: View {
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .fill(.hdrWhite(0.07))
                     .overlay {
-                        Image(systemName: "music.note")
+                        Image(systemName: "music.note").hdrSymbol()
                             .font(.system(size: side * 0.34, weight: .thin))
                             .foregroundStyle(.hdrWhite(0.5))
                     }

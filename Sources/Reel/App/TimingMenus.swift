@@ -27,6 +27,32 @@ struct SubtitleTimingMenuItems: View {
     }
 }
 
+/// Subtitles ▸ Larger, Smaller, Default Size. Shortcuts: ⌥= / ⌥- / ⌥0.
+struct SubtitleSizeMenuItems: View {
+    let model: PlayerModel?
+    let keysFree: Bool
+
+    var body: some View {
+        let reason = model == nil ? "Open a video first" : model?.subtitleSizeUnavailableReason
+        let enabled = reason == nil && keysFree
+        Divider()
+        Button("Larger") { model?.stepSubtitleSize(by: 1) }
+            .keyboardShortcut("=", modifiers: [.option])
+            .disabled(!enabled)
+            .help(reason ?? "")
+        Button("Smaller") { model?.stepSubtitleSize(by: -1) }
+            .keyboardShortcut("-", modifiers: [.option])
+            .disabled(!enabled)
+            .help(reason ?? "")
+        Button("Default Size") { model?.resetSubtitleSize() }
+            .keyboardShortcut("0", modifiers: [.option])
+            .disabled(!enabled || model?.preferences.subtitleScale == 1)
+            .help(reason ?? "")
+        // The reason is a line of its own, as for the delay items; with nothing open the items' tooltips are enough.
+        if let reason, model?.hasMedia == true { Text(reason) }
+    }
+}
+
 struct AudioTimingMenuItems: View {
     let model: PlayerModel?
     let keysFree: Bool

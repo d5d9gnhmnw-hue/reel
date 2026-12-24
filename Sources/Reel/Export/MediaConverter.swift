@@ -145,8 +145,9 @@ final class MediaConverter: @unchecked Sendable {
             throw ConvertError.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder.")
         }
         // Only a copy's size is known well enough to refuse before the start; an encode that grows past the limit says so when it gets there.
+        // (A disk that states 0 states no limit.)
         if plan.isPureCopy, let limit = largestFileOverride ?? (try? folder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init),
-           leastBytesOfCopy > limit {
+           limit > 0, leastBytesOfCopy > limit {
             throw ConvertError.failed(Self.tooLargeForDisk.prefix(1).uppercased() + Self.tooLargeForDisk.dropFirst())
         }
         // "Important usage" counts space the system could free, but reads 0 on small or removable volumes; the plain figure is what is really free.
@@ -243,14 +244,18 @@ final class MediaConverter: @unchecked Sendable {
         oc.pointee.interrupt_callback.callback = reel_interrupt_callback
         oc.pointee.interrupt_callback.opaque = UnsafeMutableRawPointer(interrupt.flag)
 
-        let startOffset = demuxer.startOffsetSeconds
+        // Times count from the file's start, or, for one program of several, from where that program's kept picture and sound begin.
+        let fileStart = demuxer.startOffsetSeconds
+        let startOffset = max(fileStart, info.programStart(of: plan.keptTracks.map(\.sourceIndex)) ?? fileStart)
+        // Jumps are asked for in the file's own times.
+        let programOffset = startOffset - fileStart
         cutStart = startOffset + (plan.trimStart ?? 0)
         cutEnd = plan.trimEnd.map { $0 + startOffset }
         // Cutting without re-encoding starts at the key frame at or before the chosen time: find it first so every track and the
         // chapters share one start.
         if let trim = plan.trimStart, let copyVideo = plan.keptTracks.first(where: { $0.kind == .video && ($0.action == .copy || { if case .copyRetagged = $0.action { true } else { false } }($0)) && !isAttachedPicture($0.sourceIndex) }) {
             demuxer.setActiveStreams([copyVideo.sourceIndex])
-            try demuxer.seek(to: trim)
+            try demuxer.seek(to: trim + programOffset)
             if let k = firstPacketSeconds(of: copyVideo.sourceIndex) { cutStart = min(cutStart, k) }
         }
 
@@ -265,7 +270,7 @@ final class MediaConverter: @unchecked Sendable {
         demuxer.setActiveStreams(Set(order.map(\.inIndex)))
 
         demuxer.setActiveStreams(Set(order.map(\.inIndex)))
-        if !chained, let trim = plan.trimStart { try demuxer.seek(to: trim) }
+        if !chained, let trim = plan.trimStart { try demuxer.seek(to: trim + programOffset) }
         let needsEncoderFirst = order.contains { $0.pipe is VideoPipe }
         if !needsEncoderFirst { try writeHeader() }
 

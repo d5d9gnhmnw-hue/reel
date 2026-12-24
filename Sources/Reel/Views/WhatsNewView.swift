@@ -8,39 +8,39 @@ struct WhatsNewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("What's New in Reel")
+            Text("What's New in Reel").foregroundStyle(.hdrPrimary)
                 .font(.title2.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 24)
                 .padding(.top, 22)
                 .padding(.bottom, 12)
-            Divider()
+            Divider().hdrControl()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 22) {
                         if entries.isEmpty {
-                            Text("No version notes are available.").foregroundStyle(.secondary)
+                            Text("No version notes are available.").foregroundStyle(.hdrSecondary)
                         }
                         ForEach(entries) { entry in
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                    Text("Version \(entry.version)").font(.headline).accessibilityAddTraits(.isHeader)
-                                    if !entry.date.isEmpty { Text(entry.date).font(.subheadline).foregroundStyle(.secondary) }
+                                    Text("Version \(entry.version)").foregroundStyle(.hdrPrimary).font(.headline).accessibilityAddTraits(.isHeader)
+                                    if !entry.date.isEmpty { Text(entry.date).font(.subheadline).foregroundStyle(.hdrSecondary) }
                                 }
                                 .accessibilityElement(children: .combine)
                                 ForEach(Array(entry.sections.enumerated()), id: \.offset) { _, section in
                                     if let heading = section.kind.heading {
                                         Text(heading)
                                             .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(.hdrSecondary)
                                             .padding(.top, 4)
                                             .accessibilityAddTraits(.isHeader)
                                     }
                                     ForEach(Array(section.lines.enumerated()), id: \.offset) { _, line in
                                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                            Text("•").foregroundStyle(.secondary).accessibilityHidden(true)
-                                            Text(line).fixedSize(horizontal: false, vertical: true)
+                                            Text("•").foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+                                            Text(line).foregroundStyle(.hdrPrimary).fixedSize(horizontal: false, vertical: true)
                                         }
                                         .accessibilityElement(children: .combine)
                                     }
@@ -56,7 +56,7 @@ struct WhatsNewView: View {
                 .onAppear { if let first = entries.first { proxy.scrollTo(first.id, anchor: .top) } }
             }
             .accessibilityLabel("Version notes")
-            Divider()
+            Divider().hdrControl()
             HStack {
                 Spacer()
                 Button("Done", action: onDone)
@@ -91,7 +91,7 @@ enum WhatsNewWindow {
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.contentViewController = NSHostingController(rootView: WhatsNewView(entries: Changelog.load()) {
             window?.close()
-        })
+        }.reelHDREnvironment())
         panel.center()
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { _ in
             MainActor.assumeIsolated { window = nil }

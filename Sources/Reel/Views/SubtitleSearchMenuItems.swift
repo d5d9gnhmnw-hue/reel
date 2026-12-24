@@ -80,6 +80,7 @@ struct SubtitleSearchSheet: View {
                 Picker("Language", selection: $model.online.language) {
                     ForEach(OnlineSubtitleLanguages.all, id: \.code) { Text($0.name).tag($0.code) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 240)
                 .disabled(state.isBusy)

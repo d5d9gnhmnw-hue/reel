@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Help ▸ Acknowledgments: the libraries in this copy of Reel and their license texts, as tools/make-acknowledgments.py
 /// wrote them into the app when it was built.
@@ -24,7 +25,10 @@ enum AcknowledgmentsWindow {
         panel.title = "Acknowledgments"
         panel.isReleasedWhenClosed = false
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.contentView = scrollingText(text())
+        let host = NSHostingView(rootView: ScrollingText(text: text()).reelHDREnvironment())
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 620, height: 520)
+        panel.contentView = host
         panel.contentMinSize = NSSize(width: 420, height: 320)
         panel.center()
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: panel, queue: .main) { _ in
@@ -47,5 +51,29 @@ enum AcknowledgmentsWindow {
             view.string = text
         }
         return scroll
+    }
+
+    /// The text as part of a window with Interface HDR: AppKit draws it, so it is raised as a whole and its background lies behind it.
+    private struct ScrollingText: View {
+        let text: String
+
+        var body: some View {
+            LicenseText(text: text)
+                .hdrControl()
+                .background(Color(nsColor: .textBackgroundColor))
+        }
+    }
+
+    private struct LicenseText: NSViewRepresentable {
+        let text: String
+
+        func makeNSView(context: Context) -> NSScrollView {
+            let scroll = AcknowledgmentsWindow.scrollingText(text)
+            scroll.drawsBackground = false
+            (scroll.documentView as? NSTextView)?.drawsBackground = false
+            return scroll
+        }
+
+        func updateNSView(_ nsView: NSScrollView, context: Context) {}
     }
 }

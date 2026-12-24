@@ -121,6 +121,9 @@ final class GrowingFileSource: @unchecked Sendable {
     @discardableResult
     func refresh() -> Int64 {
         looking.lock(); defer { looking.unlock() }
+        // What had been read when the look began. While it waits for its answer (a share, or its turn on a busy Mac) the writer adds more and the reader reads
+        // it: the size it brings is older than that, and nothing was cut.
+        lock.lock(); let read = highWater; lock.unlock()
         var st = stat(), current = stat()
         let there = lookAt(fd, &st) == 0
         // A name that is gone (removed while open): the data held stays readable, and counts as finished once it has been read.
@@ -132,7 +135,7 @@ final class GrowingFileSource: @unchecked Sendable {
         let newSize = Int64(st.st_size)
         if newSize > _size { lastGrowth = now }
         // Only what was there can be missing: a place past the end that was jumped to (an index not written yet) is not.
-        if newSize < _size || newSize < highWater, _ending == .none { _ending = .truncated }
+        if newSize < _size || newSize < read, _ending == .none { _ending = .truncated }
         _size = newSize
         if isAnother, _ending == .none { _ending = .replaced }
         if growthSamples.last.map({ now.timeIntervalSince($0.0) >= 0.5 }) ?? true {
@@ -172,16 +175,22 @@ final class GrowingFileSource: @unchecked Sendable {
             if size > at { continue }
             lock.lock()
             let ended = _ending != .none
-            let idle = Date().timeIntervalSince(lastGrowth)
+            // (Judged and noted in one hold: a wake that comes between the two must not be overruled by what was seen before it.)
+            let fellQuiet = !ended && !neverWaits && !(looksAhead && at > size) && Date().timeIntervalSince(lastGrowth) >= quiet
+            if fellQuiet { _ending = .quiet }
             lock.unlock()
-            if ended || neverWaits || looksAhead && at > size { return 0 }
-            if idle >= quiet {
-                lock.lock(); _ending = .quiet; lock.unlock()
-                return 0
-            }
+            if ended || neverWaits || looksAhead && at > size || fellQuiet { return 0 }
             waited = true
             usleep(40_000)
         }
+    }
+
+    /// The Mac woke from sleep. The writer could not write meanwhile, so that time is no silence of its own: the quiet time starts again, and a
+    /// writer that was counted as finished for it is waited for again. (A writer may need longer than any clock that stood still would give it.)
+    func wake() {
+        lock.lock(); defer { lock.unlock() }
+        lastGrowth = Date()
+        if _ending == .quiet { _ending = .none }
     }
 
     /// After an end that was only the writer being quiet: if the file has grown since, the end was not final.

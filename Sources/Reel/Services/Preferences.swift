@@ -56,6 +56,7 @@ final class Preferences {
         preferredSubtitleLanguage = defaults.string(forKey: "preferredSubtitleLanguage") ?? ""
         forcedSubtitleRule = defaults.object(forKey: "forcedSubtitleRule") as? Bool ?? true
         pauseWhenMinimized = defaults.object(forKey: "pauseWhenMinimized") as? Bool ?? false
+        pauseWhenScreenLocks = defaults.object(forKey: "pauseWhenScreenLocks") as? Bool ?? false
         floatOnTop = defaults.bool(forKey: "floatOnTop")
         showStatistics = defaults.bool(forKey: "showStatistics")
         // 0.1.20: the highlights run at the display's full brightness. A choice saved by an earlier version is moved to
@@ -145,6 +146,8 @@ final class Preferences {
     /// Show the forced subtitle track automatically when the sound is in the preferred language (ForcedSubtitleRule.swift).
     var forcedSubtitleRule: Bool { didSet { defaults.set(forcedSubtitleRule, forKey: "forcedSubtitleRule") } }
     var pauseWhenMinimized: Bool { didSet { defaults.set(pauseWhenMinimized, forKey: "pauseWhenMinimized") } }
+    /// A film pauses when the screen is locked or put to sleep, or another user takes over the Mac.
+    var pauseWhenScreenLocks: Bool { didSet { defaults.set(pauseWhenScreenLocks, forKey: "pauseWhenScreenLocks") } }
     var floatOnTop: Bool { didSet { defaults.set(floatOnTop, forKey: "floatOnTop") } }
     /// Statistics overlay (decoder path, hardware use, CPU/GPU) on by default for new windows.
     var showStatistics: Bool { didSet { defaults.set(showStatistics, forKey: "showStatistics") } }
@@ -220,6 +223,7 @@ final class Preferences {
     func savePosition(_ seconds: Double?, for url: URL, duration: Double? = nil) {
         let key = NetworkSource.storageKey(url)
         var all = positions
+        let had = all[key] != nil
         var lengths = positionDurations
         var order = (defaults.stringArray(forKey: "positionsOrder") ?? []).filter { all[$0] != nil && $0 != key }
         // Entries saved before the order list existed have no age; they go first (oldest) in key order.
@@ -242,6 +246,83 @@ final class Preferences {
         defaults.set(all, forKey: "positions")
         defaults.set(order, forKey: "positionsOrder")
         defaults.set(lengths, forKey: "positionDurations")
+        keepFileFacts(for: key)
+        if url.isFileURL, had, all[key] == nil { settle(key) }   // (a song has none: 500 of them would push the films out of the list)
+    }
+
+    /// Marked by hand: a place that these files (by path) would take over from another entry goes too, and none comes back when they are opened.
+    func dropPlacesTakenOver(by files: [String: FileIdentity]) {
+        let places = positions
+        let index = FileIdentity.Index(fileFacts.filter { places[$0.key] != nil })
+        for (path, file) in files {
+            let key = NetworkSource.storageKey(URL(fileURLWithPath: path, isDirectory: false))   // (left open, the drive would be asked, on the main thread)
+            guard places[key] == nil, let found = index.match(file, excluding: key) else { continue }
+            if found.sameFile, let old = URL(string: found.key) { savePosition(nil, for: old) }
+            settle(key)
+        }
+    }
+
+    // MARK: Which file a saved place belongs to
+
+    /// The files opened since launch, so that what is saved for them later can say which file it was (the drive is not asked again).
+    @ObservationIgnored private var openedFiles: [String: FileIdentity] = [:]
+
+    /// Name, size and volume number of the files that have a saved place or track choices, by the same key.
+    var fileFacts: [String: FileIdentity] {
+        defaults.data(forKey: "fileFacts").flatMap { try? JSONDecoder().decode([String: FileIdentity].self, from: $0) } ?? [:]
+    }
+
+    /// The addresses that have had a place of their own (cleared since) or have taken over a copy's: they take no other file's again.
+    private var settledPlaces: [String] { defaults.stringArray(forKey: "settledPlaces") ?? [] }
+
+    private func settle(_ key: String) {
+        defaults.set(Array((settledPlaces.filter { $0 != key } + [key]).suffix(500)), forKey: "settledPlaces")
+    }
+
+    private func setFileFacts(_ facts: [String: FileIdentity]) {
+        let places = positions, tracks = trackData
+        let kept = facts.filter { places[$0.key] != nil || tracks[$0.key] != nil }
+        if let data = try? JSONEncoder().encode(kept) { defaults.set(data, forKey: "fileFacts") }
+    }
+
+    private func keepFileFacts(for key: String) {
+        var facts = fileFacts
+        if let file = openedFiles[key] { facts[key] = file }
+        setFileFacts(facts)
+    }
+
+    /// The file at `url` is being opened. When nothing is kept under this address and exactly one other entry is this file (renamed, moved, copied,
+    /// or its drive mounted under another name), its place and track choices are taken over, before they are read. A copy takes them once.
+    func noteFile(_ file: FileIdentity, for url: URL) {
+        let key = NetworkSource.storageKey(url)
+        openedFiles[key] = file
+        var places = positions, tracks = trackData, facts = fileFacts
+        if places[key] == nil, tracks[key] == nil,
+           let found = FileIdentity.Index(facts.filter { places[$0.key] != nil || tracks[$0.key] != nil }).match(file, excluding: key),
+           found.sameFile || !settledPlaces.contains(key) {
+            let old = found.key
+            if !found.sameFile { settle(key) }
+            var order = defaults.stringArray(forKey: "positionsOrder") ?? []
+            var lengths = positionDurations, hidden = continueWatchingHidden
+            var trackOrder = defaults.stringArray(forKey: "trackChoicesOrder") ?? []
+            if let place = places[old] { Self.insertCapped(key: key, value: place, into: &places, order: &order, cap: 200) }
+            if let length = lengths[old] { lengths[key] = length }
+            if let at = hidden[old] { hidden[key] = at }
+            if let choice = tracks[old] { Self.insertCapped(key: key, value: choice, into: &tracks, order: &trackOrder, cap: Self.entryCap) }
+            // The same file under a new name: nothing is at the old address any more. A file that is only alike may be a copy, so the other keeps its own.
+            if found.sameFile {
+                places[old] = nil; lengths[old] = nil; hidden[old] = nil; tracks[old] = nil; facts[old] = nil
+                order.removeAll { $0 == old }; trackOrder.removeAll { $0 == old }
+            }
+            defaults.set(places, forKey: "positions")
+            defaults.set(order, forKey: "positionsOrder")
+            defaults.set(lengths.filter { places[$0.key] != nil }, forKey: "positionDurations")
+            defaults.set(hidden, forKey: "continueWatchingHidden")
+            defaults.set(tracks, forKey: "trackChoices")
+            defaults.set(trackOrder, forKey: "trackChoicesOrder")
+        }
+        facts[key] = file
+        setFileFacts(facts)
     }
 
     /// The length of the video a resume point belongs to (saved with it since 0.1.26; older points get theirs from `noteDuration`).
@@ -319,6 +400,7 @@ final class Preferences {
         Self.insertCapped(key: NetworkSource.storageKey(url), value: data, into: &all, order: &order, cap: Self.entryCap)
         defaults.set(all, forKey: "trackChoices")
         defaults.set(order, forKey: "trackChoicesOrder")
+        keepFileFacts(for: NetworkSource.storageKey(url))
     }
 
     /// Adds or refreshes `key` as the newest entry and drops the oldest ones beyond `cap`.

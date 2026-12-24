@@ -75,11 +75,14 @@ final class LiveRecorder: @unchecked Sendable {
     private(set) var discontinuities = 0
     private(set) var reconnects = 0
     private var startedAt = Date()
+    /// The program or quality the window showed when Record was pressed; nil keeps the one a player starts in, or the best. The others are left out.
+    var shownProgram: ShownProgram?
     var maximumReconnects = 5
     /// How long a live source that ended (which is how a lost HTTP connection looks) is tried again before the recording gives up on it.
     var endRetrySeconds: TimeInterval = 120
     /// How often a broadcast's list is asked again while it brings nothing new before FFmpeg calls it the end (its own figure is 1000).
     var holdReloads: Int64 = 60
+    static let onlyOneReader = "This stream can be read only once on this Mac. Close its window, then use Record in Background."
     static let lostMessage = "The stream ended, or the connection to it was lost."
     /// How far behind the last recorded packet something sent again can be, and how long it is waited out.
     static let replayWindowMicro: Int64 = 120_000_000
@@ -216,8 +219,26 @@ final class LiveRecorder: @unchecked Sendable {
         return Double(par.pointee.frame_size > 0 ? par.pointee.frame_size : 1024) / rate
     }
 
+    /// The numbers of the programs that name stream `index` at this moment (a transport stream).
+    private static func programs(naming index: Int, in ctx: UnsafeMutablePointer<AVFormatContext>) -> [Int] {
+        guard let list = ctx.pointee.programs else { return [] }
+        var out: [Int] = []
+        for i in 0..<Int(ctx.pointee.nb_programs) {
+            guard let p = list[i], let members = p.pointee.stream_index else { continue }
+            if (0..<Int(p.pointee.nb_stream_indexes)).contains(where: { Int(members[$0]) == index }) { out.append(Int(p.pointee.program_num)) }
+        }
+        return out
+    }
+
     private func openSource() throws -> Demuxer {
-        let demuxer = try Demuxer(url: source, interrupt: interrupt, sharesNetworkSession: false)
+        let demuxer: Demuxer
+        do { demuxer = try Demuxer(url: source, interrupt: interrupt, sharesNetworkSession: false) } catch {
+            // Sent straight to this Mac (not multicast), such a stream has room for one reader, and the window that plays it is that one.
+            if ["udp", "rtp"].contains(source.scheme?.lowercased() ?? ""), error.localizedDescription.contains(String(cString: strerror(EADDRINUSE))) {
+                throw ConvertError.failed(Self.onlyOneReader)
+            }
+            throw error
+        }
         // A list left standing by a broadcast that stopped is opened again to see whether it goes on; that must not take FFmpeg's 1000 asks.
         if let priv = demuxer.context.pointee.priv_data, demuxer.context.pointee.iformat.map({ String(cString: $0.pointee.name) }) == "hls" {
             av_opt_set_int(priv, "m3u8_hold_counters", holdReloads, 0)
@@ -238,8 +259,26 @@ final class LiveRecorder: @unchecked Sendable {
         // Streams worth keeping: picture, sound, subtitles (data tracks and attachments are left).
         var map: [Int: Int] = [:]
         var inputs: [Int] = []
+        // Only one program of a broadcast, or one quality of a list: chosen here, so that a change in the window does not change this recording.
+        // A broadcast goes by its program number: which streams that program has is asked for each time, for it can change at any moment.
+        let opening = MediaProbe.info(from: ic, url: source)
+        var elsewhere = opening.streamsOfOtherPrograms(shownProgram)
+        let chosenNumber = opening.program(shownProgram)?.number
+        /// Whether stream `index` belongs only to something else.
+        func isElsewhere(_ index: Int) -> Bool {
+            guard let chosenNumber else { return elsewhere.contains(index) }
+            let named = Self.programs(naming: index, in: demuxer.context)
+            if named.contains(chosenNumber) { return false }
+            return !named.isEmpty || elsewhere.contains(index)
+        }
+        /// Fetches only what is recorded: the other qualities of a list are not downloaded. A broadcast arrives whole anyway, and every stream is
+        /// read, or a program that goes over to another one's streams would not be heard from again.
+        func leaveOutOthers(_ source: Demuxer) {
+            guard chosenNumber == nil, !elsewhere.isEmpty else { return }
+            source.setActiveStreams(Set((0..<Int(source.context.pointee.nb_streams)).filter { !elsewhere.contains($0) }))
+        }
         for i in 0..<Int(ic.pointee.nb_streams) {
-            guard let s = ic.pointee.streams[i] else { continue }
+            guard !elsewhere.contains(i), let s = ic.pointee.streams[i] else { continue }
             let type = s.pointee.codecpar.pointee.codec_type
             if type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO || type == AVMEDIA_TYPE_SUBTITLE {
                 if s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 { continue }
@@ -275,7 +314,8 @@ final class LiveRecorder: @unchecked Sendable {
         }
         for i in inputs { current[i] = format(of: i) }
         let segmented = (segmentSeconds ?? 0) > 0
-        let largestFile = largestFileOverride ?? (try? destinationFolder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init)
+        // (A disk that states 0 states no limit.)
+        let largestFile = (largestFileOverride ?? (try? destinationFolder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init)).flatMap { $0 > 0 ? $0 : nil }
         /// Where the next part starts on such a disk: 256 MB before the limit, to leave room for the wait for a key picture and the file's end.
         let fullAt = largestFile.map { $0 - min(256 << 20, $0 / 8) }
         var partNumber = 0
@@ -361,9 +401,9 @@ final class LiveRecorder: @unchecked Sendable {
         /// Recorded packets in a row, per kind: a few of them mean the other tracks were only extra ones.
         var calm: [Int32: Int] = [:]
         let recordedKinds = Set(inputs.map { ic.pointee.streams[$0]!.pointee.codecpar.pointee.codec_type.rawValue })
-        let startingInputs = inputs
+        var startingInputs = inputs
         onStarted?(nil)
-        demuxer.setActiveStreams(Set(inputs))
+        if chosenNumber == nil { demuxer.setActiveStreams(Set(inputs)) }
 
         var state = Continuity(streamCount: inputs.count)
         var failures = 0
@@ -531,7 +571,7 @@ final class LiveRecorder: @unchecked Sendable {
         func take(_ packet: UnsafeMutablePointer<AVPacket>) throws -> Bool {
             let index = Int(packet.pointee.stream_index)
             let id = Int(bitPattern: packet.pointee.opaque) - 1
-            guard id >= 0, id < formats.count else { return false }
+            guard id >= 0, id < formats.count, map[index] != nil || !isElsewhere(index) else { return false }
             let kind = formats[id].parameters.pointee.codec_type
             let pictureOrSound = kind == AVMEDIA_TYPE_VIDEO || kind == AVMEDIA_TYPE_AUDIO
             if map[index] != nil {
@@ -614,6 +654,59 @@ final class LiveRecorder: @unchecked Sendable {
         }
         let pre = PreRoll(seconds: preRollSeconds, maxBytes: preRollMaxBytes)
         var listening: Bool { isListening }
+        /// After a new connection a broadcast's streams are numbered in the order its programs announced themselves this time: the recorded ones
+        /// are found again in the chosen program. True: they are recorded on from the new numbers; false: they are not there any more; nil: the
+        /// recording does not go by a program number, or the connection lists no programs.
+        func findAgain(in again: Demuxer) -> Bool? {
+            guard let chosenNumber else { return nil }
+            let count = Int(again.context.pointee.nb_streams)
+            let programs = ProgramInfo.read(from: again.context, streamCount: count)
+            guard !programs.isEmpty else { return nil }
+            guard let mine = programs.first(where: { $0.number == chosenNumber }) else { return false }
+            let others = Set(programs.flatMap(\.streamIndexes)).subtracting(mine.streamIndexes)
+            let moved = inputs != startingInputs
+            var numbers: [Int: Int] = [:]
+            var taken = Set<Int>()
+            for (place, old) in inputs.enumerated() {
+                guard let id = current[old] else { return false }
+                let wanted = formats[id]
+                let par = wanted.parameters.pointee
+                let fitting = (0..<count).filter { i in
+                    guard !others.contains(i), !taken.contains(i), let s = again.context.pointee.streams[i] else { return false }
+                    let found = s.pointee.codecpar.pointee
+                    guard found.codec_type == par.codec_type, Self.formatKey(s.pointee.codecpar) == wanted.key else { return false }
+                    guard found.codec_type == AVMEDIA_TYPE_AUDIO, found.sample_rate > 0, par.sample_rate > 0 else { return true }
+                    return found.sample_rate == par.sample_rate && found.ch_layout.nb_channels == par.ch_layout.nb_channels
+                }
+                let language = FFmpeg.dictionaryValue(wanted.metadata, "language")
+                if let new = fitting.first(where: { FFmpeg.dictionaryValue(again.context.pointee.streams[$0]!.pointee.metadata, "language") == language }) ?? fitting.first {
+                    numbers[old] = new
+                    taken.insert(new)
+                } else if moved {
+                    // The program had gone to other tracks: what arrives now is taken up like any such move.
+                    numbers[old] = -1 - place
+                } else {
+                    return false
+                }
+            }
+            elsewhere = others
+            guard numbers.contains(where: { $0.key != $0.value }) else { return true }
+            func renumbered<T>(_ d: [Int: T]) -> [Int: T] { Dictionary(uniqueKeysWithValues: d.compactMap { key, value in numbers[key].map { ($0, value) } }) }
+            let same = inputs == startingInputs
+            inputs = inputs.map { numbers[$0]! }
+            if same { startingInputs = inputs }
+            map = Dictionary(uniqueKeysWithValues: inputs.enumerated().map { ($1, $0) })
+            current = renumbered(current)
+            written = renumbered(written)
+            latest = renumbered(latest)
+            firstRaw = renumbered(firstRaw)
+            lastRaw = renumbered(lastRaw)
+            soundClock = [:]
+            for h in held { free(h) }
+            held.removeAll()
+            pre.renumber(numbers)
+            return true
+        }
         func publish(_ pre: PreRoll) { lock.lock(); bufferedSeconds = pre.seconds; bufferedBytes = pre.bytes; peakBufferedBytes = max(peakBufferedBytes, pre.bytes); lock.unlock() }
         /// The owner pressed record: what was kept goes in first, from the first picture that can start a file. It does not wait for another
         /// packet: the stream may end, stall or be stopped before one arrives.
@@ -669,10 +762,12 @@ final class LiveRecorder: @unchecked Sendable {
                 if stopping { break }
                 guard let again = try? openSource() else { continue }
                 if again.context.pointee.duration > 0 { break }   // what is there now is a finished file: the broadcast is over
-                if inputs == startingInputs {
+                if let found = findAgain(in: again) {
+                    if !found { stoppedBecause = Self.lostMessage; break }
+                } else if inputs == startingInputs {
                     if !Self.tracksMatch(demuxer.context, again.context, inputs: inputs) { stoppedBecause = Self.lostMessage; break }
-                    again.setActiveStreams(Set(inputs))
-                }
+                    if chosenNumber == nil { again.setActiveStreams(Set(inputs)) }
+                } else { leaveOutOthers(again) }
                 demuxer = again
                 times.restartClock()
                 decodeTimes = [:]
@@ -690,9 +785,10 @@ final class LiveRecorder: @unchecked Sendable {
                 guard let again = try? openSource() else { continue }
                 // The new connection must carry the same tracks.
                 let ac = again.context
-                let sameShape = inputs != startingInputs || Self.tracksMatch(demuxer.context, ac, inputs: inputs)
+                let found = findAgain(in: again)
+                let sameShape = found ?? (inputs != startingInputs || Self.tracksMatch(demuxer.context, ac, inputs: inputs))
                 if !sameShape { throw ConvertError.failed("The stream changed its tracks after reconnecting. What arrived before is saved.") }
-                if inputs == startingInputs { again.setActiveStreams(Set(inputs)) }
+                if found == nil, inputs == startingInputs, chosenNumber == nil { again.setActiveStreams(Set(inputs)) } else { leaveOutOthers(again) }
                 demuxer = again
                 times.restartClock()
                 decodeTimes = [:]
@@ -709,6 +805,8 @@ final class LiveRecorder: @unchecked Sendable {
                 throw ConvertError.cannot("This file does not say when its pictures are shown, so it cannot be recorded.")
             }
             let rawIndex = Int(pkt.pointer.pointee.stream_index)
+            // Another program's packets are not the broadcast going on, and are not kept for later.
+            if map[rawIndex] == nil, isElsewhere(rawIndex) { continue }
             let micro = rawMicro(pkt.pointer)
             if behind.contains(rawIndex) {
                 // Served again from its start: the broadcast is over, or the server cannot say where it was.
@@ -892,6 +990,11 @@ final class PreRoll {
         head = 0
         bytes = 0
         return out
+    }
+
+    /// The streams have new numbers (a new connection): what is kept goes by them.
+    func renumber(_ numbers: [Int: Int]) {
+        for entry in entries[head...] { if let new = numbers[Int(entry.packet.pointee.stream_index)] { entry.packet.pointee.stream_index = Int32(new) } }
     }
 
     func clear() { dropFront(to: entries.count); entries.removeAll(); head = 0; bytes = 0 }

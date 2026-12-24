@@ -1,16 +1,12 @@
 import AppKit
+import SwiftUI
 
 /// File ▸ Open URL…: one sheet. A box for the address with the recent streams in its drop-down list, a pasted address
 /// ready in the box, and one line under it that says at once whether Reel can play that kind of address.
 @MainActor
-final class OpenStreamSheet: NSObject, NSComboBoxDelegate, NSControlTextEditingDelegate {
-    static let size = NSSize(width: 400, height: 52)
+enum OpenStreamSheet {
+    static let size = CGSize(width: 400, height: 50)
     static let placeholder = "https://…   rtsp://…   udp://@239.1.1.1:5004   ftp://…"
-
-    private let combo = NSComboBox(frame: NSRect(x: 0, y: 28, width: 400, height: 24))
-    private let hint = NSTextField(labelWithString: "")
-    private var openButton: NSButton?
-    private var recordButton: NSButton?
 
     /// What the hint line says for the text in the box.
     static func hint(for text: String) -> (message: String, canOpen: Bool) {
@@ -27,77 +23,159 @@ final class OpenStreamSheet: NSObject, NSComboBoxDelegate, NSControlTextEditingD
         }
     }
 
-    /// Runs the sheet. Returns the address to open, or nil when canceled (or when Record in Background was chosen: use `runChoosing`).
-    static func run(pasteboardText: String? = NSPasteboard.general.string(forType: .string), model: PlayerModel?) -> URL? {
-        guard let choice = runChoosing(pasteboardText: pasteboardText, model: model), !choice.record else { return nil }
-        return choice.url
+    /// What is typed, and what follows from it for the line under the box and the two buttons.
+    @MainActor
+    @Observable
+    final class Entry {
+        var text: String { didSet { if text != oldValue { refresh() } } }
+        private(set) var hint = ""
+        private(set) var isWarning = false
+        @ObservationIgnored let recent = StreamHistory.shared.entries
+        @ObservationIgnored fileprivate weak var alert: ReelAlert?
+
+        fileprivate init(_ pasted: String?) {
+            text = pasted.flatMap { NetworkSource.looksLikeStream($0) ? $0.trimmingCharacters(in: .whitespacesAndNewlines) : nil } ?? ""
+        }
+
+        /// The address as it opens, with the hidden part of a recent one.
+        var resolved: String { StreamHistory.shared.resolved(text) }
+
+        fileprivate func refresh() {
+            let result = OpenStreamSheet.hint(for: resolved)
+            hint = result.message
+            isWarning = !result.canOpen && !text.isEmpty
+            for button in alert?.buttons ?? [] where button.title != "Cancel" { button.isEnabled = result.canOpen }
+        }
+
+        func submit() { alert?.press(alert?.defaultButton) }
+        func cancel() { alert?.press(alert?.cancelButton) }
     }
 
-    /// The address and whether it is to be recorded in the background instead of played.
-    static func runChoosing(pasteboardText: String? = NSPasteboard.general.string(forType: .string), model: PlayerModel?) -> (url: URL, record: Bool)? {
-        let sheet = OpenStreamSheet()
-        return sheet.present(pasteboardText: pasteboardText, model: model)
-    }
-
-    /// The alert, laid out and ready to run (captures show it without running it).
-    func makeAlert(pasteboardText: String?) -> NSAlert {
-        let alert = NSAlert()
+    /// The question, ready to be shown.
+    static func makeAlert(pasteboardText: String?) -> (alert: ReelAlert, entry: Entry) {
+        let alert = ReelAlert()
         alert.messageText = "Open Network Stream"
         alert.informativeText = "Web video and audio, HLS, internet radio, RTSP cameras, FTP, multicast and playlists of stations."
         alert.addButton(withTitle: "Open")
+        alert.addButton(withTitle: "Record in Background")
         alert.addButton(withTitle: "Cancel")
-        let record = alert.addButton(withTitle: "Record in Background")
-        record.setAccessibilityLabel("Record this stream in the background without playing it")
-        openButton = alert.buttons.first
-        recordButton = record
-        let view = NSView(frame: NSRect(origin: .zero, size: Self.size))
-        combo.placeholderString = Self.placeholder
-        combo.completes = false
-        combo.numberOfVisibleItems = 12
-        combo.addItems(withObjectValues: StreamHistory.shared.entries)
-        combo.delegate = self
-        combo.setAccessibilityLabel("Stream address")
-        if let pasted = pasteboardText, NetworkSource.looksLikeStream(pasted) { combo.stringValue = pasted.trimmingCharacters(in: .whitespacesAndNewlines) }
-        hint.frame = NSRect(x: 0, y: 4, width: 400, height: 18)
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        hint.lineBreakMode = .byTruncatingTail
-        view.addSubview(combo)
-        view.addSubview(hint)
-        alert.accessoryView = view
-        alert.window.initialFirstResponder = combo
-        refresh()
-        return alert
+        let entry = Entry(pasteboardText)
+        entry.alert = alert
+        entry.refresh()
+        alert.width = size.width
+        alert.accessory = AnyView(OpenStreamFields(entry: entry))
+        return (alert, entry)
     }
 
-    private func present(pasteboardText: String?, model: PlayerModel?) -> (url: URL, record: Bool)? {
-        let alert = makeAlert(pasteboardText: pasteboardText)
+    private static weak var open: ReelAlert?
+
+    /// Asks for an address, as a sheet of the player window in front, or in a window of its own when none is. `then` gets the address and whether it is to be
+    /// recorded in the background instead of played; it is not called on Cancel.
+    static func ask(pasteboardText: String? = NSPasteboard.general.string(forType: .string), model: PlayerModel?, then: @escaping (_ choice: (url: URL, record: Bool)) -> Void) {
+        if let window = open?.window, window.isVisible { window.makeKeyAndOrderFront(nil); return }
+        let (alert, entry) = makeAlert(pasteboardText: pasteboardText)
+        open = alert
         model?.isPresentingSheet = true
-        let response = alert.runModal()
-        model?.isPresentingSheet = false
-        let typed = StreamHistory.shared.resolved(combo.stringValue)
-        guard response == .alertFirstButtonReturn || response == .alertThirdButtonReturn, Self.hint(for: typed).canOpen, let url = NetworkSource.parse(typed) else { return nil }
-        return (url, response == .alertThirdButtonReturn)
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            model?.isPresentingSheet = false
+            let typed = entry.resolved
+            guard response == .alertFirstButtonReturn || response == .alertSecondButtonReturn, hint(for: typed).canOpen, let url = NetworkSource.parse(typed) else { return }
+            then((url, response == .alertSecondButtonReturn))
+        }
+        if let window = host(for: model) { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
-    private func refresh() {
-        let result = Self.hint(for: StreamHistory.shared.resolved(combo.stringValue))
-        hint.stringValue = result.message
-        hint.textColor = result.canOpen || combo.stringValue.isEmpty ? .secondaryLabelColor : .systemOrange
-        openButton?.isEnabled = result.canOpen
-        recordButton?.isEnabled = result.canOpen
+    /// The window the sheet belongs on: the player's, when that is the one in use, is free, and is not the Mini Video Player in its corner.
+    static func host(for model: PlayerModel?) -> NSWindow? {
+        guard let controller = model?.windowController, let window = controller.window, window.isVisible, !window.isMiniaturized, window.attachedSheet == nil, !controller.isMini,
+              NSApp.keyWindow == nil || NSApp.keyWindow === window else { return nil }
+        return window
     }
+}
 
-    func controlTextDidChange(_ obj: Notification) { refresh() }
+private struct OpenStreamFields: View {
+    let entry: OpenStreamSheet.Entry
 
-    func comboBoxSelectionDidChange(_ notification: Notification) {
-        // The selection is not in `stringValue` yet when this fires.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.combo.indexOfSelectedItem >= 0, let item = self.combo.objectValueOfSelectedItem as? String else { return }
-            self.combo.stringValue = item
-            self.refresh()
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            StreamAddressBox(entry: entry)
+                .hdrControl()
+                .frame(height: 26)
+            // One line, always there: nothing moves while the address is typed.
+            Text(entry.hint)
+                .font(.system(size: 11))
+                .foregroundStyle(entry.isWarning ? .hdr(Color(nsColor: .systemOrange)) : .hdrSecondary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(height: 18)
+        }
+        .frame(width: OpenStreamSheet.size.width, height: OpenStreamSheet.size.height, alignment: .topLeading)
+    }
+}
+
+/// The system's box with a drop-down list, which SwiftUI does not have.
+private struct StreamAddressBox: NSViewRepresentable {
+    let entry: OpenStreamSheet.Entry
+
+    /// Has the cursor from the start.
+    final class Box: NSComboBox {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            window?.initialFirstResponder = self
+            window?.makeFirstResponder(self)
         }
     }
+
+    @MainActor
+    final class Coordinator: NSObject, NSComboBoxDelegate {
+        let entry: OpenStreamSheet.Entry
+        private var isListOpen = false
+        init(_ entry: OpenStreamSheet.Entry) { self.entry = entry }
+
+        func comboBoxWillPopUp(_ notification: Notification) { isListOpen = true }
+        func comboBoxWillDismiss(_ notification: Notification) { isListOpen = false }
+
+        func controlTextDidChange(_ obj: Notification) { if let box = obj.object as? NSComboBox { entry.text = box.stringValue } }
+
+        func comboBoxSelectionDidChange(_ notification: Notification) {
+            guard let box = notification.object as? NSComboBox else { return }
+            // The selection is not in `stringValue` yet when this comes. In every mode: in a window of its own the dialog is modal.
+            RunLoop.main.perform(inModes: [.common]) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard box.indexOfSelectedItem >= 0, let item = box.objectValueOfSelectedItem as? String else { return }
+                    box.stringValue = item
+                    self?.entry.text = item
+                }
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard !isListOpen else { return false }   // the open list has these keys
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)): entry.submit(); return true
+            case #selector(NSResponder.cancelOperation(_:)): entry.cancel(); return true
+            default: return false
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(entry) }
+
+    func makeNSView(context: Context) -> Box {
+        let box = Box()
+        box.placeholderString = OpenStreamSheet.placeholder
+        box.completes = false
+        box.numberOfVisibleItems = 12
+        box.addItems(withObjectValues: entry.recent)
+        box.stringValue = entry.text
+        box.delegate = context.coordinator
+        box.setAccessibilityLabel("Stream address")
+        box.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        box.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return box
+    }
+
+    func updateNSView(_ box: Box, context: Context) {}
 }
 
 @MainActor

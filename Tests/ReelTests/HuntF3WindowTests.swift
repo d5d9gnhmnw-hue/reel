@@ -14,9 +14,8 @@ final class HuntF3HDRWindowTests: XCTestCase {
     /// Every file that makes a window or a sheet of its own gives it "Interface HDR brightness", or is named here with why not.
     func testEveryHostedWindowFollowsInterfaceHDRBrightness() throws {
         let exempt = [
-            "HDRPatternWindow.swift": "the test pattern draws its own levels",
-            "WhatsNewView.swift": "system colors only",
             "PlayerWindowController.swift": "PlayerRootView applies it",
+            "HDRWindowTitle.swift": "it is part of reelHDREnvironment(): the title gets the brightness of its window (HuntHDR1TitleTests measures it)",
         ]
         var checked = 0
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }

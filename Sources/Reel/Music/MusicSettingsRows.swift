@@ -12,6 +12,7 @@ struct MusicSettingsRows: View {
                 Text(seconds == 0 ? "Off" : "\(Int(seconds)) seconds").tag(seconds)
             }
         }
+        .hdrControl()
         .accessibilityLabel("Crossfade between songs")
         Toggle("Shuffle plays whole albums", isOn: $music.shuffleByAlbum)
             .accessibilityLabel("Shuffle plays whole albums")
@@ -28,6 +29,7 @@ struct ReplayGainModeRow: View {
         Picker("Volume leveling uses", selection: $music.replayGainMode) {
             ForEach(ReplayGainInfo.Mode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
         }
+        .hdrControl()
         .accessibilityLabel("Volume leveling uses")
         .help(ReplayGainInfo.Mode.explanation)
     }

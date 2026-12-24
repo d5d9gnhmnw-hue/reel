@@ -19,15 +19,18 @@ struct OnlineSubtitlesSettingsSection: View {
     var body: some View {
         Section {
             SecureField("API key", text: $apiKey, prompt: Text(isOn ? "Saved in the Keychain" : "Paste your own key"))
+                .hdrControl()
                 .accessibilityLabel("OpenSubtitles API key")
             TextField("User name", text: $username, prompt: Text(hasAccount ? "Saved in the Keychain" : "Needed to download"))
+                .hdrControl()
                 .accessibilityLabel("OpenSubtitles user name")
             SecureField("Password", text: $password, prompt: Text(hasAccount ? "Saved in the Keychain" : "Needed to download"))
+                .hdrControl()
                 .accessibilityLabel("OpenSubtitles password")
             HStack {
                 Text(status.isEmpty ? (isOn ? "On: Subtitles ▸ Find Subtitles Online… is available." : "Off until you add your own API key.") : status)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.hdrSecondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Remove All") {
                     credentials.removeAll()
@@ -45,9 +48,10 @@ struct OnlineSubtitlesSettingsSection: View {
                 .disabled(apiKey.isEmpty && username.isEmpty && password.isEmpty)
             }
         } header: {
-            Text("OpenSubtitles Account")
+            Text("OpenSubtitles Account").hdrControl()
         } footer: {
             Text("Searches opensubtitles.com with your own free API key. Searching sends a fingerprint of the file and a title taken from its name; downloading also needs your account. Nothing is sent until you search, and Reel asks once before the first search.")
+                .foregroundStyle(.hdrSecondary)
         }
     }
 

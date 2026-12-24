@@ -115,7 +115,7 @@ struct ContinueWatchingSection: View {
         } else {
             ZStack {
                 Rectangle().fill(.hdrWhite(0.10))
-                Image(systemName: "film")
+                Image(systemName: "film").hdrSymbol()
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(.hdrWhite(0.45))
                     .accessibilityHidden(true)

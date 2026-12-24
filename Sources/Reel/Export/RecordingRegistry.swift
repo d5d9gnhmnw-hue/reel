@@ -24,6 +24,8 @@ final class RecordingSession: Identifiable {
     fileprivate var stopAfter = 0.0
     fileprivate(set) var failure: String?
     fileprivate var recorder: LiveRecorder?
+    /// The program or quality the window showed when the recording started.
+    fileprivate var shownProgram: ShownProgram?
     /// A camera, screen or microphone window: the pictures and sound go to the system's hardware encoders (LiveFileRecorder).
     fileprivate var liveFile: LiveFileRecorder?
     fileprivate weak var liveEngine: LiveEngine?
@@ -96,6 +98,7 @@ final class RecordingRegistry {
         let live = (model.info?.duration ?? model.duration) <= 0 || !(model.duration.isFinite)
         let session = RecordingSession(kind: live ? .live : .clip(from: model.currentTime), sourceURL: url, title: model.title)
         session.expectedCaptions = model.embeddedCaptionChannels
+        session.shownProgram = model.shownProgram
         let captionNote = Self.captionPlan(for: model)?.note
         Task { @MainActor in
             // Copy protection first: nothing is opened for writing until it is clear.
@@ -112,11 +115,9 @@ final class RecordingRegistry {
                 let base = ConvertNaming.recordingBase(model.title)
                 let recorder = LiveRecorder(source: url, folder: folder, baseName: base, container: preferences.liveContainer)
                 preferences.applyRecordingLimits(to: recorder)
+                recorder.shownProgram = session.shownProgram
                 session.recorder = recorder
-                recorder.onStarted = { error in
-                    guard let error else { return }
-                    Task { @MainActor in self.abort(key, message: error.localizedDescription, window: model.windowController?.window) }
-                }
+                // A start that fails ends here too, and is told once.
                 recorder.onFinished = { result in
                     Task { @MainActor in self.liveFinished(key, result: result, recorder: recorder) }
                 }
@@ -160,7 +161,7 @@ final class RecordingRegistry {
     }
 
     /// Replaced in tests: shows the alert that has no window and waits for OK.
-    static var waitForOK: (@MainActor (NSAlert) -> Void)?
+    static var waitForOK: (@MainActor (ReelAlert) -> Void)?
 
     /// A sheet on `window`. Without one, or when it is closed by now, an alert of its own, started from the run loop and not from inside the task that
     /// asks: the main queue (a film in another window, other recordings) goes on being served while it waits for OK.
@@ -168,19 +169,13 @@ final class RecordingRegistry {
         let host = window?.isVisible == true ? window : nil
         // A debug run or a test has no one to press OK: say it on stderr and go on (a modal alert there stops the whole run).
         if host == nil, waitForOK == nil, StateIsolation.isActive { FileHandle.standardError.write(Data("\(title): \(text)\n".utf8)); return }
-        let alert = NSAlert()
+        let alert = ReelAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.addButton(withTitle: "OK")
         if let host { alert.beginSheetModal(for: host); return }
-        let wait: @MainActor (NSAlert) -> Void = waitForOK ?? { _ = $0.runModal() }
+        let wait: @MainActor (ReelAlert) -> Void = waitForOK ?? { _ = $0.runModal() }
         RunLoop.main.perform { MainActor.assumeIsolated { wait(alert) } }
-    }
-
-    private func abort(_ key: ObjectIdentifier, message: String, window: NSWindow?) {
-        sessions[key] = nil
-        models[key] = nil
-        Self.tell(message, window: window)
     }
 
     /// A camera, capture card, microphone or screen: the same buffers the window shows go to a movie file through the hardware encoders.
@@ -358,8 +353,6 @@ final class RecordingRegistry {
 
     /// The copy of a recording made before the process leaves. The caller waits.
     private static func makeNow(_ request: ConvertRequest, timeout: TimeInterval) {
-        // The job may have written its file just now.
-        if request.replaceable == .nothing, FileManager.default.fileExists(atPath: request.destination.path) { return }
         let interrupt = IOInterruptToken()
         let done = DispatchSemaphore(value: 0)
         let thread = Thread {
@@ -434,6 +427,7 @@ final class RecordingRegistry {
         let destination = folder.appendingPathComponent(ConvertNaming.sanitized(ConvertNaming.recordingBase(session.title))).appendingPathExtension("mkv")
         var request = ConvertRequest(source: session.sourceURL, destination: destination, preset: .keepQuality)
         request.container = .matroska
+        request.program = session.shownProgram
         request.from = from
         request.to = to
         request.isClip = true

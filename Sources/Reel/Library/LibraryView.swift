@@ -28,10 +28,10 @@ struct LibraryView: View {
         .reelHDREnvironment()
         .onAppear { model.open() }
         .onDisappear { model.close() }
-        .sheet(item: $editingSmartFolder) { folder in
+        .hdrSheet(item: $editingSmartFolder) { folder in
             SmartFolderEditorSheet(folder: folder, save: { model.saveSmartFolder($0); editingSmartFolder = nil }, cancel: { editingSmartFolder = nil })
         }
-        .sheet(item: $batchModel) { editing in
+        .hdrSheet(item: $batchModel) { editing in
             BatchEditSheet(model: editing) { batchModel = nil }
         }
         .onChange(of: model.batchRequest) { _, ids in
@@ -58,6 +58,7 @@ struct LibraryView: View {
                     Button("Restore \(model.removedCount) Removed Files") { model.restoreRemovedFiles() }
                 }
             } label: { Text("Folders") }
+                .hdrControl()
                 .menuStyle(.button)
                 .fixedSize()
                 .disabled(model.folders.isEmpty)
@@ -65,12 +66,13 @@ struct LibraryView: View {
             smartFolderMenu
             Spacer(minLength: 8)
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").hdrSymbol().foregroundStyle(.hdrSecondary).accessibilityHidden(true)
                 TextField("Search", text: $model.query)
+                    .hdrControl()
                     .textFieldStyle(.plain)
                     .accessibilityLabel("Search the library")
                 if !model.query.isEmpty {
-                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.hdrSecondary) }
+                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").hdrSymbol().foregroundStyle(.hdrSecondary) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
                 }
@@ -79,9 +81,10 @@ struct LibraryView: View {
             .frame(width: 200, height: 24)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.hdrWhite(0.08)))
             Picker("View", selection: $model.viewMode) {
-                Image(systemName: "square.grid.2x2").tag(LibraryViewMode.grid).accessibilityLabel("Grid")
-                Image(systemName: "list.bullet").tag(LibraryViewMode.list).accessibilityLabel("List")
+                Image(systemName: "square.grid.2x2").tag(LibraryViewMode.grid).accessibilityLabel("Grid")   // HDR-exempt: raised with the picker
+                Image(systemName: "list.bullet").tag(LibraryViewMode.list).accessibilityLabel("List")   // HDR-exempt: raised with the picker
             }
+            .hdrControl()
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 72)
@@ -90,6 +93,7 @@ struct LibraryView: View {
                 Picker("Sort", selection: $model.sort) {
                     ForEach(LibrarySort.menuCases) { Text($0.label).tag($0) }
                 }
+                .hdrControl()
                 .frame(width: 170)
                 .accessibilityLabel("Sort the library")
             } else {
@@ -116,6 +120,7 @@ struct LibraryView: View {
                 if !active.isBuiltIn { Button("Delete “\(active.name)”") { model.deleteSmartFolder(active.id) } }
             }
         } label: { Text(model.activeSmartFolder?.name ?? "All Files").lineLimit(1).frame(minWidth: 70) }
+            .hdrControl()
             .menuStyle(.button)
             .fixedSize()
             .accessibilityLabel("Smart folders")
@@ -133,6 +138,7 @@ struct LibraryView: View {
             Divider()
             Button(model.grouping == .album ? "✓ Group by Album" : "Group by Album") { model.grouping = model.grouping == .album ? .folder : .album }
         } label: { Text("Columns") }
+            .hdrControl()
             .menuStyle(.button)
             .fixedSize()
             .accessibilityLabel("Choose the columns of the list")
@@ -155,7 +161,7 @@ struct LibraryView: View {
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "rectangle.stack.badge.plus").font(.system(size: 40)).foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+            Image(systemName: "rectangle.stack.badge.plus").hdrSymbol().font(.system(size: 40)).foregroundStyle(.hdrSecondary).accessibilityHidden(true)
             Text("Your library is empty").font(.title3).foregroundStyle(.hdrPrimary)
             Text("Add a folder to see its videos and music here.\nReel reads a folder only after you add it, and never looks anything up on the internet.")
                 .multilineTextAlignment(.center)
@@ -242,7 +248,7 @@ struct LibraryView: View {
             Text(group.title).font(.headline).foregroundStyle(.hdrPrimary).lineLimit(1)
             Text("\(group.items.count)").font(.callout).foregroundStyle(.hdrSecondary).monospacedDigit()
             Spacer()
-            Button { NSWorkspace.shared.open(URL(fileURLWithPath: group.path)) } label: { Image(systemName: "folder") }
+            Button { NSWorkspace.shared.open(URL(fileURLWithPath: group.path)) } label: { Image(systemName: "folder").hdrSymbol() }
                 .buttonStyle(.plain)
                 .foregroundStyle(.hdrSecondary)
                 .help("Show this folder in Finder")
@@ -389,7 +395,7 @@ struct LibraryCell: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fill)
             } else {
-                Image(systemName: item.file.isAudio ? "music.note" : "film").font(.title2).foregroundStyle(.hdrWhite(0.35)).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Image(systemName: item.file.isAudio ? "music.note" : "film").hdrSymbol().font(.title2).foregroundStyle(.hdrWhite(0.35)).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if case .partway(let fraction) = item.progress {
                 GeometryReader { proxy in
@@ -405,14 +411,14 @@ struct LibraryCell: View {
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .overlay(alignment: .topTrailing) {
             if item.isMissing {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: "exclamationmark.triangle.fill").hdrSymbol()
                     .font(.system(size: 14))
                     .foregroundStyle(.hdr(Color(red: 1, green: 0.8, blue: 0.35)))
                     .shadow(color: .black.opacity(0.6), radius: 2)
                     .padding(5)
                     .accessibilityHidden(true)
             } else if item.progress == .watched {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: "checkmark.circle.fill").hdrSymbol()
                     .font(.system(size: 15))
                     .foregroundStyle(.hdr(Color(red: 0.4, green: 0.85, blue: 0.55)))
                     .shadow(color: .black.opacity(0.6), radius: 2)

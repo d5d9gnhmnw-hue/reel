@@ -62,8 +62,6 @@ struct ControlsOverlay: View {
         .accessibilityLabel("Playback controls")
         .onAppear { AirPlayRoutes.shared.startWatching() }
         .onDisappear { AirPlayRoutes.shared.stopWatching() }
-        // The highlights fade in with the bar, so one never appears at full brightness over a dark scene.
-        .hdrEaseIn()
     }
 
     // MARK: Controls
@@ -148,6 +146,7 @@ struct ControlsOverlay: View {
     private var volumeSlider: some View {
         let boosted = !model.isMuted && model.effectiveVolume > 1.0005
         return Slider(value: Binding(get: { model.isMuted ? 0 : model.effectiveVolume }, set: { model.volume = $0 }), in: 0...model.volumeCeiling)
+            .hdrControl()
             .controlSize(.mini)
             .frame(width: 80)
             .background { Capsule().fill(.hdrWhite(0.55)).frame(width: 1.5, height: 8).accessibilityHidden(true) }
@@ -193,7 +192,7 @@ struct ControlsOverlay: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Image(systemName: "ellipsis.circle").hdrSymbol()
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: ControlBarLayout.moreWidth, height: 34)
         }
@@ -250,7 +249,7 @@ struct TrackMenu: View {
         Menu {
             TrackMenuContent(model: model)
         } label: {
-            Image(systemName: model.selectedSubtitleTrackID == nil ? "captions.bubble" : "captions.bubble.fill")
+            Image(systemName: model.selectedSubtitleTrackID == nil ? "captions.bubble" : "captions.bubble.fill").hdrSymbol()
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 34, height: 34)
         }
@@ -273,13 +272,13 @@ struct TrackMenuContent: View {
     var body: some View {
         Group {
             if !model.audioTracks.isEmpty {
-                Section("Audio") {
+                Section("Audio") {   // HDR-exempt: in a menu, which macOS draws
                     ForEach(model.audioTracks) { track in
                         Toggle(track.title, isOn: Binding(get: { model.selectedAudioTrackID == track.id }, set: { _ in model.selectAudioTrack(track.id) }))
                     }
                 }
             }
-            Section("Subtitles") {
+            Section("Subtitles") {   // HDR-exempt: in a menu, which macOS draws
                 Toggle("Off", isOn: Binding(get: { model.selectedSubtitleTrackID == nil }, set: { _ in model.selectSubtitleTrack(nil) }))
                 ForEach(model.subtitleTracks) { track in
                     Toggle(track.title, isOn: Binding(get: { model.selectedSubtitleTrackID == track.id }, set: { _ in model.selectSubtitleTrack(track.id) }))

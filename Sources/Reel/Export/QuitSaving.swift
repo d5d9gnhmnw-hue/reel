@@ -115,7 +115,7 @@ private final class QuitPanel: NSPanel {
     }
 }
 
-private struct QuitSavingView: View {
+struct QuitSavingView: View {
     let state: QuitSaving
 
     var body: some View {
@@ -125,6 +125,7 @@ private struct QuitSavingView: View {
                 .foregroundStyle(.hdrWhite)
                 .lineLimit(1)
             ProgressView(value: state.fraction)
+                .hdrControl()
                 .progressViewStyle(.linear)
                 .opacity(state.failed ? 0.35 : 1)
             Text(state.message)

@@ -50,7 +50,7 @@ final class BackgroundRecordings {
 
     /// Starts recording `requested`. Returns the reason it could not start (plain words), or nil when it is running.
     @discardableResult
-    func start(_ requested: URL, preRoll: Double = 0) async -> String? {
+    func start(_ requested: URL, preRoll: Double = 0, program: ShownProgram? = nil) async -> String? {
         let url = NetworkLogin.adopt(requested)
         StreamHistory.shared.note(url)
         guard !url.isFileURL else { return fail("Only a network address can be recorded in the background. Use Playback ▸ Recording ▸ Start Recording for what is playing.") }
@@ -69,6 +69,7 @@ final class BackgroundRecordings {
         let recorder = LiveRecorder(source: source, folder: folder, baseName: ConvertNaming.recordingBase(NetworkSource.displayName(url)), container: preferences.liveContainer)
         preferences.applyRecordingLimits(to: recorder)
         recorder.preRollSeconds = preRoll
+        recorder.shownProgram = program
         let entry = Entry(shown: NetworkSource.redacted(url), recorder: recorder)
         recorder.onFinished = { [weak self] result in
             Task { @MainActor in self?.finished(entry.id, result) }
@@ -81,7 +82,13 @@ final class BackgroundRecordings {
 
     /// Starts the quiet listening for a stream: nothing is written until `recordKept()`.
     @discardableResult
-    func keepLastSeconds(_ url: URL) async -> String? { await start(url, preRoll: Self.preRollSeconds) }
+    func keepLastSeconds(_ url: URL, program: ShownProgram? = nil) async -> String? { await start(url, preRoll: Self.preRollSeconds, program: program) }
+
+    /// The menu's way: the stream in the window, in the program or quality it shows at this moment.
+    func keepLastSeconds(of model: PlayerModel) async -> String? {
+        guard let url = model.url else { return nil }
+        return await keepLastSeconds(url, program: model.shownProgram)
+    }
 
     /// "Record from 30 Seconds Ago": the kept stretch is written, then the recording goes on until stopped. False when nothing was listening.
     @discardableResult

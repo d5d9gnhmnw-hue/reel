@@ -66,7 +66,7 @@ struct BarButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            Image(systemName: symbol).hdrSymbol()
                 .font(.system(size: iconSize, weight: .medium))
                 .frame(width: size, height: size)
                 .contentShape(Rectangle())
@@ -159,33 +159,16 @@ extension View {
     }
 }
 
-/// The message symbol; play and pause get a short HDR glint as the pill appears.
+/// The message symbol.
 private struct HUDGlyph: View {
     let symbol: String
     private var glints: Bool { symbol == "play.fill" || symbol == "pause.fill" }
-
-    var body: some View {
-        // The glint changes the environment below it, so the image that reads the color sits inside the modifier.
-        GlyphImage(symbol: symbol, glints: glints).modifier(GlintIf(enabled: glints))
-    }
-}
-
-private struct GlyphImage: View {
-    let symbol: String
-    let glints: Bool
     @Environment(\.hdrInterface) private var hdr
 
     var body: some View {
-        Image(systemName: symbol)
+        Image(systemName: symbol).hdrSymbol()
             .font(.system(size: 22, weight: .semibold))
             .foregroundStyle(glints ? AnyShapeStyle(hdr.color(.messageGlint)) : AnyShapeStyle(.hdrWhite))
-    }
-}
-
-private struct GlintIf: ViewModifier {
-    let enabled: Bool
-    func body(content: Content) -> some View {
-        if enabled { content.hdrGlint() } else { content }
     }
 }
 

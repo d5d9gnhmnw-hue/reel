@@ -49,6 +49,7 @@ struct StreamToNetworkSheet: View {
             Picker("Send to", selection: $state.sheetMode) {
                 ForEach(StreamWindowState.SheetMode.allCases) { Text($0.rawValue).tag($0) }
             }
+            .hdrControl()
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(state.isActive)
@@ -70,6 +71,7 @@ struct StreamToNetworkSheet: View {
                 Picker("Share on", selection: $state.selectedAddress) {
                     ForEach(state.choices) { Text($0.label).tag($0.address) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .disabled(state.isActive)
                 .accessibilityLabel("Network address to share on")
@@ -159,6 +161,7 @@ struct CastDeviceRow: View {
                 if cast.devices.isEmpty { Text("Looking for Chromecasts…").tag("") }
                 ForEach(cast.devices) { Text($0.name).tag($0.id) }
             }
+            .hdrControl()
             .labelsHidden()
             .frame(width: 130, alignment: .leading)
             .disabled(cast.isActive)
@@ -167,8 +170,9 @@ struct CastDeviceRow: View {
                 .disabled(cast.phase != .casting)
                 .frame(width: 80)
             HStack(spacing: 4) {
-                Image(systemName: "speaker.wave.2.fill").font(.callout).foregroundStyle(.hdrWhite(0.6)).accessibilityHidden(true)
+                Image(systemName: "speaker.wave.2.fill").hdrSymbol().font(.callout).foregroundStyle(.hdrWhite(0.6)).accessibilityHidden(true)
                 Slider(value: Binding(get: { cast.volume }, set: { cast.setVolume($0) }), in: 0...1)
+                    .hdrControl()
                     .disabled(cast.phase != .casting)
                     .accessibilityLabel("Chromecast volume")
             }
@@ -180,6 +184,7 @@ struct CastDeviceRow: View {
             Slider(value: Binding(get: { dragging ?? min(cast.position, max(1, cast.duration)) }, set: { dragging = $0 }), in: 0...max(1, cast.duration)) { editing in
                 if !editing, let target = dragging { Task { await cast.seek(to: target, model: model); dragging = nil } }
             }
+            .hdrControl()
             .disabled(!cast.canSeek)
             .opacity(cast.canSeek ? 1 : 0.4)
             .accessibilityLabel("Chromecast position")
@@ -230,6 +235,7 @@ struct DLNADeviceRow: View {
                     if dlna.devices.isEmpty { Text(dlna.isSearching ? "Looking for TVs…" : "No TV found").tag("") }
                     ForEach(dlna.devices) { Text($0.name).tag($0.id) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 130, alignment: .leading)
                 .disabled(dlna.isActive)
@@ -247,6 +253,7 @@ struct DLNADeviceRow: View {
                 Slider(value: Binding(get: { dragging ?? min(dlna.position, max(1, dlna.duration)) }, set: { dragging = $0 }), in: 0...max(1, dlna.duration)) { editing in
                     if !editing, let target = dragging { Task { await dlna.seek(to: target, model: model); dragging = nil } }
                 }
+                .hdrControl()
                 .disabled(!dlna.canSeek)
                 .opacity(dlna.canSeek ? 1 : 0.4)
                 .accessibilityLabel("TV position")

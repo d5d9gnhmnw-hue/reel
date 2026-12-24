@@ -90,6 +90,7 @@ struct SyncSubtitlesSheet: View {
                         Text(choice.isInstalled ? choice.name : choice.name + " (download needed)").tag(choice.id)
                     }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 280)
                 .disabled(choices.isLoading || sync.isRunning || finished)
@@ -97,6 +98,7 @@ struct SyncSubtitlesSheet: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 ProgressView(value: sync.isRunning ? Double(sync.heard) : 0, total: Double(max(sync.total, 1)))
+                    .hdrControl()
                     .progressViewStyle(.linear)
                     .tint(HDRForeground(.accentColor))
                     .opacity(sync.isRunning ? 1 : 0)

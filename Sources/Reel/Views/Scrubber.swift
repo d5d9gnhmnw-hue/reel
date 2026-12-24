@@ -64,7 +64,7 @@ struct Scrubber: View {
                     thumbnail(width: width, fraction: hoverFraction, lift: lines * Self.chapterLine)
                     VStack(spacing: 1) {
                         if let mark {
-                            Text("\(Image(systemName: "bookmark.fill")) \(mark.shownName)")
+                            Text("\(Image(systemName: "bookmark.fill")) \(mark.shownName)")   // HDR-exempt: a one-part symbol inside a text, raised with it
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
@@ -124,7 +124,7 @@ struct Scrubber: View {
         // markers, chapter ticks and the hover preview are drawn only; the spoken value says everything they show.
         .accessibilityRepresentation {
             let span = max(1, model.duration)
-            Slider(value: Binding(get: { min(span, model.displayTime) }, set: { model.seek(to: $0) }),
+            Slider(value: Binding(get: { min(span, model.displayTime) }, set: { model.seek(to: $0) }),   // HDR-exempt: for assistive technology only, never drawn
                    in: 0...span, step: min(span, max(1, Preferences.shared.skipInterval)))
                 .accessibilityLabel("Timeline")
                 .accessibilityValue(model.timelineSpokenValue)

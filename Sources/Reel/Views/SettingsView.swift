@@ -69,12 +69,14 @@ struct SettingsView: View {
         NavigationSplitView {
             List(selection: Binding(get: { pane }, set: { if let new = $0 { pane = new } })) {
                 ForEach(Self.groups, id: \.title) { group in
-                    Section(group.title) {
+                    Section {
                         ForEach(group.panes, id: \.self) { item in
-                            Label(item.title, systemImage: item.symbol)
+                            HDRSidebarLabel(title: item.title, symbol: item.symbol)
                                 .tag(item)
                                 .accessibilityLabel(item.title)
                         }
+                    } header: {
+                        Text(group.title).hdrControl(inLightWindows: false)
                     }
                 }
             }
@@ -116,7 +118,7 @@ struct SettingsView: View {
 
     private var playback: some View {
         Form {
-            Section("Resuming") {
+            Section(header: Text("Resuming").hdrControl()) {
                 labeledToggle("Resume where playback stopped", $prefs.resumePlayback)
                 labeledToggle("Show unfinished videos on the welcome screen", $prefs.showContinueWatching)
                     .disabled(!prefs.resumePlayback)
@@ -128,13 +130,15 @@ struct SettingsView: View {
                     Text("15 seconds").tag(15.0)
                     Text("30 seconds").tag(30.0)
                 }
+                .hdrControl()
                 .accessibilityLabel("Skip interval")
                 labeledToggle("Skip intros and recaps automatically", $prefs.skipIntrosAutomatically)
                 labeledToggle("Skip credits automatically", $prefs.skipCreditsAutomatically)
             } header: {
-                Text("Skipping")
+                Text("Skipping").hdrControl()
             } footer: {
                 Text("Needs chapters named like an intro, recap or credits. A Watch Intro button stays for five seconds after a skip.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 labeledToggle("Play the next file when one ends", $prefs.autoAdvance)
@@ -144,15 +148,17 @@ struct SettingsView: View {
                 labeledToggle("Carry the playback speed too", $prefs.carrySeriesSpeed)
                     .disabled(!prefs.carrySeriesChoices)
             } header: {
-                Text("Next Episode")
+                Text("Next Episode").hdrControl()
             } footer: {
                 Text("A file with no choices of its own starts with your choices from the last episode in the same folder: audio and subtitles by language, delays and picture size. Files you chose for before keep their own.")
+                    .foregroundStyle(.hdrSecondary)
             }
-            Section("Discs") {
+            Section(header: Text("Discs").hdrControl()) {
                 Picker("Open a DVD at", selection: $prefs.discStartsAtMenu) {
                     Text("Main Title").tag(false)
                     Text("Disc Menu").tag(true)
                 }
+                .hdrControl()
                 .accessibilityLabel("Open a DVD at")
                 .help("A DVD without a menu always plays its main title. A Blu-ray plays its main title.")
             }
@@ -162,40 +168,49 @@ struct SettingsView: View {
 
     private var window: some View {
         Form {
-            Section("Window") {
+            Section(header: Text("Window").hdrControl()) {
                 labeledToggle("Remember window size and position", $prefs.rememberWindow)
                 labeledToggle("Open several files as one playlist", $prefs.openMultipleAsPlaylist)
                 labeledToggle("Pause when the window is minimized", $prefs.pauseWhenMinimized)
+                labeledToggle("Pause when the screen locks", $prefs.pauseWhenScreenLocks)
+                    .help("Also when the screen is put to sleep or another user takes over the Mac. Music plays on.")
             }
             Section {
                 labeledToggle("Show Playback Statistics (decoder, hardware use, CPU/GPU)", $prefs.showStatistics)
             } header: {
-                Text("Statistics")
+                Text("Statistics").hdrControl()
             } footer: {
                 Text("View ▸ Show Playback Statistics (⌘1) shows what the display is delivering. HDR video always plays at the display's full brightness.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
-                LabeledContent("Interface HDR brightness") {
-                    Picker("Interface HDR brightness", selection: $prefs.interfaceHDR) {
-                        ForEach(InterfaceHDRStrength.allCases) { Text($0.label).tag($0) }
+                VStack(alignment: .leading, spacing: 5) {
+                    LabeledContent("Interface HDR brightness") {
+                        Picker("Interface HDR brightness", selection: $prefs.interfaceHDR) {
+                            ForEach(InterfaceHDRStrength.allCases) { Text($0.label).tag($0) }
+                        }
+                        .hdrControl()
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 300)
+                        .accessibilityLabel("Interface HDR brightness")
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .frame(width: 300)
-                    .accessibilityLabel("Interface HDR brightness")
+                    HDRDisplayLine()
                 }
                 LabeledContent("Hide controls after") {
                     Slider(value: $prefs.controlsHideDelay, in: 1...6, step: 0.5) {
                         Text("Hide controls after")
                     } minimumValueLabel: { Text("1 s") } maximumValueLabel: { Text("6 s") }
+                        .hdrControl()
                         .labelsHidden()
                         .frame(width: 300)
                         .accessibilityValue("\(prefs.controlsHideDelay.formatted()) seconds")
                 }
             } header: {
-                Text("Interface")
+                Text("Interface").hdrControl()
             } footer: {
-                Text("On an HDR display, Reel's whole player interface is drawn brighter than white, at the level you choose. Subtle and Bright switch off with Reduce Motion, Reduce Transparency, Increase Contrast or Low Power Mode. Subtitles, the video and the system's own menus are not affected.")
+                Text("On an HDR display, Reel's whole interface is drawn brighter than white, in every window and at all times, at the level you choose. Subtitles, the video and the system's own menus are not affected.")
+                    .foregroundStyle(.hdrSecondary)
             }
         }
         .formStyle(.grouped)
@@ -210,9 +225,10 @@ struct SettingsView: View {
                 labeledToggle(NonMenuShortcuts.Gesture.smartMagnify.settingsTitle, $prefs.gestureSmartMagnify)
                 labeledToggle(NonMenuShortcuts.Gesture.swipePlaylist.settingsTitle, $prefs.gestureSwipePlaylist)
             } header: {
-                Text("Trackpad and Mouse Wheel")
+                Text("Trackpad and Mouse Wheel").hdrControl()
             } footer: {
                 Text("Gestures work over the picture only, not over the control bar or a panel. The three-finger swipe needs \"Swipe between pages\" in System Settings ▸ Trackpad ▸ More Gestures. Every gesture also has a key or menu item; Help ▸ Keyboard Shortcuts lists them all.")
+                    .foregroundStyle(.hdrSecondary)
             }
         }
         .formStyle(.grouped)
@@ -225,6 +241,7 @@ struct SettingsView: View {
                 MusicSettingsRows(music: MusicPreferences.shared)
             } footer: {
                 Text("Songs join without a gap, or fade into each other. ReplayGain tags are used by Normalize Volume; Settings ▸ Audio says which kind.")
+                    .foregroundStyle(.hdrSecondary)
             }
         }
         .formStyle(.grouped)
@@ -251,21 +268,24 @@ struct SettingsView: View {
                 Button("Forget All Saved Video Adjustments") { prefs.forgetAllVideoLooks() }
                     .accessibilityLabel("Forget all saved video adjustments")
             } header: {
-                Text("Video Adjustments")
+                Text("Video Adjustments").hdrControl()
             } footer: {
                 Text("Video ▸ Video Adjustments (⌥⌘V) sets the picture. Reel remembers it for each video. With the first switch on, one set of sliders applies to every video. Rotation, flips and crop always stay with each video. Adjusting moves a native-engine file to the extended engine.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 Picker("Engine", selection: $prefs.engineMode) {
                     ForEach(EngineSelector.Mode.allCases) { mode in Text(mode.label).tag(mode) }
                 }
+                .hdrControl()
                 .pickerStyle(.radioGroup)
                 labeledToggle("Hardware decoding (VideoToolbox) in the extended engine", $prefs.hardwareDecoding)
                 labeledToggle("Use the macOS Dolby Vision decoder for MKV files", $prefs.systemDolbyVision)
             } header: {
-                Text("Decoding")
+                Text("Decoding").hdrControl()
             } footer: {
                 Text("Automatic plays MP4 and MOV through AVFoundation, as QuickTime Player does, and decodes everything else (MKV, AVI, WebM, TS…) with FFmpeg. Dolby Vision profile 5 needs the native engine or, in MKV files, the macOS decoder. The decoder switches apply to files opened from now on.")
+                    .foregroundStyle(.hdrSecondary)
             }
         }
         .formStyle(.grouped)
@@ -276,9 +296,10 @@ struct SettingsView: View {
             Section {
                 labeledToggle("Load matching subtitle files next to the video", $prefs.autoLoadSubtitles)
             } header: {
-                Text("Subtitle Files")
+                Text("Subtitle Files").hdrControl()
             } footer: {
                 Text("Generate, Translate and Sync are in the Subtitles menu. Text and bitmap subtitles work in the extended engine; AVFoundation draws its own in the native engine.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 LabeledContent("Preferred subtitle language") {
@@ -290,21 +311,23 @@ struct SettingsView: View {
                     .disabled(!prefs.carrySeriesChoices)
                     .help("After you translate a track with Subtitles ▸ Translate Subtitles…, the next episode in the same folder is translated the same way if that language pair is on this Mac. Off: it starts with the original track.")
             } header: {
-                Text("Languages")
+                Text("Languages").hdrControl()
             } footer: {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Forced subtitles translate only foreign speech and signs. When the sound is in your language and the file has such a track, it is shown on its own; a choice you made for that video always wins.")
                     Text("Used when a video has no remembered choice. System default leaves the file's own defaults alone; Off never turns subtitles on by itself; only a forced track that the file itself starts with stays on.")
                 }
+                .foregroundStyle(.hdrSecondary)
             }
             Section {
                 labeledToggle("Use the caption's own style", $prefs.captionOwnStyle)
                     .help("Closed captions can ask for colored, italic or underlined words. This shows them as sent; the size, position and background stay yours.")
                 labeledToggle("Look for closed captions in streams", $prefs.captionsInStreams)
             } header: {
-                Text("Closed Captions")
+                Text("Closed Captions").hdrControl()
             } footer: {
                 Text("Own style shows colored, italic and underlined words as the broadcaster sent them; size, position and background stay yours. Looking in a stream opens a second connection to the same address for the first seconds, to find out whether it carries captions. Off: captions are found only in files on this Mac.")
+                    .foregroundStyle(.hdrSecondary)
             }
         }
         .formStyle(.grouped)
@@ -321,6 +344,7 @@ struct SettingsView: View {
                     Slider(value: $prefs.subtitleScale, in: 0.6...1.8, step: 0.1) {
                         Text("Text size")
                     } minimumValueLabel: { Text("A").font(.caption).accessibilityLabel("Smaller") } maximumValueLabel: { Text("A").font(.title3).accessibilityLabel("Larger") }
+                        .hdrControl()
                         .labelsHidden()
                         .frame(width: 220)
                         .accessibilityValue("\(Int((prefs.subtitleScale * 100).rounded())) percent")
@@ -330,11 +354,11 @@ struct SettingsView: View {
                         ForEach(SubtitleStyle.TextColor.allCases) { choice in
                             Button { prefs.subtitleTextColor = choice } label: {
                                 Circle()
-                                    .fill(choice.color)
+                                    .fill(.hdr(choice.color))
                                     .frame(width: 18, height: 18)
-                                    .overlay(Circle().strokeBorder(.secondary.opacity(0.5), lineWidth: 0.5))
+                                    .overlay(Circle().strokeBorder(.hdr(Color.secondary.opacity(0.5)), lineWidth: 0.5))
                                     .padding(3)
-                                    .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 2).opacity(prefs.subtitleTextColor == choice ? 1 : 0))
+                                    .overlay(Circle().strokeBorder(.hdr(.accentColor), lineWidth: 2).opacity(prefs.subtitleTextColor == choice ? 1 : 0))
                             }
                             .buttonStyle(.plain)
                             .help(choice.label)
@@ -348,6 +372,7 @@ struct SettingsView: View {
                     Picker("Background", selection: $prefs.subtitleBackground) {
                         ForEach(SubtitleStyle.Background.allCases) { Text($0.label).tag($0) }
                     }
+                    .hdrControl()
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 220)
@@ -356,6 +381,7 @@ struct SettingsView: View {
                     Slider(value: $prefs.subtitleBottomMargin, in: SubtitleStyle.marginRange, step: 0.01) {
                         Text("Position")
                     } minimumValueLabel: { Text("Low").font(.caption) } maximumValueLabel: { Text("High").font(.caption) }
+                        .hdrControl()
                         .labelsHidden()
                         .frame(width: 220)
                         .accessibilityValue("\(Int((prefs.subtitleBottomMargin * 100).rounded())) percent from the bottom")
@@ -364,7 +390,7 @@ struct SettingsView: View {
                     Spacer()
                     Button("Reset Style") {
                         prefs.subtitleScale = 1
-                        prefs.subtitleTextColor = .white
+                        prefs.subtitleTextColor = .white   // HDR-exempt: the color of the subtitles, not of the interface
                         prefs.subtitleBackground = .box
                         prefs.subtitleBottomMargin = SubtitleStyle.defaultMargin
                     }
@@ -383,6 +409,7 @@ struct SettingsView: View {
                 Picker("Second track position", selection: $second.position) {
                     ForEach(SecondSubtitleSettings.Position.allCases) { Text($0.label).tag($0) }
                 }
+                .hdrControl()
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 280)
@@ -391,6 +418,7 @@ struct SettingsView: View {
                 Slider(value: $second.scale, in: SecondSubtitleSettings.scaleRange, step: 0.05) {
                     Text("Second track text size")
                 } minimumValueLabel: { Text("A").font(.caption).accessibilityLabel("Smaller") } maximumValueLabel: { Text("A").font(.title3).accessibilityLabel("Larger") }
+                    .hdrControl()
                     .labelsHidden()
                     .frame(width: 220)
                     .accessibilityValue("\(Int((second.scale * 100).rounded())) percent")
@@ -400,11 +428,11 @@ struct SettingsView: View {
                     ForEach(SubtitleStyle.TextColor.allCases) { choice in
                         Button { second.textColor = choice } label: {
                             Circle()
-                                .fill(choice.color)
+                                .fill(.hdr(choice.color))
                                 .frame(width: 18, height: 18)
-                                .overlay(Circle().strokeBorder(.secondary.opacity(0.5), lineWidth: 0.5))
+                                .overlay(Circle().strokeBorder(.hdr(Color.secondary.opacity(0.5)), lineWidth: 0.5))
                                 .padding(3)
-                                .overlay(Circle().strokeBorder(Color.accentColor, lineWidth: 2).opacity(second.textColor == choice ? 1 : 0))
+                                .overlay(Circle().strokeBorder(.hdr(.accentColor), lineWidth: 2).opacity(second.textColor == choice ? 1 : 0))
                         }
                         .buttonStyle(.plain)
                         .help(choice.label)
@@ -420,9 +448,10 @@ struct SettingsView: View {
                     .disabled(second.isDefault)
             }
         } header: {
-            Text("Second Subtitle Track")
+            Text("Second Subtitle Track").hdrControl()
         } footer: {
             Text("Applies to text subtitles drawn by Reel (extended engine and subtitle files). Bitmap subtitles keep the disc's own look, and AVFoundation styles its own subtitles in the native engine.")
+                .foregroundStyle(.hdrSecondary)
         }
     }
 
@@ -440,6 +469,7 @@ struct SettingsView: View {
                 Text(Locale.current.localizedString(forLanguageCode: language.code) ?? language.code).tag(language.code)
             }
         }
+        .hdrControl()
         .labelsHidden()
         .frame(width: 180, alignment: .trailing)
     }

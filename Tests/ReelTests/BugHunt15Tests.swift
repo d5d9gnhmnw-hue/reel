@@ -598,6 +598,10 @@ final class BugHunt15SleepWakeTests: BugHunt15Case {
         engine.handleSystemWillSleep()
         engine.seek(to: 3.0)
         engine.handleSystemDidWake()
+        spin(0.5)
+        XCTAssertFalse(engine.isPlaying, "a film stands after the wake")
+        XCTAssertEqual(engine.currentTime, 3.0, accuracy: 0.1)
+        engine.play()
         spin(3) { engine.currentTime > 3.0 }
         XCTAssertGreaterThanOrEqual(engine.currentTime, 2.9, "the wake sent the player back to where it went to sleep")
         XCTAssertTrue(engine.isPlaying)
@@ -666,6 +670,10 @@ final class BugHunt15SleepWakeTests: BugHunt15Case {
         spin(0.5)
         XCTAssertEqual(engine.currentTime, slept, accuracy: 0.05, "the clock ran during sleep")
         engine.handleSystemDidWake()
+        spin(0.5)
+        XCTAssertFalse(engine.isPlaying, "a film stands after the wake")
+        XCTAssertEqual(engine.currentTime, slept, accuracy: 0.1)
+        engine.play()
         spin(3) { engine.currentTime > slept + 0.4 }
         XCTAssertGreaterThan(engine.currentTime, slept + 0.3)
         // Paused before sleep stays paused after wake.

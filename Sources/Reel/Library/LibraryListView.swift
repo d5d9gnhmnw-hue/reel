@@ -14,7 +14,7 @@ struct LibraryListHeader: View {
                     HStack(spacing: 3) {
                         if column.isRightAligned { Spacer(minLength: 0) }
                         Text(column.title).lineLimit(1)
-                        Image(systemName: model.sortReversed == model.sort.firstDirectionAscending ? "chevron.down" : "chevron.up")
+                        Image(systemName: model.sortReversed == model.sort.firstDirectionAscending ? "chevron.down" : "chevron.up").hdrSymbol()
                             .font(.system(size: 8))
                             .opacity(column.sort != nil && column.sort == model.sort ? 1 : 0)
                             .accessibilityHidden(true)
@@ -60,6 +60,7 @@ struct LibraryListRow: View {
             Canvas { context, size in
                 Self.draw(&context, size: size, columns: columns, cells: cells, nameWidth: nameWidth, missing: missing)
             }
+            .hdrControl()      // a Canvas ends at normal white: the finished drawing is raised
             .padding(.horizontal, LibraryLayout.horizontalPadding)
             .frame(height: LibraryLayout.listRowHeight)
             .overlay(alignment: .leading) { stateMark.padding(.leading, LibraryLayout.horizontalPadding) }
@@ -115,11 +116,11 @@ struct LibraryListRow: View {
     private var stateMark: some View {
         ZStack {
             if item.isMissing {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.hdr(Color(red: 1, green: 0.8, blue: 0.35)))
+                Image(systemName: "exclamationmark.triangle.fill").hdrSymbol().foregroundStyle(.hdr(Color(red: 1, green: 0.8, blue: 0.35)))
             } else if item.progress == .watched {
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.hdr(Color(red: 0.4, green: 0.85, blue: 0.55)))
+                Image(systemName: "checkmark.circle.fill").hdrSymbol().foregroundStyle(.hdr(Color(red: 0.4, green: 0.85, blue: 0.55)))
             } else if case .partway = item.progress {
-                Image(systemName: "circle.lefthalf.filled").foregroundStyle(.hdr(Color(red: 0.35, green: 0.7, blue: 1)))
+                Image(systemName: "circle.lefthalf.filled").hdrSymbol().foregroundStyle(.hdr(Color(red: 0.35, green: 0.7, blue: 1)))
             }
         }
         .font(.system(size: 11))
@@ -140,6 +141,9 @@ struct LibraryContextMenu: View {
     var body: some View {
         Button(ids.count > 1 ? "Play \(ids.count) Files" : "Play") { model.play(ids) }
         Button("Add to Playlist") { model.addToPlaylist(ids) }
+        Divider()
+        Button("Mark as Watched") { model.markWatched(ids) }
+        Button("Mark as Unwatched") { model.markUnwatched(ids) }
         Divider()
         Button("Edit Details…") { model.batchRequest = ids }
             .disabled(ids.count < 2)
@@ -227,29 +231,30 @@ struct SmartFolderEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(folder.name.isEmpty ? "New Smart Folder" : "Smart Folder").font(.title3.weight(.semibold)).padding([.horizontal, .top]).accessibilityAddTraits(.isHeader)
+            Text(folder.name.isEmpty ? "New Smart Folder" : "Smart Folder").foregroundStyle(.hdrPrimary).font(.title3.weight(.semibold)).padding([.horizontal, .top]).accessibilityAddTraits(.isHeader)
             HStack {
-                TextField("Name", text: $folder.name).textFieldStyle(.roundedBorder).accessibilityLabel("Smart folder name")
+                TextField("Name", text: $folder.name).hdrControl().textFieldStyle(.roundedBorder).accessibilityLabel("Smart folder name")
                 Picker("Match", selection: $folder.matchAll) {
                     Text("All of the rules").tag(true)
                     Text("Any of the rules").tag(false)
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 160)
                 .accessibilityLabel("Match all or any rule")
             }
             .padding()
-            Divider()
+            Divider().hdrControl()
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(folder.rules.enumerated()), id: \.offset) { index, rule in
                         ruleRow(index: index, rule: rule).frame(height: Self.rowHeight)
                     }
-                    if folder.activeRules.isEmpty { Text(folder.rules.isEmpty ? "No rules: every file matches" : "Only empty rules: every file matches").font(.callout).foregroundStyle(.secondary) }
+                    if folder.activeRules.isEmpty { Text(folder.rules.isEmpty ? "No rules: every file matches" : "Only empty rules: every file matches").font(.callout).foregroundStyle(.hdrSecondary) }
                 }
                 .padding()
             }
-            Divider()
+            Divider().hdrControl()
             HStack {
                 Button("Add Rule") { if folder.rules.count < SmartFolderStore.maximumRules { folder.rules.append(.watch(.unwatched)) } }
                     .disabled(folder.rules.count >= SmartFolderStore.maximumRules)
@@ -269,13 +274,14 @@ struct SmartFolderEditorSheet: View {
             Picker("Rule", selection: Binding(get: { Self.kind(of: rule) }, set: { new in if new != Self.kind(of: rule) { folder.rules[index] = Self.defaultRule(for: new) } })) {
                 ForEach(Kind.allCases) { Text($0.label).tag($0) }
             }
+            .hdrControl()
             .labelsHidden()
             .frame(width: 130)
             .accessibilityLabel("Rule \(index + 1) kind")
             valueControl(index: index, rule: rule)
-            if rule.isIgnored { Text("Empty: ignored").font(.callout).foregroundStyle(.secondary).fixedSize().accessibilityLabel("Rule \(index + 1) is empty and is ignored") }
+            if rule.isIgnored { Text("Empty: ignored").font(.callout).foregroundStyle(.hdrSecondary).fixedSize().accessibilityLabel("Rule \(index + 1) is empty and is ignored") }
             Spacer(minLength: 0)
-            Button { folder.rules.remove(at: index) } label: { Image(systemName: "minus.circle") }
+            Button { folder.rules.remove(at: index) } label: { Image(systemName: "minus.circle").hdrSymbol().foregroundStyle(.hdrPrimary) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove rule \(index + 1)")
         }
@@ -287,25 +293,25 @@ struct SmartFolderEditorSheet: View {
         case .watch(let state):
             Picker("State", selection: Binding(get: { state }, set: { folder.rules[index] = .watch($0) })) {
                 ForEach(SmartRule.Watch.allCases, id: \.self) { Text($0.label).tag($0) }
-            }.labelsHidden().frame(width: 150).accessibilityLabel("Watching state")
+            }.hdrControl().labelsHidden().frame(width: 150).accessibilityLabel("Watching state")
         case .addedWithin(let days):
-            Stepper("In the last \(days) days", value: Binding(get: { days }, set: { folder.rules[index] = .addedWithin(days: $0) }), in: 1...3650)
+            Stepper("In the last \(days) days", value: Binding(get: { days }, set: { folder.rules[index] = .addedWithin(days: $0) }), in: 1...3650).hdrControl()
         case .playedWithin(let days):
-            Stepper("In the last \(days) days", value: Binding(get: { days }, set: { folder.rules[index] = .playedWithin(days: $0) }), in: 1...3650)
+            Stepper("In the last \(days) days", value: Binding(get: { days }, set: { folder.rules[index] = .playedWithin(days: $0) }), in: 1...3650).hdrControl()
         case .kind(let kind):
             Picker("Kind", selection: Binding(get: { kind }, set: { folder.rules[index] = .kind($0) })) {
                 ForEach(SmartRule.Kind.allCases, id: \.self) { Text($0.label).tag($0) }
-            }.labelsHidden().frame(width: 150).accessibilityLabel("Kind of file")
+            }.hdrControl().labelsHidden().frame(width: 150).accessibilityLabel("Kind of file")
         case .resolution(let size):
             Picker("Size", selection: Binding(get: { size }, set: { folder.rules[index] = .resolution($0) })) {
                 ForEach(SmartRule.Resolution.allCases, id: \.self) { Text($0.label).tag($0) }
-            }.labelsHidden().frame(width: 160).accessibilityLabel("Picture size")
+            }.hdrControl().labelsHidden().frame(width: 160).accessibilityLabel("Picture size")
         case .hdr:
-            Text("The picture is HDR").foregroundStyle(.secondary)
+            Text("The picture is HDR").foregroundStyle(.hdrSecondary)
         case .codec(let name):
-            TextField("Codec", text: Binding(get: { name }, set: { folder.rules[index] = .codec($0) })).textFieldStyle(.roundedBorder).frame(width: 150).accessibilityLabel("Codec contains")
+            TextField("Codec", text: Binding(get: { name }, set: { folder.rules[index] = .codec($0) })).hdrControl().textFieldStyle(.roundedBorder).frame(width: 150).accessibilityLabel("Codec contains")
         case .folder(let text):
-            TextField("Folder name", text: Binding(get: { text }, set: { folder.rules[index] = .folder($0) })).textFieldStyle(.roundedBorder).frame(width: 190).accessibilityLabel("Folder name contains")
+            TextField("Folder name", text: Binding(get: { text }, set: { folder.rules[index] = .folder($0) })).hdrControl().textFieldStyle(.roundedBorder).frame(width: 190).accessibilityLabel("Folder name contains")
         }
     }
 }

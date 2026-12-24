@@ -70,6 +70,8 @@ final class SleepTimer {
     /// End of Current Video: the window it belongs to, and the video in it that will stop playback (nil: the next one).
     @ObservationIgnored private weak var endTarget: (any SleepTimerTarget)?
     @ObservationIgnored private var endToken: Int?
+    /// That video stands where its download stopped (`videoStandsStill`): nothing is faded until it goes on.
+    @ObservationIgnored private var standsStill = false
     @ObservationIgnored private(set) var firedCount = 0
     /// How often the running timer wakes the app, nil when there is none (tests).
     var tickerInterval: TimeInterval? { ticker?.timeInterval }
@@ -123,6 +125,7 @@ final class SleepTimer {
         deadline = nil
         endTarget = nil
         endToken = nil
+        standsStill = false
         secondsLeft = nil
         isOffering = false
         warned = false
@@ -164,7 +167,8 @@ final class SleepTimer {
             isOffering = true
             targets().forEach { $0.sleepSetOffer(true) }
         }
-        fadeTowards(Self.fadeFactor(secondsLeft: left))
+        if standsStill, endTarget?.sleepIsPlaying == true { standsStill = false }
+        fadeTowards(standsStill ? 1 : Self.fadeFactor(secondsLeft: left))
         retune()
     }
 
@@ -221,11 +225,23 @@ final class SleepTimer {
         return true
     }
 
+    /// The video in `window` stands because the rest of its download has not come. For someone who sleeps that is the end, so the other windows stop as well and
+    /// every volume is back. The timer waits on for the real end.
+    func videoStandsStill(in window: any SleepTimerTarget) {
+        guard waitsForEnd(of: window) else { return }
+        standsStill = true
+        for other in targets() where other !== window && other.sleepIsPlaying {
+            other.sleepPause()
+            other.sleepShow(symbol: "moon.zzz", text: "Sleep timer: paused", duration: 4)
+        }
+    }
+
     /// A window loaded another video (the next of a playlist, or a different file). An end-of-video timer follows its window: it now waits
     /// for the end of that video.
     func videoDidLoad(in window: any SleepTimerTarget) {
         guard case .endOfVideo = choice, let target = endTarget, target === window else { return }
         endToken = window.sleepVideoToken
+        standsStill = false
         warned = false
         interacted = false
         if isOffering { isOffering = false; targets().forEach { $0.sleepSetOffer(false) } }

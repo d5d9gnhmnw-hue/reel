@@ -132,6 +132,10 @@ final class LibraryHistory: @unchecked Sendable {
     private struct Saved: Codable {
         var played: [String: Date] = [:]
         var finished: [String: Date] = [:]
+        /// Which file each path was (absent in a history written by an earlier version).
+        var facts: [String: FileIdentity]?
+        /// Marked as unwatched by hand and not opened since: these take no other entry's marks or place.
+        var cleared: [String: Date]?
     }
 
     private let file: URL?
@@ -163,11 +167,24 @@ final class LibraryHistory: @unchecked Sendable {
         try? data.write(to: file, options: .atomic)
     }
 
-    func noteOpened(_ url: URL, at date: Date = Date()) {
+    /// `file`: what the drive said the file is; with it, the marks of a film that was renamed or moved come along.
+    func noteOpened(_ url: URL, file: FileIdentity? = nil, at date: Date = Date()) {
         guard url.isFileURL else { return }
         lock.lock()
+        if let file {
+            let path = url.path
+            var facts = saved.facts ?? [:]
+            if saved.played[path] == nil, saved.finished[path] == nil, saved.cleared?[path] == nil, let found = FileIdentity.Index(facts).match(file, excluding: path) {
+                saved.finished[path] = saved.finished[found.key]
+                if found.sameFile { saved.played[found.key] = nil; saved.finished[found.key] = nil; facts[found.key] = nil }
+            }
+            facts[path] = file
+            saved.facts = facts
+        }
         saved.played[url.path] = date
+        saved.cleared?[url.path] = nil
         Self.trim(&saved.played)
+        saved.facts = saved.facts?.filter { saved.played[$0.key] != nil || saved.finished[$0.key] != nil }
         lock.unlock()
         scheduleSave()
     }
@@ -181,13 +198,38 @@ final class LibraryHistory: @unchecked Sendable {
         scheduleSave()
     }
 
+    /// Mark as Watched and Mark as Unwatched, for any number of files at once.
+    /// With what the drive said each file is, the mark follows a rename, and one that came along from the file's old address goes with it.
+    func setFinished(_ paths: [String], _ finished: Bool, files: [String: FileIdentity] = [:], at date: Date = Date()) {
+        lock.lock()
+        var facts = saved.facts ?? [:], cleared = saved.cleared ?? [:]
+        let index = FileIdentity.Index(facts)
+        for path in paths {
+            if let file = files[path] {
+                if let found = index.match(file, excluding: path), found.sameFile {
+                    if saved.played[path] == nil { saved.played[path] = saved.played[found.key] }
+                    saved.played[found.key] = nil; saved.finished[found.key] = nil; facts[found.key] = nil
+                }
+                facts[path] = file
+            }
+            saved.finished[path] = finished ? date : nil
+            cleared[path] = finished ? nil : date
+        }
+        Self.trim(&saved.finished)
+        Self.trim(&cleared)
+        saved.cleared = cleared
+        saved.facts = facts.filter { saved.played[$0.key] != nil || saved.finished[$0.key] != nil }
+        lock.unlock()
+        scheduleSave()
+    }
+
     func lastPlayed(_ path: String) -> Date? { lock.lock(); defer { lock.unlock() }; return saved.played[path] }
     func isFinished(_ path: String) -> Bool { lock.lock(); defer { lock.unlock() }; return saved.finished[path] != nil }
 
     /// Copies for a background pass over thousands of files (one lock, no per-file calls).
-    func snapshot() -> (played: [String: Date], finished: Set<String>) {
+    func snapshot() -> (played: [String: Date], finished: Set<String>, facts: [String: FileIdentity], cleared: Set<String>) {
         lock.lock(); defer { lock.unlock() }
-        return (saved.played, Set(saved.finished.keys))
+        return (saved.played, Set(saved.finished.keys), saved.facts ?? [:], Set((saved.cleared ?? [:]).keys))
     }
 
     private static func trim(_ dates: inout [String: Date]) {
@@ -216,7 +258,7 @@ final class LibraryHistory: @unchecked Sendable {
 /// Finds the media files under a folder, and looks at single paths when the watcher reports a change.
 enum LibraryScanner {
     static let maxFiles = 100_000
-    static let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .addedToDirectoryDateKey, .creationDateKey]
+    static let keys: [URLResourceKey] = [.fileIdentifierKey, .volumeUUIDStringKey, .isDirectoryKey, .isRegularFileKey, .isPackageKey, .fileSizeKey, .contentModificationDateKey, .addedToDirectoryDateKey, .creationDateKey]
 
     private final class CancelFlag: @unchecked Sendable {
         private let lock = NSLock()
@@ -315,7 +357,7 @@ enum LibraryScanner {
         let dir = (relative as NSString).deletingLastPathComponent
         let modified = values.contentModificationDate ?? Date(timeIntervalSince1970: 0)
         return LibraryFile(path: path, folderID: folder.id, relativeDirectory: dir, name: url.lastPathComponent, size: Int64(values.fileSize ?? 0), modified: modified,
-                           added: values.addedToDirectoryDate ?? values.creationDate ?? modified)
+                           added: values.addedToDirectoryDate ?? values.creationDate ?? modified, disk: FileIdentity.disk(of: values))
     }
 
     /// What a batch of changed paths does to the library: files to add or replace, paths (files or whole folders) that are gone.

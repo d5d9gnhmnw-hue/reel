@@ -218,6 +218,8 @@ enum Replaceable: Sendable, Equatable {
 struct ConvertRequest: Sendable {
     var source: URL
     var destination: URL
+    /// The program of a broadcast, or the quality of a list, to keep; nil keeps the one a player starts in, or the best.
+    var program: ShownProgram?
     var preset: ConvertPreset = .keepQuality
     /// Keep Quality only: which container to write.
     var container: OutputContainer = .mp4

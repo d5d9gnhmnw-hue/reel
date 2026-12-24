@@ -159,6 +159,8 @@ final class EndOfPlaylistAction {
         let rounded = max(0, Int(left.rounded(.up)))
         if rounded != secondsLeft { secondsLeft = rounded }
         guard left <= 0 else { return }
+        // The time ran out unseen (the Mac slept through the notice, or its clock was set on): nothing is done hours later.
+        guard left > -5 else { cancel(quietly: true); return }
         let what = action
         let w = window
         reset()

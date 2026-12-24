@@ -64,8 +64,8 @@ enum CaptionCarrying {
     }
 
     /// The channels an embedded-caption file carries (empty when none, or when the file is not local or cannot hold captions). Blocking.
-    static func channels(of url: URL, from: Double? = nil, to: Double? = nil, interrupt: IOInterruptToken? = nil) -> [CaptionChannel] {
-        CaptionDetector.scan(url: url, from: from, to: to, interrupt: interrupt)?.channels ?? []
+    static func channels(of url: URL, from: Double? = nil, to: Double? = nil, stream: Int? = nil, interrupt: IOInterruptToken? = nil) -> [CaptionChannel] {
+        CaptionDetector.scan(url: url, from: from, to: to, stream: stream, interrupt: interrupt)?.channels ?? []
     }
 
     /// True when `output` carries every channel in `expected` (a converted file is checked after the job).
@@ -77,8 +77,8 @@ enum CaptionCarrying {
     /// Writes the captions of `source` that the viewer would see by default (Service 1, else CC1) as `<output name>.srt` beside `output`. Returns the file, nil when the
     /// source has none. Blocking.
     @discardableResult
-    static func writeSidecar(source: URL, beside output: URL, from: Double? = nil, to: Double? = nil, interrupt: IOInterruptToken? = nil, isCancelled: () -> Bool = { false }) throws -> URL? {
-        let list = channels(of: source, from: from, to: to, interrupt: interrupt)
+    static func writeSidecar(source: URL, beside output: URL, from: Double? = nil, to: Double? = nil, stream: Int? = nil, interrupt: IOInterruptToken? = nil, isCancelled: () -> Bool = { false }) throws -> URL? {
+        let list = channels(of: source, from: from, to: to, stream: stream, interrupt: interrupt)
         guard let channel = list.contains(.service(1)) ? .service(1) : list.first else { return nil }
         // A file that is already there (another conversion of the same name, or the owner's own subtitles) is never replaced: the next free number is used.
         let stem = output.deletingPathExtension()
@@ -88,7 +88,7 @@ enum CaptionCarrying {
             target = URL(fileURLWithPath: stem.path + " \(n)").appendingPathExtension("srt")
             n += 1
         }
-        try CaptionExport.export(url: source, source: .channel(channel), to: target, format: .srt, clip: from.map { (from: $0, to: to) } ?? to.map { (from: 0, to: $0) }, interrupt: interrupt, isCancelled: isCancelled)
+        try CaptionExport.export(url: source, source: .channel(channel), to: target, format: .srt, clip: from.map { (from: $0, to: to) } ?? to.map { (from: 0, to: $0) }, stream: stream, interrupt: interrupt, isCancelled: isCancelled)
         return target
     }
 

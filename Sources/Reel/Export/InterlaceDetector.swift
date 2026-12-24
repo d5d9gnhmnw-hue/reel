@@ -26,20 +26,21 @@ enum InterlaceDetector {
         return detect(video: video, url: info.url)
     }
 
-    private static func cacheKey(_ url: URL) -> String {
-        url.path + "|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
+    /// The stream is part of it: the programs of one broadcast capture are judged each by itself.
+    private static func cacheKey(_ url: URL, _ stream: Int) -> String {
+        url.path + "|\(stream)|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
     }
 
     /// What `detect` found before, without decoding anything (nil: not looked at yet). Safe on the main thread.
     static func cachedVerdict(video: StreamInfo, url: URL) -> Verdict? {
         if video.fieldOrderHint == "progressive" { return Verdict(interlaced: false, framesChecked: 0, interlacedFrames: 0, text: "progressive (the file says so)") }
         cacheLock.lock(); defer { cacheLock.unlock() }
-        return cache[cacheKey(url)]
+        return cache[cacheKey(url, video.index)]
     }
 
     static func detect(video: StreamInfo, url: URL) -> Verdict? {
         if video.fieldOrderHint == "progressive" { return Verdict(interlaced: false, framesChecked: 0, interlacedFrames: 0, text: "progressive (the file says so)") }
-        let key = cacheKey(url)
+        let key = cacheKey(url, video.index)
         cacheLock.lock()
         if let hit = cache[key] { cacheLock.unlock(); return hit }
         cacheLock.unlock()

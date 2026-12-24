@@ -4,8 +4,7 @@ import XCTest
 /// The full run of 1.0.8 caught a film from a slow server that went on for 0.6 seconds and stood again (HuntC7HeldTests, about one run in 25): the picture queue was
 /// taken for full between two reads.
 final class HuntM8FullQueueTests: XCTestCase {
-    private let start = Date(timeIntervalSinceReferenceDate: 0)
-    private func at(_ seconds: Double) -> Date { start.addingTimeInterval(seconds) }
+    private func at(_ seconds: Double) -> TimeInterval { 1000 + seconds }
 
     func testAQueueThatLooksFullBetweenTwoReadsIsNotFull() {
         var watch = FullQueueWatch()

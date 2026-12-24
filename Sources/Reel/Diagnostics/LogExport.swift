@@ -128,6 +128,7 @@ struct LogExportAccessory: View {
             Picker("Include", selection: $range) {
                 ForEach(LogExport.Range.allCases) { Text($0.label).tag($0) }
             }
+            .hdrControl()
             .frame(width: 330)
             .onChange(of: range) { _, value in choices.range = value }
             Toggle("Include file names", isOn: $includeFileNames)

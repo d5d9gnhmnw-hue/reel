@@ -633,10 +633,11 @@ final class HardeningTests: XCTestCase {
         var cues: [SubtitleCue] = []
         for i in 0..<60_000 { cues.append(SubtitleCue(start: Double(i) * 0.5, end: Double(i) * 0.5 + 0.4, text: "cue \(i)")) }
         cues.shuffle()
-        let started = Date()
+        // The time this thread computes, not the time on the wall: with other programs at work it waits its turn (4.0 s for what takes well under 1).
+        let started = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
         for chunk in stride(from: 0, to: cues.count, by: 500) { track.add(Array(cues[chunk..<min(chunk + 500, cues.count)])) }
         track.add(cues.prefix(1000).map { $0 })   // duplicates after a seek
-        let elapsed = Date().timeIntervalSince(started)
+        let elapsed = Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - started) / 1e9
         XCTAssertEqual(track.count, 60_000)
         XCTAssertLessThan(elapsed, 3, "inserting must stay near O(log n) per cue, took \(elapsed) s")
         XCTAssertEqual(track.cues(at: 1234.6).first?.text, "cue 2469")

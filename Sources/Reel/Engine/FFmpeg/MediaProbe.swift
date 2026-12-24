@@ -133,9 +133,11 @@ enum MediaProbe {
             streams.append(streamInfo(s, index: i, ctx: ctx))
         }
         // An HLS master playlist: FFmpeg lists every variant as a program and states its bandwidth there.
+        var variantGroups: [VariantGroup] = []
         if f.nb_programs > 0, let programs = f.programs {
             for n in 0..<Int(f.nb_programs) {
                 guard let program = programs[n], let text = FFmpeg.dictionaryValue(program.pointee.metadata, "variant_bitrate"), let bandwidth = Int64(text), bandwidth > 0 else { continue }
+                variantGroups.append(VariantGroup(bandwidth: bandwidth, streamIndexes: (0..<Int(program.pointee.nb_stream_indexes)).map { Int(program.pointee.stream_index[$0]) }))
                 for k in 0..<Int(program.pointee.nb_stream_indexes) {
                     let index = Int(program.pointee.stream_index[k])
                     if let at = streams.firstIndex(where: { $0.index == index && $0.kind == .video }) { streams[at].variantBitrate = bandwidth }
@@ -166,6 +168,7 @@ enum MediaProbe {
             tags: musicTags(ctx, streams: streams)
         )
         result.programs = ProgramInfo.read(from: ctx, streamCount: streams.count)
+        result.variantGroups = variantGroups
         return result
     }
 

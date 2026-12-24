@@ -24,6 +24,7 @@ struct GoToTimeSheet: View {
                 .foregroundStyle(.hdrWhite)
                 .accessibilityAddTraits(.isHeader)
             TextField("Time", text: $text)
+                .hdrControl()
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { go() }
@@ -32,7 +33,7 @@ struct GoToTimeSheet: View {
                 .accessibilityLabel("Time to go to")
                 .accessibilityHint(TimeExpression.hint)
             HStack(spacing: 6) {
-                Image(systemName: invalid ? "exclamationmark.triangle.fill" : "info.circle")
+                Image(systemName: invalid ? "exclamationmark.triangle.fill" : "info.circle").hdrSymbol()
                     .foregroundStyle(invalid ? .hdr(Color.orange) : .hdrWhite(0.6))
                     .accessibilityHidden(true)
                 Text(Self.hint(invalid: invalid))
@@ -84,6 +85,7 @@ struct BookmarkNameSheet: View {
                 .foregroundStyle(.hdrWhite)
                 .accessibilityAddTraits(.isHeader)
             TextField("Name", text: $text)
+                .hdrControl()
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onSubmit { add() }
@@ -91,7 +93,7 @@ struct BookmarkNameSheet: View {
                 .frame(height: 24)
                 .accessibilityLabel("Bookmark name")
             HStack(spacing: 6) {
-                Image(systemName: "bookmark")
+                Image(systemName: "bookmark").hdrSymbol()
                     .foregroundStyle(.hdrWhite(0.6))
                     .accessibilityHidden(true)
                 Text("At \(TimeFormatting.clock(time, forceHours: true))")

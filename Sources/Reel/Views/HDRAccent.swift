@@ -2,15 +2,16 @@ import AppKit
 import Observation
 import SwiftUI
 
-// Interface HDR: the foreground of Reel's own player interface (text, glyphs, buttons, the timeline, panel contents, borders;
-// see HDRStyle.swift) is drawn brighter than SDR white on a display that has headroom, the way the highlights of an HDR video
-// are. Panels, glass, scrims, shadows, pictures, subtitles, Settings and the system's menus are not.
+// Interface HDR: the foreground of Reel's own interface (text, glyphs, buttons and other controls, the timeline, panel contents, borders;
+// see HDRStyle.swift and HDRControls.swift) is drawn brighter than SDR white on a display that has headroom, the way the highlights of an
+// HDR video are, in every window of Reel and whether a film is open or not. Panels, glass, scrims, shadows, pictures, subtitles and what
+// macOS draws itself (menus, open and save panels, window buttons) are not. Reel's questions and messages are windows of its own (ReelAlert.swift), and a
+// window's title is drawn again above the system's (HDRWindowTitle.swift).
 //
-// Mechanism: a SwiftUI `Color` in the linear sRGB space whose components are above 1.0 (`Color(.sRGBLinear, red: 2.5, ...)`).
-// SwiftUI keeps such a value as extended range all the way into the window (probe: `ImageRenderer` in `.extendedLinear`
-// reads 2.5 back from a symbol, text, shape and stroke filled with it, and exactly 1.0 from `Color.white`), and the window's
-// layer is told to expect extended range content (`preferredDynamicRange = .high`) only while accents are active, so a
-// display without headroom, or a setting of Off, leaves the window exactly as it was.
+// Two things are needed. A mark has to be drawn above 1.0: a SwiftUI `Color` in the linear sRGB space whose components are above 1.0
+// (`Color(.sRGBLinear, red: 2.5, ...)`) keeps that value all the way into the window. And the display has to be asked to raise its range,
+// else it cuts everything off at SDR white: each window holds a small layer that asks (HDRRequest.swift). Both come from one modifier,
+// `reelHDREnvironment()`, at the root of every window, sheet and popover. With the setting Off, or on a display without headroom, neither is there.
 
 /// The Settings choice: how far above SDR white the accents may go.
 enum InterfaceHDRStrength: String, CaseIterable, Identifiable, Sendable {
@@ -107,20 +108,18 @@ struct HDRTone: Sendable {
     static func linear(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
 }
 
-/// What the interface is allowed to do right now: one value per window, read from the environment by the views.
+/// What the interface is allowed to do right now: one value per window, read from the environment by the views. It depends on the setting and
+/// the display and on nothing else: no system setting, no fade and no film turns it down.
 struct HDRInterface: Equatable, Sendable {
     /// The top multiple of SDR white after every cap (1 = nothing above SDR white).
     var peak = 1.0
-    /// Fades the boost in and out: 0 = SDR, 1 = the full peak. Animated by `HDRLevelEffect`.
-    var level = 1.0
-    /// The Maximum setting: every mark is drawn so its brightest color channel sits exactly at `peak`, and `level` (the
-    /// fade when the controls appear, the settling of the glint) no longer dims anything.
+    /// The Maximum setting: every mark is drawn so its brightest color channel sits exactly at `peak`.
     var fullPeak = false
 
-    static let off = HDRInterface(peak: 1, level: 1)
+    static let off = HDRInterface(peak: 1)
 
-    var isActive: Bool { effectivePeak > 1.001 }
-    var effectivePeak: Double { fullPeak ? peak : 1 + (peak - 1) * min(1, max(0, level)) }
+    var isActive: Bool { peak > 1.001 }
+    var effectivePeak: Double { peak }
 
     /// The gain for one element: the whole way to the peak for share 1, none for share 0. At Maximum every element goes
     /// the whole way, and a colored one is scaled until its brightest channel reaches the peak (no further, so no channel
@@ -149,44 +148,35 @@ struct HDRInterface: Equatable, Sendable {
 
     // MARK: Rules
 
-    /// The multiple of SDR white the accents may reach: the setting's request, never above what the display offers, and
-    /// 1 when the setting is Off, the display has no headroom, or the system asks for less light or motion.
-    static func peak(strength: InterfaceHDRStrength, displayHeadroom: Double, suppressed: Bool) -> Double {
-        guard !suppressed, strength != .off, displayHeadroom > 1.01 else { return 1 }
+    /// The multiple of SDR white the interface may reach: the setting's request, never above what the display offers, and
+    /// 1 when the setting is Off or the display has no headroom.
+    static func peak(strength: InterfaceHDRStrength, displayHeadroom: Double) -> Double {
+        guard strength != .off, displayHeadroom > 1.01 else { return 1 }
         return max(1, min(strength.requestedPeak, displayHeadroom))
     }
 
-    /// Reduce Transparency, Increase Contrast, Reduce Motion and Low Power Mode all switch the accents off.
-    static func isSuppressed(a11y: ReelA11y, lowPowerMode: Bool) -> Bool {
-        a11y.reduceTransparency || a11y.increaseContrast || a11y.reduceMotion || lowPowerMode
-    }
-
     /// `liveHeadroom` is what the display delivers at this moment (it follows the brightness setting and is 1 until
-    /// something bright is on screen). Maximum aims at it once it is known, so the brightest channel of every mark lands
+    /// something asked for more). Maximum aims at it once it is known, so the brightest channel of every mark lands
     /// exactly on the display's peak; until then, and for the other settings, the display's potential headroom is used.
-    static func resolve(strength: InterfaceHDRStrength, displayHeadroom: Double, liveHeadroom: Double = 1, a11y: ReelA11y,
-                        lowPowerMode: Bool) -> HDRInterface {
+    static func resolve(strength: InterfaceHDRStrength, displayHeadroom: Double, liveHeadroom: Double = 1) -> HDRInterface {
         let full = strength.isMaximum
         let headroom = full && liveHeadroom > 1.01 && displayHeadroom > 1.01 ? liveHeadroom : displayHeadroom
-        let peak = peak(strength: strength, displayHeadroom: headroom, suppressed: !full && isSuppressed(a11y: a11y, lowPowerMode: lowPowerMode))
-        return HDRInterface(peak: peak, level: 1, fullPeak: full && peak > 1.001)
+        let peak = peak(strength: strength, displayHeadroom: headroom)
+        return HDRInterface(peak: peak, fullPeak: full && peak > 1.001)
     }
 
-    /// Why the accents are off right now, in plain words (nil when they are on). Several reasons are joined.
-    static func offReasons(strength: InterfaceHDRStrength, displayHeadroom: Double, a11y: ReelA11y, lowPowerMode: Bool) -> [String] {
+    /// Why the interface is at SDR white right now, in plain words (empty when it is above). Several reasons are joined.
+    static func offReasons(strength: InterfaceHDRStrength, displayHeadroom: Double) -> [String] {
         var reasons: [String] = []
         if strength == .off { reasons.append("the setting is Off") }
         if displayHeadroom <= 1.01 { reasons.append("this display has no HDR headroom") }
-        if strength.isMaximum { return reasons }   // Maximum is never turned down by the system settings below
-        if a11y.reduceMotion { reasons.append("Reduce Motion is on") }
-        if a11y.reduceTransparency { reasons.append("Reduce Transparency is on") }
-        if a11y.increaseContrast { reasons.append("Increase Contrast is on") }
-        if lowPowerMode { reasons.append("Low Power Mode is on") }
         return reasons
     }
 
     /// Headroom to use instead of the screen's (the debug flag and the tests simulate a display with it).
     nonisolated(unsafe) static var simulatedHeadroom: Double?
+    /// What the simulated display gives at this moment (nil: all it has, as a display that answers).
+    nonisolated(unsafe) static var simulatedLive: Double?
 }
 
 // MARK: - Environment
@@ -195,8 +185,36 @@ private struct HDRInterfaceKey: EnvironmentKey {
     static let defaultValue = HDRInterface.off
 }
 
-private struct HDRSettledKey: EnvironmentKey {
-    static let defaultValue = false
+private struct HDRDisplayReadingKey: EnvironmentKey {
+    static let defaultValue = HDRDisplayReading()
+}
+
+/// What the display of a window gives the interface, for the line in Settings and the statistics.
+struct HDRDisplayReading: Equatable, Sendable {
+    var strength = InterfaceHDRStrength.off
+    /// The most the display could give, and what it gives now, as multiples of SDR white.
+    var potential = 1.0
+    var live = 1.0
+
+    /// What the interface really gets: what the setting asks for, as far as the display delivers it at this moment.
+    var given: Double { max(1, min(HDRInterface.peak(strength: strength, displayHeadroom: potential), live)) }
+
+    /// One line for the owner; always there, so nothing moves when it changes.
+    var sentence: String {
+        if strength == .off { return "Off: the interface is drawn at normal white." }
+        if potential <= 1.01 { return "This display has no HDR, so the interface is drawn at normal white." }
+        if given <= 1.01 { return "This display could go brighter, but gives normal white right now." }
+        return "This display gives the interface \(Self.number(given)) times normal white right now."
+    }
+
+    /// The same for the statistics panel.
+    var summary: String {
+        if strength == .off { return "off · normal white" }
+        if potential <= 1.01 { return "\(strength.label) · this display has no HDR" }
+        return "\(strength.label) · \(Self.number(given))× now, up to \(Self.number(HDRInterface.peak(strength: strength, displayHeadroom: potential)))×"
+    }
+
+    static func number(_ v: Double) -> String { String(format: "%.1f", v) }
 }
 
 extension EnvironmentValues {
@@ -205,115 +223,54 @@ extension EnvironmentValues {
         set { self[HDRInterfaceKey.self] = newValue }
     }
 
-    /// Skips the ease-in and the glint, so an off-screen render (the probe, the report, the tests) reads the settled state.
-    var hdrSettled: Bool {
-        get { self[HDRSettledKey.self] }
-        set { self[HDRSettledKey.self] = newValue }
+    /// What the window's display gives (see `HDRDisplayReading`).
+    var hdrDisplay: HDRDisplayReading {
+        get { self[HDRDisplayReadingKey.self] }
+        set { self[HDRDisplayReadingKey.self] = newValue }
     }
 }
 
-/// Eases the boost of everything below it: while `level` animates, the environment value is re-resolved each frame (a
-/// short ease, no continuous redraw). Used when the controls appear and for the glint on the center message.
-private struct HDRLevelEffect: ViewModifier, Animatable {
-    var level: Double
-    @Environment(\.hdrInterface) private var interface
-
-    nonisolated var animatableData: Double {
-        get { level }
-        set { level = newValue }
-    }
-
-    func body(content: Content) -> some View {
-        var scaled = interface
-        scaled.level = interface.level * level
-        return content.environment(\.hdrInterface, scaled)
-    }
-}
-
-private struct HDREaseIn: ViewModifier {
-    let from: Double
-    let duration: Double
-    @State private var level: Double
-    @Environment(\.hdrInterface) private var interface
-    @Environment(\.hdrSettled) private var settled
-
-    init(from: Double, duration: Double) {
-        self.from = from
-        self.duration = duration
-        _level = State(initialValue: from)
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .modifier(HDRLevelEffect(level: settled ? 1 : level))
-            .onAppear {
-                guard interface.isActive else { level = 1; return }
-                withAnimation(.easeOut(duration: duration)) { level = 1 }
-            }
-    }
-}
-
-/// Resolves the window's `HDRInterface` from the setting, the display and the system, and applies the window request.
+/// Resolves the window's `HDRInterface` from the setting and the display, gives every plain mark and control below it that brightness, and
+/// holds the window's request to the display.
 private struct HDRInterfaceReader: ViewModifier {
-    @Environment(\.reelA11y) private var a11y
     @State private var watcher = HDRDisplayWatcher()
     private let prefs = Preferences.shared
 
     func body(content: Content) -> some View {
+        let strength = prefs.interfaceHDR
+        let hdr = HDRInterface.resolve(strength: strength, displayHeadroom: watcher.headroom, liveHeadroom: watcher.liveHeadroom)
         content
-            .environment(\.hdrInterface, HDRInterface.resolve(strength: prefs.interfaceHDR, displayHeadroom: watcher.headroom,
-                                                              liveHeadroom: watcher.liveHeadroom, a11y: a11y, lowPowerMode: watcher.lowPowerMode))
-            .background(WindowReader { watcher.attach($0) })
-            .onChange(of: prefs.interfaceHDR, initial: true) { _, _ in watcher.applyWindowRequest(wanted: wantsExtendedRange) }
-            .onChange(of: wantsExtendedRange, initial: true) { _, wanted in watcher.applyWindowRequest(wanted: wanted) }
-    }
-
-    private var wantsExtendedRange: Bool {
-        HDRInterface.resolve(strength: prefs.interfaceHDR, displayHeadroom: watcher.headroom, liveHeadroom: watcher.liveHeadroom,
-                             a11y: a11y, lowPowerMode: watcher.lowPowerMode).isActive
-    }
-}
-
-extension View {
-    /// Puts the window's `HDRInterface` in the environment. Apply once at the root of a player window, inside `reelA11yEnvironment`.
-    func reelHDREnvironment() -> some View { modifier(HDRInterfaceReader()) }
-
-    /// Fades the highlights in from SDR to full over `duration` when this view appears (the control bar, so a bright
-    /// accent never pops in over a dark scene).
-    func hdrEaseIn(from: Double = 0, duration: Double = 0.45) -> some View { modifier(HDREaseIn(from: from, duration: duration)) }
-
-    /// Starts at `peakLevel` of the boost and settles to `restLevel`: a short glint that is brightest as the view appears.
-    func hdrGlint(rest: Double = 0.4) -> some View { modifier(HDRGlint(rest: rest)) }
-}
-
-private struct HDRGlint: ViewModifier {
-    let rest: Double
-    @State private var level = 0.0
-    @Environment(\.hdrInterface) private var interface
-    @Environment(\.hdrSettled) private var settled
-
-    func body(content: Content) -> some View {
-        content
-            .modifier(HDRLevelEffect(level: settled ? 1 : level))
-            .task {
-                guard interface.isActive else { return }
-                withAnimation(.easeOut(duration: 0.16)) { level = 1 }
-                try? await Task.sleep(for: .milliseconds(180))
-                withAnimation(.easeInOut(duration: 0.6)) { level = rest }
+            .hdrDefaults()
+            .environment(\.hdrInterface, hdr)
+            .environment(\.hdrDisplay, HDRDisplayReading(strength: strength, potential: watcher.headroom, live: watcher.givenNow))
+            .overlay(alignment: .bottomLeading) {
+                HDRRequestHost(watcher: watcher, strength: strength, headroom: watcher.headroom, hdr: hdr)
+                    .frame(width: HDRRequestView.side, height: HDRRequestView.side)
+                    .padding(HDRRequestView.inset)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
     }
 }
 
+extension View {
+    /// Interface HDR for a window of its own: the brightness for everything in it, and the request to the display. It belongs at the root of
+    /// every window, sheet and popover (a sheet is a window too: use `hdrSheet` and `hdrPopover`), inside `reelA11yEnvironment`.
+    func reelHDREnvironment() -> some View { modifier(HDRInterfaceReader()) }
+}
+
 // MARK: - Display and system state
 
-/// Follows what decides whether accents can be bright: the headroom of the screen the window is on and Low Power Mode.
+/// Follows the display a window is on (how much brighter than SDR white it could go, and goes now) and keeps the window's request to it.
 @MainActor
 @Observable
 final class HDRDisplayWatcher {
+    /// The most the display can give.
     private(set) var headroom = 1.0
-    /// What the display delivers right now (1 until bright content is on screen; follows the brightness setting).
+    /// What the display delivers right now (1 until something asked for more; follows the brightness setting). 1 on a simulated display.
     private(set) var liveHeadroom = 1.0
-    private(set) var lowPowerMode = false
+    /// The same for people: on a simulated display what it is said to give.
+    private(set) var givenNow = 1.0
     /// The system does not always announce a change of the live headroom, so it is also read once a second, but only while
     /// the window can be seen: a minimized, hidden, covered or closed window has nothing to redraw.
     @ObservationIgnored private var poll: Timer?
@@ -333,79 +290,103 @@ final class HDRDisplayWatcher {
     }
     @ObservationIgnored private var windowClosed = false
     var isPolling: Bool { poll != nil }
-    @ObservationIgnored private weak var window: NSWindow?
+    @ObservationIgnored private(set) weak var window: NSWindow?
     @ObservationIgnored private var tokens: [NSObjectProtocol] = []
     /// The observers of the current window only (they are replaced when the view moves to another one).
     @ObservationIgnored private var windowTokens: [NSObjectProtocol] = []
-    /// Whether accents are on, so the request can be made as soon as the window is known.
-    @ObservationIgnored private(set) var requestedRange = false
-    /// The layer whose request this watcher raised, and what it asked for before, so it is put back exactly.
-    @ObservationIgnored private weak var raisedLayer: CALayer?
-    @ObservationIgnored private var originalRange: CALayer.DynamicRange = .standard
+    @ObservationIgnored private var wakeToken: UUID?
+    /// A read of the live headroom that has not been seen twice yet: while the display ramps up, the interface does not follow every step.
+    @ObservationIgnored private var unsettled: (value: Double, tries: Int)?
+
+    /// What the window asks for: the peak of the setting on this display (never the live value, or the display would never go higher), nil for nothing.
+    @ObservationIgnored private(set) var wantedPeak: Double?
+    /// The view that holds the request.
+    @ObservationIgnored weak var request: HDRRequestView? {
+        didSet {
+            guard request !== oldValue else { return }
+            request?.onWindow = { [weak self] in self?.attach($0) }
+            request?.ask(wantedPeak, step: check.step)
+        }
+    }
+    @ObservationIgnored private(set) lazy var check = HDRRequestCheck(delay: Self.checkDelay, read: { [weak self] in self?.reading ?? .init(live: 1, potential: 1, isSeen: false) },
+                                                                      ask: { [weak self] in guard let self else { return }; self.request?.ask(self.wantedPeak, step: $0) },
+                                                                      redraw: { [weak self] in self?.request?.redraw() })
+    /// The window's title, which macOS draws at SDR white.
+    @ObservationIgnored let title = HDRWindowTitle()
+    /// How long the display has to answer. Shortened in tests.
+    static var checkDelay: TimeInterval = 2
 
     /// Watchers alive now (each polls once a second); tests check that closing a window ends its watcher.
     nonisolated(unsafe) static var liveCount = 0
+    private struct Entry { weak var watcher: HDRDisplayWatcher? }
+    private static var entries: [Entry] = []
+    /// The watchers of all windows that are open now, in the order they came.
+    static var open: [HDRDisplayWatcher] {
+        entries.compactMap(\.watcher).filter { !$0.windowClosed && $0.window?.isVisible == true }
+    }
 
     init(pollInterval: TimeInterval = 1) {
         self.pollInterval = pollInterval
         Self.liveCount += 1
         isWindowLive = { [weak self] window in self?.canBeSeen(window) ?? false }
-        lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
-        let center = NotificationCenter.default
-        tokens.append(center.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        })
-        for name in [NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
-            tokens.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.updatePolling() }
-            })
-        }
-        tokens.append(center.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
-        })
+        // Before the window is known: the main display, so a window is right from its first frame.
+        refresh()
     }
 
     isolated deinit {
         Self.liveCount -= 1
         poll?.invalidate()
-        restoreWindowRequest()
+        check.end()
+        if let wakeToken { WorkspaceEventHub.shared.remove(wakeToken) }
         (tokens + windowTokens).forEach { NotificationCenter.default.removeObserver($0) }
+    }
+
+    private func observe(_ name: Notification.Name, _ object: AnyObject? = nil, _ action: @escaping @MainActor (HDRDisplayWatcher) -> Void) -> NSObjectProtocol {
+        NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if let self { action(self) } }
+        }
+    }
+
+    private func watchTheApp() {
+        guard tokens.isEmpty else { return }
+        tokens = [observe(NSApplication.didChangeScreenParametersNotification) { $0.refresh() },
+                  observe(NSApplication.didHideNotification) { $0.updatePolling() },
+                  observe(NSApplication.didUnhideNotification) { $0.updatePolling() }]
+        wakeToken = WorkspaceEventHub.shared.add(didWake: { [weak self] in self?.askAgain() })
+        Self.entries.removeAll { $0.watcher == nil }
+        Self.entries.append(Entry(watcher: self))
     }
 
     func attach(_ window: NSWindow?) {
         guard window !== self.window else { return }
-        // The window being left goes back to what it asked for before, and its observers go.
-        restoreWindowRequest()
         windowTokens.forEach { NotificationCenter.default.removeObserver($0) }
         windowTokens = []
         self.window = window
         windowClosed = false
         seenOnScreen = false
         if let window {
-            for name in [NSWindow.didChangeScreenNotification, NSWindow.didChangeScreenProfileNotification] {
-                windowTokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.refresh() }
-                })
-            }
+            watchTheApp()
+            // Another display, and back from the Dock or full screen: the request is drawn again and looked at again.
+            windowTokens += [NSWindow.didChangeScreenNotification, NSWindow.didChangeScreenProfileNotification, NSWindow.didDeminiaturizeNotification,
+                             NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification].map { observe($0, window) { $0.updatePolling(); $0.askAgain() } }
             // Whether the window can be seen decides whether the timer runs.
-            for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification, NSWindow.didChangeOcclusionStateNotification,
-                         NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] {
-                windowTokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.updatePolling() }
-                })
-            }
-            windowTokens.append(NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.windowClosed = true; self?.updatePolling() }
-            })
+            windowTokens += [NSWindow.didMiniaturizeNotification, NSWindow.didChangeOcclusionStateNotification, NSWindow.didBecomeKeyNotification,
+                             NSWindow.didBecomeMainNotification].map { observe($0, window) { $0.updatePolling() } }
+            windowTokens.append(observe(NSWindow.willCloseNotification, window) { $0.windowClosed = true; $0.updatePolling() })
+            // The layer over the whole window, when there is one, is as large as the window.
+            windowTokens.append(observe(NSWindow.didResizeNotification, window) { $0.request?.place() })
         }
+        title.attach(window)
         refresh()
-        applyWindowRequest(wanted: requestedRange)
+        if wantedPeak != nil, window != nil { check.begin() } else { check.end() }
         updatePolling()
     }
 
     /// Starts or stops the once-a-second read to match what can be seen. Coming back reads the display at once, so the
     /// interface is right on the first frame instead of up to a second later.
     func updatePolling() {
+        // A closed window that was brought back is open again.
+        if windowClosed, poll == nil, let window, window.isVisible, window.occlusionState.contains(.visible) { windowClosed = false }
         let live = !windowClosed && window.map(isWindowLive) == true
         if live, poll == nil {
             let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
@@ -422,57 +403,119 @@ final class HDRDisplayWatcher {
     }
 
     func refresh() {
-        let low = ProcessInfo.processInfo.isLowPowerModeEnabled
         let display = EDR.display(of: window?.screen ?? NSScreen.main)
         let value = HDRInterface.simulatedHeadroom ?? display.potentialHeadroom
         // Rounded so the small steps of the system's own ramp do not redraw the interface for nothing.
-        let live = HDRInterface.simulatedHeadroom == nil ? (display.currentHeadroom * 20).rounded() / 20 : 1
-        if low != lowPowerMode { lowPowerMode = low }
+        let live = HDRInterface.simulatedHeadroom == nil ? (display.currentHeadroom * 20).rounded() / 20 : HDRInterface.simulatedLive ?? 1
         if value != headroom { headroom = value }
-        if live != liveHeadroom { liveHeadroom = live }
+        settle(live)
+        if window != nil { check.noteReading() }
     }
 
-    /// Tells the window's content layer to expect extended range content while accents are on, and puts it back when
-    /// they are not (so an SDR display or a setting of Off leaves the layer exactly as the system made it).
-    func applyWindowRequest(wanted: Bool) {
-        requestedRange = wanted
-        guard wanted else { restoreWindowRequest(); return }
-        guard let layer = window?.contentView?.layer else { return }
-        if raisedLayer !== layer {
-            restoreWindowRequest()
-            raisedLayer = layer
-            originalRange = layer.preferredDynamicRange
+    /// Takes over the live headroom once it stands still: a display that is asked for more goes up over a moment, and following it would show the
+    /// interface dim first. A read that has not settled is looked at again soon, a limited number of times.
+    private func settle(_ live: Double) {
+        let given = HDRInterface.simulatedHeadroom == nil ? live : HDRInterface.simulatedLive ?? headroom
+        guard live != liveHeadroom || given != givenNow else { unsettled = nil; return }
+        if window == nil || poll == nil || unsettled?.value == live || (unsettled?.tries ?? 0) >= 40 {
+            unsettled = nil
+            if live != liveHeadroom { liveHeadroom = live }
+            if given != givenNow { givenNow = given }
+            return
         }
-        if layer.preferredDynamicRange != .high { layer.preferredDynamicRange = .high }
+        unsettled = (live, (unsettled?.tries ?? 0) + 1)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in MainActor.assumeIsolated { if self?.unsettled != nil { self?.refresh() } } }
     }
 
-    /// Puts the layer this watcher raised back to what it asked for before (nothing to do when it never raised one).
-    private func restoreWindowRequest() {
-        guard let layer = raisedLayer else { return }
-        raisedLayer = nil
-        if layer.preferredDynamicRange != originalRange { layer.preferredDynamicRange = originalRange }
+    // MARK: The request
+
+    /// The setting or the display says what the window should ask for (nil: nothing). Called with every change, also before the window is known.
+    func want(_ peak: Double?) {
+        guard peak != wantedPeak else { return }
+        wantedPeak = peak
+        if peak != nil, window != nil { check.begin() } else { check.end() }
+        request?.ask(peak, step: check.step)
+    }
+
+    /// The window came to another display, back from the Dock, or the Mac woke: drawn again, and looked at again.
+    private func askAgain() {
+        refresh()
+        guard wantedPeak != nil else { return }
+        request?.redraw()
+        check.begin()
+    }
+
+    private var reading: HDRRequestCheck.Reading {
+        let seen = !windowClosed && window.map(isWindowLive) == true
+        if let simulated = HDRInterface.simulatedHeadroom { return .init(live: HDRInterface.simulatedLive ?? simulated, potential: simulated, isSeen: seen) }
+        let display = EDR.display(of: window?.screen)
+        return .init(live: display.currentHeadroom, potential: display.potentialHeadroom, isSeen: seen)
+    }
+
+    /// The window in numbers, for the reports.
+    var status: HDRWindowStatus? {
+        guard let window else { return nil }
+        let strength = Preferences.shared.interfaceHDR
+        let now = reading
+        var root = window
+        while let parent = root.sheetParent ?? root.parent { root = parent }
+        return HDRWindowStatus(name: HDRWindowStatus.kind(of: window), strength: strength, asked: HDRInterface.peak(strength: strength, displayHeadroom: headroom), live: now.live,
+                               potential: now.potential, isAlive: request?.isAlive == true, step: check.step, outcome: check.outcome,
+                               isFilmPlaying: (root.windowController as? PlayerWindowController)?.model.isPlaying == true)
     }
 }
 
-/// Hands the window an invisible view lives in to a closure (zero size, draws nothing).
-private struct WindowReader: NSViewRepresentable {
-    let onWindow: @MainActor (NSWindow?) -> Void
+/// One open window in numbers: what it asks the display for and what it gets.
+struct HDRWindowStatus: Equatable, Sendable {
+    /// What kind of window it is. Never a file's name: the title of a player window is one.
+    let name: String
+    let strength: InterfaceHDRStrength
+    let asked: Double
+    let live: Double
+    let potential: Double
+    let isAlive: Bool
+    let step: HDRRequestStep
+    let outcome: HDRRequestCheck.Outcome
+    let isFilmPlaying: Bool
 
-    func makeNSView(context: Context) -> ReaderView {
-        let view = ReaderView()
-        view.onWindow = onWindow
+    @MainActor static func kind(of window: NSWindow) -> String {
+        if let parent = window.sheetParent { return "Sheet on \(kind(of: parent))" }
+        if window.windowController is PlayerWindowController { return "Player" }
+        if window.parent != nil { return "Popover" }
+        return window.title.isEmpty ? "Window" : window.title
+    }
+
+    var line: String {
+        "\(name): \(strength.label), asks for \(HDRDisplayReading.number(asked))×, display gives \(HDRDisplayReading.number(live))× of \(HDRDisplayReading.number(potential))×, "
+            + "request \(isAlive ? "alive" : "none") (\(step.label), \(outcome.rawValue)), film \(isFilmPlaying ? "playing" : "not playing")"
+    }
+
+    /// Every open window that has Reel's interface.
+    @MainActor static var all: [HDRWindowStatus] { HDRDisplayWatcher.open.compactMap(\.status) }
+}
+
+/// Puts the window's request into it (see `HDRRequestView`).
+private struct HDRRequestHost: NSViewRepresentable {
+    let watcher: HDRDisplayWatcher
+    let strength: InterfaceHDRStrength
+    let headroom: Double
+    let hdr: HDRInterface
+
+    private var peak: Double? {
+        let peak = HDRInterface.peak(strength: strength, displayHeadroom: headroom)
+        return peak > 1.001 ? peak : nil
+    }
+
+    func makeNSView(context: Context) -> HDRRequestView {
+        let view = HDRRequestView()
+        watcher.want(peak)
+        watcher.request = view
+        watcher.title.show(hdr)
         return view
     }
 
-    func updateNSView(_ nsView: ReaderView, context: Context) { nsView.onWindow = onWindow }
-
-    final class ReaderView: NSView {
-        var onWindow: (@MainActor (NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            let window = window
-            DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onWindow?(window) } }
-        }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    func updateNSView(_ nsView: HDRRequestView, context: Context) {
+        watcher.want(peak)
+        watcher.title.show(hdr)
     }
 }

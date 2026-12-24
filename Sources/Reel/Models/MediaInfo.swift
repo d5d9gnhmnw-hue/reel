@@ -15,6 +15,8 @@ struct MediaInfo: Equatable {
     var tags: [String: String] = [:]
     /// The programs of a transport stream (MPEG-TS) that has several; empty for every other file (ProgramInfo.swift).
     var programs: [ProgramInfo] = []
+    /// The qualities of an HLS master playlist with the streams of each (ProgramStreams.swift); empty for every other file.
+    var variantGroups: [VariantGroup] = []
     /// Which program `streams` was narrowed to (nil: not narrowed, the file has one program or none).
     var selectedProgram: Int?
     /// The video stream the viewer chose among several (nil: the file's own default).

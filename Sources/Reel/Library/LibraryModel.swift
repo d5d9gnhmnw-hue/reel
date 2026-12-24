@@ -18,6 +18,11 @@ struct LibraryFolderProbe: Sendable {
     var replayChanges: @Sendable ([String], LibraryFolder) -> LibraryScanner.Changes = { LibraryScanner.changes(for: $0, in: $1) }
 }
 
+extension Notification.Name {
+    /// Files were marked as watched or unwatched by hand: the welcome window's Continue Watching cards follow.
+    static let reelWatchMarksChanged = Notification.Name("ReelWatchMarksChanged")
+}
+
 /// The Library window's state: the folders, the files found in them, and what the window shows (search, sort, groups, rows).
 ///
 /// Nothing is read before the owner adds a folder. While the window is open a file event stream reports changes, and only the paths that
@@ -129,6 +134,8 @@ final class LibraryModel {
     /// The reader of header facts: its counters are what the bench prints.
     @ObservationIgnored private(set) var factsReader = LibraryFactsReader()
     private let preferences: Preferences
+    /// The player windows that may have a marked file open (tests hand in their own).
+    @ObservationIgnored var openPlayers: @MainActor () -> [PlayerModel] = { WindowManager.shared.controllers.map(\.model) }
     private let defaults: UserDefaults
     @ObservationIgnored private var filesByFolder: [UUID: [LibraryFile]] = [:]
     /// One watcher per folder, so that starting one (a folder answered, or was added) never loses what another is still holding back.
@@ -539,13 +546,32 @@ final class LibraryModel {
         let files = folders.flatMap { filesByFolder[$0.id] ?? [] }.filter { !removed.contains($0.path) }
         var known: [String: Double] = [:]
         for file in files { if let d = durations.duration(for: file) { known[file.path] = d } }
+        let facts = factsStore.snapshot(for: files)
         var positions: [String: (Double, Double?)] = [:]
         for point in preferences.resumePoints() where point.url.isFileURL {
-            positions[point.url.path] = (point.position, preferences.savedDuration(for: point.url))
+            let length = preferences.savedDuration(for: point.url)
+            // (A place that an earlier version kept for a song is not used any more.)
+            if let length, ContinueWatching.isSong(point.url, length: length), !BookSpeed.isBook(genre: facts[point.url.path]?.genre ?? "") { continue }
+            positions[point.url.path] = (point.position, length)
         }
         let history = history.snapshot()
-        return Inputs(files: files, durations: known, positions: positions.mapValues { ($0.0, $0.1) }, finished: history.finished, played: history.played,
-                      facts: factsStore.snapshot(for: files), offline: offlineFolderIDs, missing: missingPaths)
+        var finished = history.finished, played = history.played
+        // A file that was renamed, moved or copied has nothing under its path: it takes the marks of the one kept file that it is.
+        var places: [String: FileIdentity] = [:]
+        for (key, file) in preferences.fileFacts {
+            if let url = URL(string: key), url.isFileURL, positions[url.path] != nil { places[url.path] = file }
+        }
+        let placeIndex = FileIdentity.Index(places), markIndex = FileIdentity.Index(history.facts)
+        for file in files where file.size > 0 && !history.cleared.contains(file.path) {
+            let path = file.path, identity = FileIdentity(name: file.name, size: file.size, disk: file.disk)
+            if positions[path] == nil, played[path] == nil, !finished.contains(path), let found = placeIndex.match(identity, excluding: path) { positions[path] = positions[found.key] }
+            if played[path] == nil, !finished.contains(path), let found = markIndex.match(identity, excluding: path) {
+                played[path] = history.played[found.key]
+                if history.finished.contains(found.key) { finished.insert(path) }
+            }
+        }
+        return Inputs(files: files, durations: known, positions: positions.mapValues { ($0.0, $0.1) }, finished: finished, played: played,
+                      facts: facts, offline: offlineFolderIDs, missing: missingPaths)
     }
 
     private func relayout(columns: Int) {
@@ -726,6 +752,32 @@ final class LibraryModel {
             guard !urls.isEmpty else { statusMessage = "These files and their folders cannot be reached."; return }
             NSWorkspace.shared.activateFileViewerSelecting(urls)
         }
+    }
+
+    /// Watched by hand. The saved place goes too: it would win over the mark.
+    func markWatched(_ ids: [String]) { mark(ids, watched: true) }
+
+    /// As if never played: neither the mark nor a saved place stays.
+    func markUnwatched(_ ids: [String]) { mark(ids, watched: false) }
+
+    private func mark(_ ids: [String], watched: Bool) {
+        guard !ids.isEmpty else { return }
+        let chosen = Set(ids)
+        var files: [String: FileIdentity] = [:]
+        for file in folders.flatMap({ filesByFolder[$0.id] ?? [] }) where file.size > 0 && chosen.contains(file.path) {
+            files[file.path] = FileIdentity(name: file.name, size: file.size, disk: file.disk)
+        }
+        history.setFinished(ids, watched, files: files)
+        // A window that has one of them open would write its place back.
+        for player in openPlayers() where player.url.map({ $0.isFileURL && chosen.contains($0.path) }) == true {
+            player.noteMarkedByHand(watched: watched)
+        }
+        for point in preferences.resumePoints() where point.url.isFileURL && chosen.contains(point.url.path) {
+            preferences.savePosition(nil, for: point.url)
+        }
+        preferences.dropPlacesTakenOver(by: files)
+        NotificationCenter.default.post(name: .reelWatchMarksChanged, object: nil)
+        scheduleDerive()
     }
 
     /// Takes files out of the Library without touching them; Folders ▸ Restore Removed Files puts them back.

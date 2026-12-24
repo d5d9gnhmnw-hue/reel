@@ -80,7 +80,7 @@ enum HDRWholeInterface {
                 }.padding(.horizontal, 8))
             },
             Scene(name: "Welcome view", size: CGSize(width: 700, height: 420), make: { AnyView(WelcomeView(model: $0)) },
-                  note: "the two buttons are glass buttons drawn by the system", minimumShare: 0.9),
+                  note: "the three buttons are glass buttons drawn by the system", minimumShare: 0.9),
             Scene(name: "Center message (volume)", size: CGSize(width: 220, height: 90)) { _ in
                 AnyView(HUDView(message: PlayerModel.HUDMessage(symbol: "speaker.wave.2.fill", text: "75%")).padding(14))
             },
@@ -231,7 +231,7 @@ enum HDRWholeInterface {
 
     /// The window state the interface is in at Maximum on a display with `headroom`.
     static func maximum(headroom: Double) -> HDRInterface {
-        HDRInterface.resolve(strength: .maximum, displayHeadroom: headroom, a11y: ReelA11y(), lowPowerMode: false)
+        HDRInterface.resolve(strength: .maximum, displayHeadroom: headroom)
     }
 
     struct Reading {

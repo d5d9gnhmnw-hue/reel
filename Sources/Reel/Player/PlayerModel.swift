@@ -52,7 +52,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     var duration: Double = 0
     /// A live stream with a rewind buffer, or a file still being written (Shift/ and Growth/): what part of the timeline exists right now.
     var liveTimeline: LiveTimeline?
-    @ObservationIgnored var lastTimelineRefresh = Date.distantPast
+    @ObservationIgnored var lastTimelineRefresh = -Double.infinity
     var naturalSize: CGSize = .zero
     private(set) var audioTracks: [TrackOption] = []
     private(set) var embeddedSubtitleTracks: [TrackOption] = []
@@ -250,10 +250,14 @@ final class PlayerModel: PlaybackEngineDelegate {
     var reachedEnd = false
     /// The file ended while the timeline was being dragged.
     @ObservationIgnored private var endedWhileScrubbing = false
-    @ObservationIgnored private var lastPlaceSave = Date.distantPast
+    @ObservationIgnored private var lastPlaceSave = -Double.infinity
+    /// The open file was marked in the Library: where it stood then (see `saveResumePoint`).
+    @ObservationIgnored private var handMark: (url: URL, at: Double, watched: Bool)?
     /// How often a playing file's place is written. Tests shorten it.
     nonisolated(unsafe) static var placeSaveInterval: TimeInterval = 30
     var pendingSeek: Double?
+    /// The list restored at launch and what was saved, which may hold more: entries on a drive that is away (PlayerModel+Playlist.swift).
+    @ObservationIgnored var savedBeyondShown: (shown: [URL], saved: Data)?
     /// A saved place behind the length a recording gives for itself. It is kept until the recording has been read through and its true length is known
     /// (TimelineMap.swift): then playback goes there, unless the viewer has gone somewhere else meanwhile.
     @ObservationIgnored private var awaitedPlace: Double?
@@ -265,7 +269,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     private var triedExtendedFallback = false
     private var hideTimer: Timer?
     private var hudTimer: Timer?
-    private var lastScrubSeek = Date.distantPast
+    private var lastScrubSeek = -Double.infinity
     // Remembered track choices (see TrackMemory.swift).
     var rememberedForFile: RememberedTracks?
     /// Equalizer, stereo mode, Normalize Volume, output device and pass-through for this window (PlayerModel+AudioStage.swift).
@@ -324,7 +328,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     var gestureBlockers = Set<String>()
     /// Seeks sent to the engine while a drag or a gesture scrubs (tests count them; at most one per throttle interval).
     private(set) var liveSeekCount = 0
-    private var lastNowPlayingUpdate = Date.distantPast
+    private var lastNowPlayingUpdate = -Double.infinity
     /// Aborts a connect or probe still in flight when the user moves on.
     private var pendingInterrupt: IOInterruptToken?
 
@@ -339,10 +343,19 @@ final class PlayerModel: PlaybackEngineDelegate {
         titlesObserver = NotificationCenter.default.addObserver(forName: PlaylistMetadata.titlesChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { guard let self else { return }; self.panelRows.titlesChanged(items: self.playlist.items, filter: self.listPanel.filter) }
         }
+        awayListener = WorkspaceEventHub.shared.addWindow(willSleep: { [weak self] in self?.systemWillSleep() }, away: { [weak self] in self?.screenWentAway() })
     }
 
     @ObservationIgnored private var titlesObserver: NSObjectProtocol?
-    deinit { if let titlesObserver { NotificationCenter.default.removeObserver(titlesObserver) } }
+    @ObservationIgnored private var awayListener: UUID?
+    /// What the drive said the open file is (FileIdentity).
+    @ObservationIgnored var openedFile: FileIdentity?
+    /// When playback last stopped without the viewer asking for it.
+    @ObservationIgnored var stoppedByItselfAt = Date.distantPast
+    isolated deinit {
+        if let titlesObserver { NotificationCenter.default.removeObserver(titlesObserver) }
+        if let awayListener { WorkspaceEventHub.shared.remove(awayListener) }
+    }
 
     // MARK: - Statistics overlay
 
@@ -503,6 +516,8 @@ final class PlayerModel: PlaybackEngineDelegate {
         enhancementEngineNote = nil
         SleepTimer.shared.videoDidLoad(in: self)
         self.url = url
+        openedFile = look?.url == url ? look?.identity : nil
+        if let openedFile { preferences.noteFile(openedFile, for: url) }   // before anything kept for this address is read
         hasShutDown = false
         RecordingRegistry.shared.playerLeft(self)
         networkWillOpen(url)
@@ -553,13 +568,13 @@ final class PlayerModel: PlaybackEngineDelegate {
         // A scrub still in progress belongs to the previous file; it must not seek this one.
         isScrubbing = false
         endedWhileScrubbing = false
-        lastPlaceSave = Date()
+        lastPlaceSave = ProcessInfo.processInfo.systemUptime
         resetGestures()
         pendingPlay = autoplay
         pendingSeek = preferences.resumePlayback ? preferences.savedPosition(for: url) : nil
         if let launchSession { pendingSeek = launchSession.resumePosition(saved: pendingSeek) }
         let opened = url
-        onceTheDriveAnswers { LibraryHistory.shared.noteOpened(opened) }
+        onceTheDriveAnswers { [weak self] in LibraryHistory.shared.noteOpened(opened, file: self?.openedFile) }
         fallbackSeek = nil
         controlsVisible = true
         adoptPlaylist(playlist, for: url)
@@ -568,13 +583,33 @@ final class PlayerModel: PlaybackEngineDelegate {
         if question == nil { readFile(url, prepared: preparedOpen) } else if let own { waitForDrive(own) }
     }
 
+    /// The drive took its time: what was kept for this film under another name is taken over now, before the engine is made.
+    func adoptLateIdentity(_ look: FileLook, fromItsStart: Bool) {
+        guard let url, look.url == url, let file = look.identity else { return }
+        openedFile = file
+        let hadPlace = preferences.savedPosition(for: url) != nil, hadTracks = preferences.rememberedTracks(for: url) != nil
+        preferences.noteFile(file, for: url)
+        if !hadTracks, preferences.rememberTracks, let remembered = preferences.rememberedTracks(for: url) {
+            rememberedForFile = remembered
+            loadSeriesCarry(for: url)
+            loadRememberedTiming(remembered)
+            loadRememberedDownmix(remembered)
+            loadRememberedFraming(remembered)
+            loadRememberedVideo(remembered)
+        }
+        if !hadPlace, !fromItsStart, pendingSeek == nil, preferences.resumePlayback {
+            pendingSeek = preferences.savedPosition(for: url)
+            if let launchSession { pendingSeek = launchSession.resumePosition(saved: pendingSeek) }
+        }
+    }
+
     /// The background part of an open: reads the file's head and starts the engine that suits it.
     func readFile(_ url: URL, prepared preparedOpen: (demuxer: Demuxer, info: MediaInfo)? = nil) {
         let generation = loadGeneration
         pendingInterrupt?.cancel()
         let interrupt = IOInterruptToken()
         pendingInterrupt = interrupt
-        let shiftPolicy = ShiftPolicy.fromSettings()
+        let shiftPolicy = url.isFileURL ? nil : ShiftPolicy.fromSettings()   // only a live stream has a rewind buffer
         let followPolicy = !url.isFileURL ? false : GrowthFollower.isEnabled
         let openHold = openHoldForTests
         let wantedSidecar = SubtitleSidecars.Wanted(series: seriesCarry?.subtitle, preferred: preferences.preferredSubtitleLanguage)
@@ -750,7 +785,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             }
             engine = HybridEngine(demuxer: demuxer, options: preferences.engineOptions, info: info)
         case .native:
-            engine = NativeEngine(url: url, info: info)
+            engine = NativeEngine(url: url, info: info, alwaysNative: preferences.engineMode == .native)
         }
         engine.delegate = self
         engine.volume = Float(volume * sleepFade)
@@ -856,18 +891,31 @@ final class PlayerModel: PlaybackEngineDelegate {
         NowPlayingController.shared.update(for: self)
     }
 
+    func noteMarkedByHand(watched: Bool) {
+        if let url { handMark = (url, currentTime, watched) }
+    }
+
     /// Remembers where this video stands so the next open can resume there (nothing within the last 10 seconds).
     func saveResumePoint() {
         guard engine != nil, status == .ready, let url, !placeIsStillAhead else { return }
+        // (A place an older version kept for a song stays where it is; it is not applied either.)
+        if let info, (engine as? HybridEngine)?.isStillGrowing != true, (engine as? HybridEngine)?.awaitsTimeline != true, BookSpeed.isSong(url: url, info: info, length: duration) { return }
         // A file cut short ends well before its stated length: its end is not a place to come back to. The end of what a recording or a download has so far is.
         let finished = reachedEnd || (duration > 0 && currentTime > duration - 10 && (engine as? HybridEngine)?.isStillGrowing != true)
+        // Marked by hand while open: the place is not written back until the viewer has gone 30 seconds back or on. Marked as watched in the last
+        // quarter (the credits), playing on does not count: only going back does.
+        if let mark = handMark {
+            let creditsRoll = mark.watched && mark.at >= duration * 0.75
+            if mark.url == url, !finished, currentTime > mark.at - 30, creditsRoll || currentTime < mark.at + 30 { return }
+            handMark = nil
+        }
         preferences.savePosition(finished ? nil : currentTime, for: url, duration: duration)
     }
 
     /// The place is otherwise written only when a file is closed or Reel quits, so a crash or a power cut would lose all of it.
     private func keepPlaceWhilePlaying() {
-        guard isPlaying, !isScrubbing, !reachedEnd, Date().timeIntervalSince(lastPlaceSave) >= Self.placeSaveInterval else { return }
-        lastPlaceSave = Date()
+        guard isPlaying, !isScrubbing, !reachedEnd, ProcessInfo.processInfo.systemUptime - lastPlaceSave >= Self.placeSaveInterval else { return }
+        lastPlaceSave = ProcessInfo.processInfo.systemUptime
         saveResumePoint()
     }
 
@@ -1080,8 +1128,8 @@ final class PlayerModel: PlaybackEngineDelegate {
         scrubTime = min(max(0, seconds), duration)
         // Live preview while dragging; the extended engine restarts its pipeline per seek but holds newer requests until the previous one shows a frame.
         let interval: TimeInterval = engineKind == .native ? 0.05 : 0.08
-        if Date().timeIntervalSince(lastScrubSeek) > interval {
-            lastScrubSeek = Date()
+        if ProcessInfo.processInfo.systemUptime - lastScrubSeek > interval {
+            lastScrubSeek = ProcessInfo.processInfo.systemUptime
             liveSeekCount += 1
             projection.wake()
             engine?.seek(to: scrubTime)
@@ -1519,6 +1567,8 @@ final class PlayerModel: PlaybackEngineDelegate {
         windowController?.mediaDidLoad()
         // (What a recording or a download has so far is not all of it: a place close to its end is one to go back to, and one past it is still to come.)
         let stillGrows = (engine as? HybridEngine)?.isStillGrowing == true
+        // A song starts at its beginning, whatever is stored for it (a place given on the command line is not the stored one, and is kept).
+        if let url, let info, !lengthIsOpen, !stillGrows, BookSpeed.isSong(url: url, info: info, length: duration), pendingSeek == preferences.savedPosition(for: url) { pendingSeek = nil }
         if let seek = pendingSeek, seek > 5, duration == 0 || seek < duration - (stillGrows ? 1 : 10) {
             engine.seek(to: seek)
             currentTime = seek
@@ -1587,8 +1637,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             windowController?.mediaDidLoad()
         }
         refreshCues(at: time)
-        if Date().timeIntervalSince(lastNowPlayingUpdate) > 1 {
-            lastNowPlayingUpdate = Date()
+        if ProcessInfo.processInfo.systemUptime - lastNowPlayingUpdate > 1 {
+            lastNowPlayingUpdate = ProcessInfo.processInfo.systemUptime
             NowPlayingController.shared.update(for: self)
         }
     }
@@ -1601,6 +1651,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         if isPlaying { reachedEnd = false; pausedByViewer = false }
         // Paused (by the viewer, the system or the Mac's sleep): keep the place, in case Reel never gets to close the file.
         if stopped, !isScrubbing { saveResumePoint() }
+        if stopped, !pausedByViewer, !reachedEnd { stoppedByItselfAt = Date() }
         projection.wake()
         if !isPlaying { cancelPreparedScheduleIfPaused(engine) }
         if isPlaying { scheduleHide() } else { controlsVisible = true }
@@ -1625,6 +1676,22 @@ final class PlayerModel: PlaybackEngineDelegate {
         // ends by going back to the menu has ended: a stop, a loop or the next file comes first.
         if let handOver, handOver != .menu || currentTime < 1 { openingByItself { follow(handOver) }; return }
         if !url.isFileURL { PodcastStore.shared.markFinished(streamURL: url) }
+        // A download that stopped coming, before everything that takes this for the end: a sleep timer and Stop After Current stop here anyway, and
+        // go on waiting for the real end. (A loop or Repeat One would start over; Stop After Current and the timer do not.)
+        let stopsHere = SleepTimer.shared.waitsForEnd(of: self) || stopsAfterCurrent
+        if let hybrid = engine as? HybridEngine, hybrid.lacksTheRest(at: currentTime), stopsHere || !loopEnabled && playlist.repeatMode != .one {
+            // An A–B loop whose B is where the download stands wraps there.
+            if !stopsHere, handleLoopAtEnd() { cancelPreparedTrack(); return }
+            SleepTimer.shared.videoStandsStill(in: self)
+            // Not the end of the film: its place is kept, nothing else opens, and Play goes on from there.
+            hybrid.readsOnAtPlay = true
+            cancelPreparedTrack()
+            isPlaying = false
+            controlsVisible = true
+            saveResumePoint()
+            flash(symbol: "hourglass", text: "The rest of this file has not arrived yet", duration: 4)
+            return
+        }
         // "End of Current Video" on the sleep timer: stop here, no loop and no next file.
         if SleepTimer.shared.videoDidEnd(in: self) {
             cancelPreparedTrack()
@@ -1644,16 +1711,6 @@ final class PlayerModel: PlaybackEngineDelegate {
             return
         }
         if handleLoopAtEnd() { cancelPreparedTrack(); return }
-        if let hybrid = engine as? HybridEngine, hybrid.lacksTheRest(at: currentTime), !loopEnabled, playlist.repeatMode != .one {
-            // Not the end of the film: its place is kept, nothing else opens, and Play goes on from there.
-            hybrid.readsOnAtPlay = true
-            cancelPreparedTrack()
-            isPlaying = false
-            controlsVisible = true
-            saveResumePoint()
-            flash(symbol: "hourglass", text: "The rest of this file has not arrived yet", duration: 4)
-            return
-        }
         reachedEnd = true
         preferences.savePosition(nil, for: url)
         LibraryHistory.shared.noteFinished(url)

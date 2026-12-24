@@ -10,7 +10,7 @@ struct SkipMarkerPill: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: content.isUndo ? "arrow.counterclockwise" : "forward.end.fill")
+                Image(systemName: content.isUndo ? "arrow.counterclockwise" : "forward.end.fill").hdrSymbol()
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.hdrWhite)
                     .accessibilityHidden(true)

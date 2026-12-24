@@ -66,11 +66,11 @@ final class ReadProgress: @unchecked Sendable {
 struct FullQueueWatch {
     /// This long the reader must not have come any further.
     static let least = 0.1
-    private var held: (reads: Int, since: Date)?
+    private var held: (reads: Int, since: TimeInterval)?
 
-    mutating func look(isFull: Bool, reads: Int, now: Date = Date()) -> Bool {
+    mutating func look(isFull: Bool, reads: Int, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
         guard isFull else { held = nil; return false }
         guard let held, held.reads == reads else { held = (reads, now); return false }
-        return now.timeIntervalSince(held.since) >= Self.least
+        return now - held.since >= Self.least
     }
 }

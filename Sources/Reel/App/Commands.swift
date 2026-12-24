@@ -227,6 +227,7 @@ struct ReelCommands: Commands {
                 .keyboardShortcut("l", modifiers: [.command, .option])
             SubtitleSearchMenuItems(model: model)
             SubtitleTimingMenuItems(model: model, keysFree: keysFree)
+            SubtitleSizeMenuItems(model: model, keysFree: keysFree)
             GeneratedSubtitlesMenuItems(model: model)
             TranslatedSubtitlesMenuItems(model: model)
             SyncSubtitlesMenuItems(model: model)

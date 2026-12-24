@@ -10,8 +10,8 @@ struct InfoRows: View {
     var body: some View {
         ForEach(rows) { row in
             HStack(alignment: .firstTextBaseline) {
-                Text(labelPrefix + row.label).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
-                Text(row.value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                Text(labelPrefix + row.label).foregroundStyle(.hdrSecondary).frame(width: 110, alignment: .trailing)
+                Text(row.value).foregroundStyle(.hdrPrimary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.callout)
             .accessibilityElement(children: .combine)
@@ -35,14 +35,14 @@ struct MediaInfoTagsSection: View {
     var body: some View {
         if !details.containerTags.isEmpty || details.coverArt != nil {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Tags").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Tags").foregroundStyle(.hdrPrimary).font(.headline).accessibilityAddTraits(.isHeader)
                 HStack(alignment: .top, spacing: 12) {
                     if let art = details.coverArt, let image = NSImage(data: art) {
                         VStack(spacing: 4) {
                             Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(width: 96, height: 96)
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .accessibilityLabel("Cover picture")
-                            if let text = details.coverDescription { Text(text).font(.caption2).foregroundStyle(.secondary) }
+                            if let text = details.coverDescription { Text(text).font(.caption2).foregroundStyle(.hdrSecondary) }
                         }
                     }
                     VStack(alignment: .leading, spacing: 4) { InfoRows(rows: details.containerTags.map { MediaDetails.Row(label: Self.displayName($0.label), value: $0.value) }) }
@@ -62,7 +62,7 @@ struct MediaInfoMusicSection: View {
     var body: some View {
         if !details.musicRows.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Music").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Music").foregroundStyle(.hdrPrimary).font(.headline).accessibilityAddTraits(.isHeader)
                 VStack(alignment: .leading, spacing: 4) { InfoRows(rows: details.musicRows) }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -97,6 +97,7 @@ struct MediaInfoActions: View {
             Button("Copy as Text") { copyAll() }
             Button("Export as JSON…") { exportJSON() }
         }
+        .hdrControl()
         .menuStyle(.button)
         .fixedSize()
         .disabled(model.info == nil)
@@ -117,7 +118,7 @@ struct MediaInfoActions: View {
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }
-            do { try data.write(to: url, options: .atomic) } catch { NSAlert(error: error).runModal() }
+            do { try data.write(to: url, options: .atomic) } catch { ReelAlert.tell(error) }
         }
     }
 
@@ -141,7 +142,7 @@ extension View {
             .onAppear {
                 if model.editsDetailsOnOpen { model.editsDetailsOnOpen = false; showsEditor.wrappedValue = true }
             }
-            .sheet(isPresented: showsEditor) {
+            .hdrSheet(isPresented: showsEditor) {
                 if let url = model.url {
                     let editor = EditDetailsModel(url: url, container: model.info?.container)
                     EditDetailsHost(editor: editor, model: model, details: details, close: { showsEditor.wrappedValue = false })

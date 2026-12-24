@@ -42,6 +42,8 @@ final class ConvertSheetModel {
         var clipEnd: Double?
         /// The length the player shows for a recording whose clock jumps (nil: the file's own figure holds).
         var joinedLength: Double?
+        /// The program or quality the window shows: only its tracks are offered and kept.
+        var program: ShownProgram?
     }
 
     let mode: Mode
@@ -132,12 +134,19 @@ final class ConvertSheetModel {
     // MARK: Probing
 
     @ObservationIgnored private var readingCount = 0
+    /// What the window shows, for the reading in hand.
+    @TaskLocal private nonisolated static var readingProgram: ShownProgram?
     /// The reading of one file (replaced in tests); run off the main thread.
     @ObservationIgnored var read: @Sendable (URL, _ wantsCaptions: Bool) -> Result<(MediaInfo, [CaptionChannel]), Error> = { url, wantsCaptions in
         Result {
             let info = try MediaProbe.probe(url, sharesNetworkSession: false)
-            if wantsCaptions { _ = InterlaceDetector.detect(info: info) }
-            return (info, url.isFileURL && wantsCaptions ? CaptionCarrying.channels(of: url) : [])
+            guard wantsCaptions else { return (info, []) }
+            // Judged and searched in the picture that is kept, which need not be the file's first.
+            var kept = info
+            let elsewhere = info.streamsOfOtherPrograms(ConvertSheetModel.readingProgram)
+            kept.streams.removeAll { elsewhere.contains($0.index) }
+            _ = InterlaceDetector.detect(info: kept)
+            return (info, url.isFileURL ? CaptionCarrying.channels(of: url, stream: kept.primaryVideo?.index) : [])
         }
     }
 
@@ -150,19 +159,26 @@ final class ConvertSheetModel {
         let url = source
         let wantsCaptions = mode != .extractAudio
         let read = read
-        let result = await Task.detached(priority: .userInitiated) { read(url, wantsCaptions) }.value
+        let program = context.program
+        let result = await Task.detached(priority: .userInitiated) { Self.$readingProgram.withValue(program) { read(url, wantsCaptions) } }.value
         // Another file was chosen while this one was being read: its own reading answers for it.
         guard reading == readingCount else { return }
         isProbing = false
         switch result {
         case .success((var found, let channels)):
             if let length = context.joinedLength { found.duration = length }
+            // A broadcast with several programs, a list with several qualities: the sheet offers the tracks of the one the window shows.
+            let whole = found
+            let elsewhere = found.streamsOfOtherPrograms(context.program)
+            found.streams.removeAll { elsewhere.contains($0.index) }
             info = found
             captionChannels = channels
             sourceBytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
             audioSelection = Set(found.audioStreams.map(\.index))
             if mode == .extractAudio {
-                audioSelection = Set([context.audioStreamIndex ?? found.audioStreams.first(where: \.isDefault)?.index ?? found.audioStreams.first?.index].compactMap { $0 })
+                // The window's sound may be one of the quality or program left out (a list with several qualities plays the first of them).
+                let window = context.audioStreamIndex.flatMap { whole.counterpart(ofSound: $0, leavingOut: elsewhere) }
+                audioSelection = Set([window ?? found.audioStreams.first(where: \.isDefault)?.index ?? found.audioStreams.first?.index].compactMap { $0 })
             } else if let chosen = context.audioStreamIndex, found.audioStreams.contains(where: { $0.index == chosen }) {
                 audioSelection = Set(found.audioStreams.map(\.index))
             }
@@ -185,6 +201,7 @@ final class ConvertSheetModel {
     func choose(source url: URL) async {
         source = Self.withoutDiscMenu(url)
         context.joinedLength = nil
+        context.program = nil
         info = nil
         captionChannels = []
         burnSubtitle = nil
@@ -222,6 +239,7 @@ final class ConvertSheetModel {
         r.deinterlace = deinterlaceMode == .on && preset.reencodesVideo
         r.deinterlaceAutomatic = deinterlaceMode == .automatic && preset.reencodesVideo
         r.interlaceFromCacheOnly = true
+        r.program = context.program
         r.audioStreams = Array(audioSelection).sorted()
         r.audioLanguage = audioLanguage
         r.subtitleStreams = Array(subtitleSelection).sorted()

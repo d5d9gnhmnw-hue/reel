@@ -38,13 +38,20 @@ enum ContinueWatching {
         for point in points {
             guard result.count < limit else { break }
             guard point.url.isFileURL, point.position.isFinite, point.position > 0, seen.insert(point.url).inserted else { continue }
-            guard let length = duration(point.url), length.isFinite, length > 0 else { continue }
+            guard let length = duration(point.url), length.isFinite, length > 0, !isSong(point.url, length: length) else { continue }
             let fraction = point.position / length
             guard fraction >= minimumFraction, fraction <= maximumFraction else { continue }
             guard exists(point.url), !hidden(point.url, point.position) else { continue }
             result.append(ContinueWatchingItem(url: point.url, position: point.position, duration: length))
         }
         return result
+    }
+
+    /// A place an older version kept for a song: no card. Nothing is opened here, so it goes by the file's ending and the saved length
+    /// (BookSpeed.isSong has the rule for an opened file).
+    static func isSong(_ url: URL, length: Double) -> Bool {
+        let ending = url.pathExtension.lowercased()
+        return MediaTypes.audio.contains(ending) && !["m4b", "aax", "aa"].contains(ending) && length < BookSpeed.longEnoughForAPlace
     }
 
     static func title(for url: URL) -> String {
@@ -324,8 +331,9 @@ final class ContinueWatchingStore {
             if !items.isEmpty { items = [] }
             return
         }
-        let points = Array(preferences.resumePoints().filter { $0.url.isFileURL }.prefix(60))
         let prefs = preferences
+        // (Places of songs are left out before the newest are taken: they must not use up the room for films.)
+        let points = Array(preferences.resumePoints().filter { point in point.url.isFileURL && !(prefs.savedDuration(for: point.url).map { length in ContinueWatching.isSong(point.url, length: length) } ?? false) }.prefix(60))
         // More candidates than cards: some of them will turn out to be gone.
         let candidates = ContinueWatching.items(points: points, duration: { prefs.savedDuration(for: $0) }, exists: { _ in true },
                                                 hidden: { prefs.isHiddenFromContinueWatching($0, position: $1) }, limit: 24)

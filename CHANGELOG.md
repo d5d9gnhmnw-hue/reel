@@ -2,6 +2,53 @@
 
 ## Unreleased
 
+## 1.0.9 — 2026-12-23
+
+- Added: A line under Interface HDR brightness in Settings says how bright your display draws the interface right now. The same number is in the playback statistics.
+- Added: Playback pauses when Bluetooth or wired headphones disconnect and the sound would move to the Mac's speakers.
+- Added: Reel remembers your place, your audio and subtitle choices and the Library's watched marks when a film is renamed or moved.
+- Added: Settings ▸ Window and Controls has a new switch, Pause when the screen locks (off at first). It pauses a film when the screen is locked or put to sleep, or another user takes over the Mac.
+- Added: File ▸ Open and the Open button on the welcome window now take whole folders, such as a season. Folders and files chosen together play as one list; a folder chosen with a playlist file opens beside it.
+- Added: A Library button on the welcome window.
+- Added: Mark as Watched and Mark as Unwatched in the Library's right-click menu, for one file or many.
+- Added: Larger, Smaller and Default Size in the Subtitles menu (Option-equals, Option-minus and Option-zero) for subtitles that are hard to read from the sofa.
+- Added: Reel Help says how to make Reel the player for a kind of file.
+- Changed: Subtle, Bright and Maximum are always exactly what you chose. They no longer fade in with the controls, and Low Power Mode, Reduce Motion, Reduce Transparency and Increase Contrast no longer switch them off.
+- Changed: Dropping a folder together with files now plays all of them, not only the files.
+- Changed: A film now stays paused after the Mac wakes from sleep; press Play to go on. Music carries on as before, and so does a window that records, streams to other devices or casts.
+- Fixed: The interface was only brighter than white while a film was playing. Every window now asks the display for its HDR range by itself, so the brightness you chose is there all the time, with or without a film.
+- Fixed: Settings, What's New, Media Info, Edit Details, Acknowledgments and the HDR Test Pattern ignored the Interface HDR setting. They follow it now.
+- Fixed: Buttons, switches, pop-up menus, sliders, text fields and many symbols stayed at normal white next to bright text. They have the brightness you chose now.
+- Fixed: Open URL, the sign-in for servers, the title question for discs and all other questions and messages of Reel stayed at normal white. They have the brightness you chose now.
+- Fixed: The titles of windows stayed at normal white. They are as bright as the rest of the window now. Menus, tooltips, open and save panels, scroll bars, the three window buttons and the update window are not drawn by Reel and stay as they are.
+- Fixed: Opening a film could freeze the window for up to ten seconds while Time Machine was backing up.
+- Fixed: The welcome window no longer cuts off its text, recent files and Continue Watching cards when it is very narrow or low.
+- Fixed: Opening or dropping a very large folder, such as a whole disk, no longer keeps Reel searching it to the end.
+- Fixed: Some damaged files with a wrong time in them never ended. They end now, and the next one starts.
+- Fixed: A song you skipped no longer starts in the middle the next time; audiobooks, podcasts and long recordings still keep their place.
+- Fixed: Songs no longer appear under Continue Watching or push the places of films out of the list.
+- Fixed: Shuffle with whole albums no longer holds up the window when the music is on a network share that is slow or gone.
+- Fixed: The following episodes are queued, and Next and Previous work, for videos on a network share.
+- Fixed: Jumping around in a video whose subtitle track has only a few lines reads far less from the drive.
+- Fixed: Stepping forward at the end of a video no longer moves the time past its length.
+- Fixed: A Mac that slept during the 30-second notice no longer goes to sleep or quits Reel after you wake it.
+- Fixed: Remove All Bookmarks and Load Subtitle File no longer act on the next video when one ends while you are still answering.
+- Fixed: Playing from a saved playlist no longer drops the files of a disk that is not connected.
+- Fixed: Recording a TV channel or other stream that offers several qualities now saves only the one you are watching, instead of all of them in one large file that often opened with the smallest picture.
+- Fixed: Recording a broadcast that carries several programs now saves only the one you are watching, with its own sound and subtitles.
+- Fixed: Converting, Export Clip and saved recordings of such streams and broadcasts no longer copy the sound of the other qualities or programs, which could make a short file claim to be over an hour long.
+- Fixed: Two camera or screen recordings started in the same second no longer get the same name, which could delete one of them.
+- Fixed: Reel no longer quits unexpectedly when a camera or screen recording cannot be started.
+- Fixed: When a stream sent straight to this Mac cannot be recorded while it plays, Reel now says why in plain words, and says it once.
+- Fixed: Stream to Network now stops and says so when this Mac's network address changes, instead of showing an address nobody can reach and keeping the Mac awake.
+- Fixed: Automatic deinterlacing and closed captions now go by the program you are converting, not by the first one in the file.
+- Fixed: With the sleep timer set to End of Current Video, or with Stop After Current, a download that stopped arriving no longer makes Reel forget your place in the film.
+- Fixed: With Always native chosen in Settings, a film with a second language that the system player does not offer now stays with the system player.
+- Fixed: Quitting while a recording was still waiting to be saved could lose it when another file had taken its name.
+- Fixed: A film whose download had stopped no longer starts at the beginning when you press Play after the Mac has slept or the sound output has changed.
+- Fixed: A recording or download you watch while it is still being written is no longer taken as finished when the Mac wakes or is busy. Before, Reel forgot your place or opened the next film.
+- Fixed: Repeating a section, saving your place, scrubbing and waiting for a slow disk or server keep working when the Mac's clock is set back.
+
 ## 1.0.8 — 2026-12-23
 
 - Added: HDV camcorder files (.m2t) appear in the Library, in folders and as the next file.

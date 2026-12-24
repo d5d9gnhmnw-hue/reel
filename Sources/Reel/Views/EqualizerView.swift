@@ -13,10 +13,6 @@ struct EqualizerView: View {
     static let sliderHeight: CGFloat = 170
     static let columnWidth: CGFloat = 50
 
-    @State private var namingPreset = false
-    @State private var presetName = ""
-    @State private var nameRefused = false
-
     var body: some View {
         VStack(spacing: 0) {
             header
@@ -35,18 +31,19 @@ struct EqualizerView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .preferredColorScheme(.dark)
         .onExitCommand { onClose() }
-        .alert("Save Preset", isPresented: $namingPreset) {
-            TextField("Name", text: $presetName)
-            Button("Save") { nameRefused = !audio.saveCurrent(as: presetName) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Saves the current curve under this name.")
+    }
+
+    /// Save Preset…: asks for the name over the Equalizer window, and says so when it cannot be used.
+    private func savePreset() {
+        let (alert, name) = PresetName.makeAlert()
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            guard response == .alertFirstButtonReturn, !audio.saveCurrent(as: name.text) else { return }
+            let refusal = ReelAlert()
+            refusal.messageText = "That name cannot be used"
+            refusal.informativeText = "Use a name that is not one of the built-in presets, up to 40 characters."
+            if let window = EqualizerWindow.current { refusal.beginSheetModal(for: window) } else { _ = refusal.runModal() }
         }
-        .alert("That name cannot be used", isPresented: $nameRefused) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Use a name that is not one of the built-in presets, up to 40 characters.")
-        }
+        if let window = EqualizerWindow.current { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
     // MARK: Header
@@ -54,6 +51,7 @@ struct EqualizerView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Toggle("Equalizer on", isOn: Binding(get: { audio.equalizer.enabled }, set: { audio.equalizer = audio.equalizer.switched($0) }))
+                .hdrControl()
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel("Equalizer on")
@@ -80,7 +78,7 @@ struct EqualizerView: View {
                     }
                 }
                 Divider()
-                Button("Save Preset…") { presetName = ""; namingPreset = true }
+                Button("Save Preset…") { savePreset() }
             } label: {
                 Text(audio.presetTitle).lineLimit(1)
             }
@@ -256,6 +254,41 @@ struct ResponseCurve: Shape {
             if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
         }
         return path
+    }
+}
+
+/// The name typed for a new preset.
+@MainActor
+@Observable
+final class PresetName {
+    var text = ""
+    @ObservationIgnored fileprivate weak var alert: ReelAlert?
+
+    static func makeAlert() -> (alert: ReelAlert, name: PresetName) {
+        let alert = ReelAlert(), name = PresetName()
+        alert.messageText = "Save Preset"
+        alert.informativeText = "Saves the current curve under this name."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        name.alert = alert
+        alert.accessory = AnyView(PresetNameField(name: name))
+        return (alert, name)
+    }
+
+    fileprivate func submit() { alert?.press(alert?.defaultButton) }
+}
+
+private struct PresetNameField: View {
+    @Bindable var name: PresetName
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("Name", text: $name.text)
+            .hdrControl()
+            .textFieldStyle(.roundedBorder)
+            .focused($focused)
+            .onSubmit { name.submit() }
+            .onAppear { focused = true }
     }
 }
 

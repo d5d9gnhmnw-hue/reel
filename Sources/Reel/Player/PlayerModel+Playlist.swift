@@ -21,6 +21,8 @@ enum PlaylistImport {
     static let maxFolderItems = 1000
     /// Most files looked at while choosing those (a tree of millions must not stall the drop).
     static let maxFolderScan = 50_000
+    /// Most entries of any kind looked at (a home folder or a whole disk chosen by mistake must come to an end).
+    nonisolated(unsafe) static var maxFolderEntries = 200_000
     /// How many files around the opened one are queued from its folder.
     static let queueBefore = 50
     static let queueAfter = 250
@@ -34,14 +36,19 @@ enum PlaylistImport {
 
     /// Whether the file's volume is a local one (internal or external disk), as opposed to a network share.
     static func isOnLocalVolume(_ url: URL) -> Bool {
+        if let answer = volumeIsLocalForTests { return answer(url) }
         guard url.isFileURL, let values = try? url.resourceValues(forKeys: [.volumeIsLocalKey]) else { return false }
         return values.volumeIsLocal ?? false
     }
 
+    /// Tests only: stands in for the system's answer (a test cannot mount a network share).
+    nonisolated(unsafe) static var volumeIsLocalForTests: (@Sendable (URL) -> Bool)?
+
     /// The media files of the opened file's folder in Finder's natural order (Episode 2 before Episode 10), limited
-    /// to a window around it. Only for local volumes: a network share or an unmounted disk is never listed.
+    /// to a window around it. One listing of one folder; on a share it may take long, so the callers ask through `DriveQuestions`.
     static func neighbors(of url: URL, before: Int = queueBefore, after: Int = queueAfter) -> [URL] {
-        guard isOnLocalVolume(url) else { return [url] }
+        guard url.isFileURL else { return [url] }
+        DriveQuestions.looking(at: url.deletingLastPathComponent())
         let all = MediaTypes.siblings(of: url)
         // Match by name: the listing may spell the folder differently (/var vs /private/var); keep the caller's URL for the file.
         guard let at = all.firstIndex(where: { $0.lastPathComponent == url.lastPathComponent }) else { return [url] }
@@ -139,7 +146,10 @@ enum PlaylistImport {
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
                                                           options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
         var files: [(path: String, url: URL)] = []
+        var entries = 0
         for case let url as URL in walker {
+            entries += 1
+            if entries > maxFolderEntries { break }
             DriveQuestions.looking(at: url)   // a long walk is no silent drive
             // A symlink to a media file is a media file; a folder named like a video is not.
             guard MediaTypes.isMedia(url), PlaylistImport.isPlayableFile(url.path) else { continue }
@@ -166,6 +176,15 @@ enum PlaylistStore {
         let capped = Array(local.prefix(PlaylistImport.maxSavedItems))
         let index = playlist.current.flatMap { capped.firstIndex(of: $0) } ?? 0
         return try? JSONEncoder().encode(Saved(paths: capped.map(\.path), index: index))
+    }
+
+    /// `data` with the place moved to the entry at `path`; nil when it is not in there.
+    static func moved(_ data: Data, to path: String) -> Data? {
+        guard var saved = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
+        let wanted = URL(fileURLWithPath: path).standardized.path
+        guard let index = saved.paths.firstIndex(where: { URL(fileURLWithPath: $0).standardized.path == wanted }) else { return nil }
+        saved.index = index
+        return try? JSONEncoder().encode(saved)
     }
 
     /// The saved files that still exist (checked by `exists`), as an explicit playlist. Garbage and relative paths are dropped.
@@ -242,9 +261,11 @@ extension PlayerModel {
     /// Lists the folder off the main thread and, if nothing changed meanwhile, queues the neighbors.
     private func queueFollowingFiles(of url: URL) {
         let generation = loadGeneration
-        Task.detached(priority: .utility) { [model = self] in
-            let neighbors = PlaylistImport.neighbors(of: url)
-            await model.applyQueued(neighbors, for: url, generation: generation)
+        // In line with the other questions to that drive: a share that sleeps or is gone holds up no one else, and costs only the neighbors.
+        let answer = DriveQuestions.ask(about: url.path) { PlaylistImport.neighbors(of: url) }
+        Task { [weak self] in
+            guard let neighbors = await answer.later(within: DriveQuestions.limit) else { return }
+            self?.applyQueued(neighbors, for: url, generation: generation)
         }
     }
 
@@ -388,6 +409,14 @@ extension PlayerModel {
 
     func playlistDidChange() {
         panelRows.update(items: playlist.items, filter: listPanel.filter)
+        // As long as the restored list is as it was, only the place in it changes: the entries that are away stay saved.
+        if let kept = savedBeyondShown {
+            if kept.shown == playlist.items, let current = playlist.current, let data = PlaylistStore.moved(kept.saved, to: current.path) {
+                preferences.savedPlaylistData = data
+                return
+            }
+            savedBeyondShown = nil
+        }
         if let data = PlaylistStore.encode(playlist) {
             preferences.savedPlaylistData = data
         } else if playlist.items.isEmpty {
@@ -401,6 +430,7 @@ extension PlayerModel {
         let saved = preferences.savedPlaylistData
         playlist = restored
         preferences.savedPlaylistData = saved
+        savedBeyondShown = saved.map { (restored.items, $0) }
     }
 
     /// At launch: the list of last time, minus files that are gone. Never over something already opened.

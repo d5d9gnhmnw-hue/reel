@@ -27,9 +27,10 @@ struct UpdateSettingsSection: View {
         Section {
             Toggle("Check for updates automatically", isOn: $automatic)
         } header: {
-            Text("Updates")
+            Text("Updates").hdrControl()
         } footer: {
             Text("Once a day Reel asks GitHub whether there is a new version. Nothing is installed until you say so.")
+                .foregroundStyle(.hdrSecondary)
         }
         .onAppear { automatic = updates.checksAutomatically }
         .onChange(of: automatic) { _, new in if new != updates.checksAutomatically { updates.checksAutomatically = new } }

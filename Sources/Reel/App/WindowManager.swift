@@ -83,13 +83,20 @@ final class WindowManager {
             model.open(media[0], playlist: .explicit(media))
             subtitles.forEach { model.loadSubtitleFile($0) }
             if capped { model.noteOpenedAsPlaylistInsteadOfWindows(count: media.count) }
+            noteEmptyFolders(look.skippedEmptyFolders, in: model)
         case .separateWindows:
             for (i, url) in media.enumerated() {
                 let model = i == 0 ? window() : newWindow().model
                 model.open(url)
-                if i == 0 { subtitles.forEach { model.loadSubtitleFile($0) } }
+                if i == 0 { subtitles.forEach { model.loadSubtitleFile($0) }; noteEmptyFolders(look.skippedEmptyFolders, in: model) }
             }
         }
+    }
+
+    /// A folder chosen beside other things held nothing: said on screen, so that it is not missed.
+    private func noteEmptyFolders(_ count: Int, in model: PlayerModel) {
+        guard count > 0 else { return }
+        model.flash(symbol: "exclamationmark.triangle", text: count == 1 ? "One folder had nothing to play" : "\(count) folders had nothing to play", duration: 3)
     }
 
     /// The drive takes its time: `file` shows as being opened in `model` (nil: what plays there goes on), and `go` runs when the answer is there, unless
@@ -189,13 +196,9 @@ final class WindowManager {
         return SubtitleFile.siblings(of: video).contains { $0.lastPathComponent == subtitle.lastPathComponent }
     }
 
-    /// Replaced in tests (the default shows an alert).
+    /// Replaced in tests (the default shows a message).
     var explainSubtitleNeedsVideo: (_ title: String, _ message: String) -> Void = { title, message in
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
+        ReelAlert.tell(title, message)
     }
 
     /// Subtitle files opened (File ▸ Open, a drop or a double-click in the Finder) without any video with them. `model` is the
@@ -268,8 +271,9 @@ final class WindowManager {
     /// What a drop on a player window does: the media files to play and the subtitle files to load, or nil when the drop
     /// holds nothing Reel can use (which makes the window refuse it).
     nonisolated static func dropPlan(for urls: [URL], windowHasMedia: Bool) -> (media: [URL], subtitles: [URL], fromFolder: Bool)? {
-        var media = urls.filter { (MediaTypes.isMedia($0) || DiscDetector.detect($0) != nil || OpticalMedia.detect($0) != nil) && isPlayableCandidate($0) }
-        var fromFolder = false
+        let mixed = foldersWithFiles(urls)
+        var media = mixed?.media ?? urls.filter { (MediaTypes.isMedia($0) || DiscDetector.detect($0) != nil || OpticalMedia.detect($0) != nil) && isPlayableCandidate($0) }
+        var fromFolder = mixed?.fromFolder ?? false
         if media.isEmpty { media = filesInFolders(urls); fromFolder = !media.isEmpty }
         // Like File ▸ Open: a plain file with an odd or missing extension counts when nothing recognizable came with it. Over something that
         // plays, a picture or a document let go by mistake does not: it would take the film and its list with it.
@@ -278,6 +282,26 @@ final class WindowManager {
         // Subtitles alone are accepted even when the window is empty: they play the video that goes with them or say what is missing.
         guard !media.isEmpty || !subtitles.isEmpty else { return nil }
         return (media, subtitles, fromFolder)
+    }
+
+    /// Several things chosen together, folders among them: each folder's media and each file, in the order given, as one list. Nil when there is
+    /// no folder among several things, or nothing to play in all of them (the ordinary rules then say so). A disc folder stays one item.
+    nonisolated static func foldersWithFiles(_ urls: [URL]) -> (media: [URL], fromFolder: Bool, emptyFolders: Int)? {
+        guard urls.count > 1 else { return nil }
+        var media: [URL] = [], folders = 0, found = 0, empty = 0
+        for url in urls {
+            if isFolder(url), !looksAtDisc(url) {
+                folders += 1
+                DriveQuestions.looking(at: url)
+                let inside = PlaylistImport.expand([url])
+                if inside.isEmpty { empty += 1 } else { found += 1 }
+                media += inside
+            } else {
+                media += mediaURLs(in: [url], guessing: false)
+            }
+        }
+        guard folders > 0, !media.isEmpty else { return nil }
+        return (Playlist.unique(media), found > 0, empty)
     }
 
     /// The media in the folders among `urls`, subfolders included. Packages (an app, a library) are not folders here.
@@ -438,10 +462,10 @@ final class WindowManager {
     func showOpenPanel() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.allowedContentTypes = MediaTypes.openPanelTypes
         panel.allowsOtherFileTypes = true
-        panel.message = "Choose videos, music, playlists, disc images or subtitles"
+        panel.message = "Choose videos, music, folders, playlists, disc images or subtitles"
         panel.begin { [weak self] response in
             let accepted = response == .OK, urls = panel.urls
             MainActor.assumeIsolated { self?.openPanelFinished(accepted: accepted, urls: urls) }
@@ -469,18 +493,21 @@ final class WindowManager {
     /// `model` is the window the command was chosen in (the right-click menu works on a window that is not in front); the menu bar means the front one.
     func showSubtitlePanel(for model: PlayerModel? = nil) {
         guard let target = model ?? current, target.hasMedia else { return }
-        chooseSubtitleFile { target.loadSubtitleFile($0) }
+        // The panel stays open while the film goes on: the file chosen is for the film it was opened for.
+        let askedFor = target.url
+        chooseSubtitleFile { if target.stillPlays(askedFor) { target.loadSubtitleFile($0) } }
     }
 
     func showOpenURLSheet() {
-        guard let choice = OpenStreamSheet.runChoosing(model: current) else { return }
-        if choice.record {
-            Task { @MainActor in
-                if let why = await BackgroundRecordings.shared.start(choice.url) { BackgroundRecordings.shared.tell("Cannot record", why) }
+        OpenStreamSheet.ask(model: current) { [self] choice in
+            if choice.record {
+                Task { @MainActor in
+                    if let why = await BackgroundRecordings.shared.start(choice.url) { BackgroundRecordings.shared.tell("Cannot record", why) }
+                }
+                return
             }
-            return
+            windowForOpening().openNetworkStream(choice.url)
         }
-        windowForOpening().openNetworkStream(choice.url)
     }
 }
 
@@ -497,6 +524,8 @@ struct OpenLook {
     var emptyFolder = false
     /// Nothing is there any more (a folder on a share that went away).
     var isGone = false
+    /// Folders chosen together with files held nothing to play (the rest opens).
+    var skippedEmptyFolders = 0
 
     static func of(_ urls: [URL]) -> OpenLook {
         let lists = urls.filter(PlaylistFile.isPlaylistFile)
@@ -505,6 +534,12 @@ struct OpenLook {
         guard lists.isEmpty else { return look }
         look.optical = urls.count == 1 ? OpticalMedia.detect(urls[0]) : nil
         guard look.optical == nil else { return look }
+        if let mixed = WindowManager.foldersWithFiles(urls) {
+            look.media = mixed.media
+            look.fromFolder = mixed.fromFolder
+            look.skippedEmptyFolders = mixed.emptyFolders
+            return look
+        }
         look.media = WindowManager.mediaURLs(in: urls, guessing: false)
         guard look.media.isEmpty else { return look }
         look.media = WindowManager.filesInFolders(urls)

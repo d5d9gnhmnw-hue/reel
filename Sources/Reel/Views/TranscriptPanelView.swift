@@ -92,7 +92,7 @@ struct TranscriptPanelView: View {
 
     private var searchBar: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
+            Image(systemName: "magnifyingglass").hdrSymbol()
                 .font(.system(size: 12))
                 .foregroundStyle(.hdrSecondary)
                 .accessibilityHidden(true)
@@ -136,7 +136,7 @@ struct TranscriptPanelView: View {
                 .foregroundStyle(panel.query.isEmpty ? .hdrSecondary : .hdrWhite)
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            TextField("Search subtitles", text: $panel.query).textFieldStyle(.plain)
+            TextField("Search subtitles", text: $panel.query).hdrControl().textFieldStyle(.plain)
         }
     }
 
@@ -464,7 +464,7 @@ struct TranscriptRow: View {
             // The slot always has its width; the symbol is only made for the playing line.
             ZStack {
                 if isActive {
-                    Image(systemName: "speaker.wave.2.fill")
+                    Image(systemName: "speaker.wave.2.fill").hdrSymbol()
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(hdr.color(.nowPlayingMarker))
                 }
@@ -485,7 +485,7 @@ struct TranscriptRow: View {
                 .help(line.text)
             ZStack {
                 if isSelected && a11y.differentiateWithoutColor {
-                    Image(systemName: "checkmark")
+                    Image(systemName: "checkmark").hdrSymbol()
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.hdrSecondary)
                 }

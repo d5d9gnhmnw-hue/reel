@@ -15,8 +15,17 @@ struct AudioOutputDevice: Equatable, Identifiable, Sendable {
     var encodedFormats: [EncodedAudioFormat] = []
     /// The system's current default output device.
     var isDefault = false
+    /// Which part of a built-in device plays ('ispk' the speakers, 'hdpn' the headphone jack), 0 where the device does not say.
+    var dataSource: UInt32 = 0
 
     var id: String { uid }
+
+    /// Something a person wears or plugs in: a Bluetooth device, or the headphone jack.
+    var isHeadphones: Bool {
+        if transport == "Bluetooth" { return true }
+        return transport == "built-in" && (dataSource == EncodedAudioFormat.fourCC("hdpn") || uid == "BuiltInHeadphoneOutputDevice")
+    }
+    var isBuiltInSpeaker: Bool { transport == "built-in" && !isHeadphones }
 
     /// "MacBook Pro Speakers · built-in · 2 ch · 48 kHz"
     var summary: String {
@@ -118,6 +127,7 @@ enum AudioDeviceReader {
             var device = AudioOutputDevice(uid: uid, name: name)
             device.transport = uint32(of: id, kAudioDevicePropertyTransportType).map(transportName) ?? ""
             device.isDefault = id == defaultID
+            device.dataSource = uint32(of: id, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput) ?? 0
             var rate: Float64 = 0
             var rateSize = UInt32(MemoryLayout<Float64>.size)
             var rateAddress = address(kAudioDevicePropertyNominalSampleRate)
@@ -214,6 +224,27 @@ enum AudioOutputChoice {
     static func title(remembered: String?, available: [AudioOutputDevice]) -> String {
         guard let remembered, !remembered.isEmpty else { return "System Default" }
         return available.first(where: { $0.uid == remembered })?.name ?? "Unavailable device"
+    }
+}
+
+/// Notices that the headphones which were playing are gone and the sound has moved to the Mac's own speakers. Choosing another output leaves the
+/// headphones connected, so that never counts. macOS reports the new default output and the device that left in no fixed order: the device the sound
+/// was on is remembered for a moment after it moved.
+struct HeadphoneWatch {
+    static let window: TimeInterval = 2
+    private var last: AudioOutputDevice?
+    private var left: (uid: String, at: Date)?
+
+    /// `current` is where the sound goes now, `chosen` true when it goes there because it was picked in Reel.
+    /// True once, when the headphones have been lost.
+    mutating func heard(_ current: AudioOutputDevice?, devices: [AudioOutputDevice], chosen: Bool, now: Date) -> Bool {
+        if let last, last.isHeadphones, current?.uid != last.uid { left = (last.uid, now) }
+        last = current
+        guard let gone = left else { return false }
+        if chosen || now.timeIntervalSince(gone.at) > Self.window || current?.uid == gone.uid { left = nil; return false }
+        guard current?.isBuiltInSpeaker == true, !devices.contains(where: { $0.uid == gone.uid }) else { return false }
+        left = nil
+        return true
     }
 }
 

@@ -41,7 +41,7 @@ struct RecordIndicator: View {
                     Text(TimeFormatting.clock(seconds, forceHours: true))
                         .font(.system(size: 12, weight: .regular).monospacedDigit())
                         .foregroundStyle(.hdrWhite(0.85))
-                    Image(systemName: "stop.fill")
+                    Image(systemName: "stop.fill").hdrSymbol()
                         .font(.system(size: 9))
                         .foregroundStyle(.hdrWhite(0.85))
                 }

@@ -8,10 +8,8 @@ import XCTest
 /// and a scan that keeps raw white and colors out of the player's view files. Tests never use the real defaults.
 @MainActor
 final class HDRWholeInterfaceTests: XCTestCase {
-    private let calm = ReelA11y()
-
-    private func resolve(_ s: InterfaceHDRStrength, headroom: Double, a11y: ReelA11y? = nil, low: Bool = false) -> HDRInterface {
-        HDRInterface.resolve(strength: s, displayHeadroom: headroom, a11y: a11y ?? calm, lowPowerMode: low)
+    private func resolve(_ s: InterfaceHDRStrength, headroom: Double) -> HDRInterface {
+        HDRInterface.resolve(strength: s, displayHeadroom: headroom)
     }
 
     private func environment(_ hdr: HDRInterface) -> EnvironmentValues {
@@ -29,8 +27,7 @@ final class HDRWholeInterfaceTests: XCTestCase {
     // MARK: Style math
 
     func testInactiveInterfaceKeepsEveryStyleExactly() {
-        for hdr in [HDRInterface.off, resolve(.off, headroom: 8), resolve(.maximum, headroom: 1), resolve(.bright, headroom: 8, a11y: ReelA11y(reduceMotion: true)),
-                    resolve(.bright, headroom: 8, low: true)] {
+        for hdr in [HDRInterface.off, resolve(.off, headroom: 8), resolve(.maximum, headroom: 1), resolve(.bright, headroom: 1)] {
             let env = environment(hdr)
             XCTAssertNil(HDRForeground(.white).boostedColor(in: env), "\(hdr)")
             XCTAssertNil(HDRForeground(Color.white.opacity(0.6)).boostedColor(in: env))
@@ -64,25 +61,13 @@ final class HDRWholeInterfaceTests: XCTestCase {
         XCTAssertLessThan(gray.r, 0.3)
     }
 
-    func testMaximumIgnoresLevelAndSuppressionWhileSubtleAndBrightHonorThem() throws {
-        var max = resolve(.maximum, headroom: 4)
-        max.level = 0
-        XCTAssertNotNil(HDRForeground(.white).boostedColor(in: environment(max)), "Maximum ignores the fade")
-        let loud = ReelA11y(reduceMotion: true, reduceTransparency: true, increaseContrast: true)
-        XCTAssertNotNil(HDRForeground(.white).boostedColor(in: environment(resolve(.maximum, headroom: 4, a11y: loud, low: true))))
-
-        var subtle = resolve(.subtle, headroom: 8)
-        subtle.level = 0.5
-        let half = linear(try XCTUnwrap(HDRForeground(.white).boostedColor(in: environment(subtle))), environment(subtle))
-        XCTAssertEqual(half.r, 1.3, accuracy: 1e-3, "Subtle eases with level")
-        subtle.level = 0
-        XCTAssertNil(HDRForeground(.white).boostedColor(in: environment(subtle)))
-        for strength in [InterfaceHDRStrength.subtle, .bright] {
-            XCTAssertNil(HDRForeground(.white).boostedColor(in: environment(resolve(strength, headroom: 8, a11y: ReelA11y(increaseContrast: true)))), "\(strength)")
-            XCTAssertNil(HDRForeground(.white).boostedColor(in: environment(resolve(strength, headroom: 8, low: true))))
+    /// Subtle, Bright and Maximum draw white at their own peak, whatever else is going on. (Until 1.0.8 Subtle and Bright faded and went off with
+    /// four system settings.)
+    func testEachLevelDrawsWhiteAtItsPeak() throws {
+        for (strength, peak) in [(InterfaceHDRStrength.subtle, 1.6), (.bright, 2.5), (.maximum, 8)] {
+            let env = environment(resolve(strength, headroom: 8))
+            XCTAssertEqual(linear(try XCTUnwrap(HDRForeground(.white).boostedColor(in: env)), env).r, peak, accuracy: 1e-3, "\(strength)")
         }
-        let bright = environment(resolve(.bright, headroom: 8))
-        XCTAssertEqual(linear(try XCTUnwrap(HDRForeground(.white).boostedColor(in: bright)), bright).r, 2.5, accuracy: 1e-3)
     }
 
     func testEveryNamedElementTakesTheFullShare() {
@@ -117,7 +102,6 @@ final class HDRWholeInterfaceTests: XCTestCase {
         let content = view
             .environment(\.colorScheme, .dark)
             .environment(\.hdrInterface, hdr)
-            .environment(\.hdrSettled, true)
             .frame(width: size.width, height: size.height)
             .background(Color.black)
         let renderer = ImageRenderer(content: content)
@@ -135,7 +119,7 @@ final class HDRWholeInterfaceTests: XCTestCase {
     private func peak(_ pixels: [Float16]) -> Float { stride(from: 0, to: pixels.count, by: 4).map { max(pixels[$0], pixels[$0 + 1], pixels[$0 + 2]) }.max().map(Float.init) ?? 0 }
 
     func testStyleKeepsExtendedRangeForTextSymbolsShapesStrokesAndHierarchy() throws {
-        let hdr = HDRInterface(peak: 4, level: 1)
+        let hdr = HDRInterface(peak: 4)
         let big = Font.system(size: 50, weight: .black)
         XCTAssertEqual(peak(try render(Text("Hi").font(big).foregroundStyle(.hdrWhite), hdr)), 4, accuracy: 0.05)
         XCTAssertEqual(peak(try render(Image(systemName: "play.fill").font(big).foregroundStyle(.hdrWhite), hdr)), 4, accuracy: 0.05)
@@ -199,9 +183,8 @@ final class HDRWholeInterfaceTests: XCTestCase {
         XCTAssertLessThan(Self.systemHighlightCap, 1.5)
     }
 
-    func testEverySceneIsPixelIdenticalWhenOffNoHeadroomOrSuppressed() throws {
-        let inactive = [resolve(.off, headroom: 8), resolve(.maximum, headroom: 1), resolve(.bright, headroom: 8, a11y: ReelA11y(reduceMotion: true)),
-                        resolve(.subtle, headroom: 8, low: true), resolve(.bright, headroom: 1)]
+    func testEverySceneIsPixelIdenticalWhenOffOrWithoutHeadroom() throws {
+        let inactive = [resolve(.off, headroom: 8), resolve(.maximum, headroom: 1), resolve(.subtle, headroom: 1), resolve(.bright, headroom: 1)]
         for scene in HDRWholeInterface.scenes {
             let model = HDRWholeInterface.sampleModel()
             let view = scene.make(model)
@@ -244,7 +227,7 @@ final class HDRWholeInterfaceTests: XCTestCase {
     }
 
     func testPictureAndSubtitlesAreNotBoosted() throws {
-        let hdr = HDRInterface(peak: 4, level: 1, fullPeak: true)
+        let hdr = HDRInterface(peak: 4, fullPeak: true)
         let cue = [SubtitleCue(start: 0, end: 5, text: "Hello there")]
         let overlay = SubtitleOverlay(cues: cue, videoRect: CGRect(x: 0, y: 0, width: 400, height: 200), scale: 1, style: SubtitleStyle())
         XCTAssertLessThanOrEqual(peak(try render(overlay, hdr, size: CGSize(width: 400, height: 200))), 1.0001, "subtitles stay at SDR white")
@@ -256,7 +239,9 @@ final class HDRWholeInterfaceTests: XCTestCase {
         let source = try String(contentsOf: Self.sources.appendingPathComponent("Views/SettingsView.swift"), encoding: .utf8)
         XCTAssertTrue(source.contains("Interface HDR brightness"))
         XCTAssertFalse(source.contains("Interface HDR highlights"))
-        XCTAssertTrue(source.contains("whole player interface"))
+        XCTAssertTrue(source.contains("whole interface"))
+        XCTAssertTrue(source.contains("in every window"))
+        XCTAssertFalse(source.contains("switch off with"), "no system setting turns it down any more")
         XCTAssertTrue(source.contains("Subtitles, the video and the system's own menus are not affected"))
         XCTAssertEqual(source.components(separatedBy: "Interface HDR brightness").count - 1, 3, "label, picker and accessibility label agree")
     }
@@ -276,21 +261,21 @@ final class HDRWholeInterfaceTests: XCTestCase {
     private static let exemptFiles: [String: String] = [
         "HDRAccent.swift": "the HDR machinery itself",
         "HDRStyle.swift": "the HDR machinery itself",
+        "HDRControls.swift": "the HDR machinery itself",
+        "HDRRequest.swift": "the HDR machinery itself",
+        "HDRWindowTitle.swift": "the HDR machinery itself",
         "SubtitleStyle.swift": "subtitles are part of the picture and have their own Style tab",
         "SubtitleOverlay.swift": "subtitles are part of the picture",
         "VideoSurface.swift": "the video layer",
-        "SettingsView.swift": "the standard Settings window",
-        "AudioSettingsPane.swift": "the Audio tab of the standard Settings window",
-        "AudioEffectsSettingsSection.swift": "the effects row of the Audio tab of the standard Settings window",
-        "OnlineSubtitlesSettings.swift": "a section of the standard Settings window",
-        "WhatsNewView.swift": "the standard What's New window",
-        "MediaInfoView.swift": "a standard information sheet drawn with system controls",
+        "ConvertBurnIn.swift": "subtitles drawn into a converted film",
+        "ConvertModels.swift": "the choices of a conversion; it draws nothing",
     ]
 
     func testPlayerViewsHaveNoRawWhiteOrColorOutsideTheAllowlist() throws {
         let views = Self.sources.appendingPathComponent("Views")
-        // The music page (Music/) is part of the player window's interface too.
-        let files = try [views, Self.sources.appendingPathComponent("Music")].flatMap { try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }.filter { $0.pathExtension == "swift" }
+        // Every folder with views in it, not only the player's.
+        let folders = ["Music", "Library", "Export", "Metadata", "Diagnostics", "Network", "Shift", "HDRCheck", "Updates", "Live", "AirPlay"].map { Self.sources.appendingPathComponent($0) }
+        let files = try ([views] + folders).flatMap { try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }.filter { $0.pathExtension == "swift" }
         XCTAssertGreaterThan(files.count, 10)
         let color = try NSRegularExpression(pattern: #"(?<![\w])\.(white|yellow|red|green|orange|purple|blue|gray|cyan|pink|mint|teal|indigo|brown)\b"#)
         let raw = try NSRegularExpression(pattern: #"\.foregroundColor\(|\.tint\(\.|accentColor|foregroundStyle\(\s*(\.|Color\.)(primary|secondary|tertiary|quaternary)|Color\.(primary|secondary)|NSColor\.|CGColor\("#)
@@ -314,9 +299,9 @@ final class HDRWholeInterfaceTests: XCTestCase {
             }
         }
         XCTAssertEqual(problems, [], "Raw white or colors in a player view. Use .hdrWhite / .hdr(...) / hdr.white(), or add `// HDR-exempt: <reason>` for a background, scrim, picture or subtitle.")
-        XCTAssertLessThan(exempted, 6, "the allowlist stays short")
+        XCTAssertLessThan(exempted, 12, "the allowlist stays short")
         for (name, reason) in Self.exemptFiles {
-            XCTAssertTrue(FileManager.default.fileExists(atPath: views.appendingPathComponent(name).path), "\(name) (\(reason)) still exists")
+            XCTAssertTrue(files.contains { $0.lastPathComponent == name }, "\(name) (\(reason)) still exists")
         }
     }
 }

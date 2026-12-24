@@ -90,7 +90,7 @@ private struct PlaylistSearchBar: View {
     var body: some View {
         ListDiagnostics.searchBodies += 1
         return HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
+            Image(systemName: "magnifyingglass").hdrSymbol()
                 .font(.system(size: 12))
                 .foregroundStyle(.hdrSecondary)
                 .accessibilityHidden(true)
@@ -101,6 +101,7 @@ private struct PlaylistSearchBar: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
                     TextField("Search playlist", text: $model.listPanel.filter)
+                        .hdrControl()
                         .textFieldStyle(.plain)
                         .foregroundStyle(.hdrWhite)
                         .focused($searchFocused)

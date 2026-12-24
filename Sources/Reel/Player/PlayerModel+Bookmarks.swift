@@ -112,20 +112,34 @@ extension PlayerModel {
     /// Playback ▸ Remove All Bookmarks…: asks first.
     func confirmRemoveAllBookmarks() {
         guard !bookmarks.isEmpty else { return }
-        let alert = NSAlert()
+        let alert = ReelAlert()
         alert.messageText = "Remove all \(bookmarks.count) bookmarks from this video?"
         alert.informativeText = "This cannot be undone."
         alert.addButton(withTitle: "Remove All")
         alert.addButton(withTitle: "Cancel")
         alert.buttons.first?.hasDestructiveAction = true
         isPresentingSheet = true
-        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            MainActor.assumeIsolated {
-                self?.isPresentingSheet = false
-                if response == .alertFirstButtonReturn { self?.removeAllBookmarks() }
-            }
+        // The film can end, and the next one begin, while the question is open.
+        let askedFor = url
+        Self.askToRemoveAll(alert, windowController?.window) { [weak self] agreed in
+            self?.isPresentingSheet = false
+            if agreed, self?.stillPlays(askedFor) == true { self?.removeAllBookmarks() }
         }
-        if let window = windowController?.window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
+    }
+
+    /// Whether what was asked about is still what plays; says so when it is not.
+    func stillPlays(_ asked: URL?) -> Bool {
+        if url == asked { return true }
+        flash(symbol: "exclamationmark.triangle", text: "The video has changed", duration: 2.5)
+        return false
+    }
+
+    /// Shows the question and hands over the answer. Replaced in tests.
+    static var askToRemoveAll: @MainActor (ReelAlert, NSWindow?, @escaping @MainActor (Bool) -> Void) -> Void = { alert, window, answer in
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            MainActor.assumeIsolated { answer(response == .alertFirstButtonReturn) }
+        }
+        if let window { alert.beginSheetModal(for: window, completionHandler: finish) } else { finish(alert.runModal()) }
     }
 
     // MARK: Jumping

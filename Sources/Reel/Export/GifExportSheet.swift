@@ -151,6 +151,7 @@ struct GifExportSheet: View {
                 Picker("Width", selection: $model.width) {
                     ForEach(GifExporter.widths, id: \.self) { Text("\($0) pixels").tag($0) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 150, alignment: .leading)
                 .accessibilityLabel("GIF width")
@@ -162,6 +163,7 @@ struct GifExportSheet: View {
                 Picker("Frame rate", selection: $model.frameRate) {
                     ForEach(GifExporter.frameRates, id: \.self) { Text("\($0) pictures a second").tag($0) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 210, alignment: .leading)
                 .accessibilityLabel("GIF frame rate")

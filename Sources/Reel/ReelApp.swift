@@ -89,7 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if QuitSaving.shared.isWaiting { QuitSaving.shared.bringForward(); return .terminateLater }
         // A recording being saved is not asked about: it is finished before Reel leaves.
         if queue.active.contains(where: { !RecordingRegistry.shared.isSavingRecording($0) }), !StateIsolation.isActive {
-            let alert = NSAlert()
+            let alert = ReelAlert()
             alert.messageText = "Conversions are still running."
             alert.informativeText = "If you quit now they are canceled and nothing is saved for them."
             alert.addButton(withTitle: "Keep Running")

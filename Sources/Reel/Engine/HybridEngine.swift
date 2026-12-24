@@ -114,6 +114,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
     init(demuxer: Demuxer, options: EngineOptions, info: MediaInfo? = nil) {
         self.demuxer = demuxer
         demuxer.joinTimeline()
+        demuxer.dropsLeapingTimes = true
         // The caller's probe already refined color tags from the first frame; otherwise do it here.
         let probed = info ?? MediaProbe.refined(demuxer.info, using: demuxer)
         // A transport stream with several programs starts in the one with the first picture; Video ▸ Program changes it.
@@ -459,6 +460,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
+        readsOnAtPlay = false
         let wasPlaying = isPlaying || pendingPlay
         let target = max(0, min(seconds, duration > 0 ? max(0, duration - 0.05) : seconds))
         // A seek while the Mac sleeps moves the place the wake returns to.
@@ -511,6 +513,8 @@ final class HybridEngine: NSObject, PlaybackEngine {
         // Deinterlaced video plays one frame per field, so a step is one field.
         let fps = (info?.primaryVideo?.frameRate ?? 0) * (videoDecoder?.deinterlaceReport.isDoubleRate == true ? 2 : 1)
         let step = fps > 0 ? 1 / fps : 1.0 / 30
+        // At the end there is nothing to step to. (The end of what was queued, not the stated length: some files are longer than they say.)
+        if forward, pendingSeek == nil, nextRun == nil, let s = session, s.reachedEnd, currentTime + step > s.lastSampleEnd - 0.001 { return }
         if forward, pendingSeek == nil, nextRun == nil, session?.audioFeeder?.isPrimed ?? true {
             // Frames ahead are already queued in the renderer; moving the clock shows the next one.
             synchronizer.setRate(0, time: CMTime(seconds: currentTime + step, preferredTimescale: 90_000))
@@ -721,7 +725,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
             lastStatsSample = (now, frames)
             stats.buffers = s.bufferSummary
             stats.sourceWaits = sourceWaits.count
-            stats.sourceWaitSeconds = sourceWaits.seconds + (standsSince.map { now.timeIntervalSince($0) } ?? 0)
+            stats.sourceWaitSeconds = sourceWaits.seconds + (standsSince.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0)
         }
         if let rate = info?.bitRate, rate > 0 { stats.bitRate = TimeFormatting.bitRate(rate) }
         stats.damageSkipped = demuxer.damage.summary
@@ -951,7 +955,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
             Self.lastLateStartEver = caller
             return
         }
-        readsOnAtPlay = false
+        if thenPlay { readsOnAtPlay = false }   // a restart where it stands (a wake, another output, another track) keeps it
         leaveRun()
         guard !threadsAreStuck else { return }
         var next = nextRun ?? NextRun(time: time, onFileClock: false, changes: RunChanges())
@@ -1201,7 +1205,11 @@ final class HybridEngine: NSObject, PlaybackEngine {
         let since = openSince.map { $0 - 10 } ?? time
         let from = max(0, since < time - SubtitlePreread.openPageSeconds ? time - Self.subtitlePrereadSpan : min(since, time - Self.subtitlePrereadSpan))
         subtitlePreread = Task.detached(priority: .utility) { [track] in
-            let cues = SubtitlePreread.cues(url: url, stream: index, from: from, to: time)
+            // A read that goes on for long (to the next line of the track) is broken off with the task.
+            let interrupt = IOInterruptToken()
+            let cues = await withTaskCancellationHandler {
+                SubtitlePreread.cues(url: url, stream: index, from: from, to: time, interrupt: interrupt)
+            } onCancel: { interrupt.cancel() }
             guard !cues.isEmpty, !Task.isCancelled else { return }
             // Added on the main actor, which also cancels the task and clears the track, so a stale pass cannot land late.
             await MainActor.run { if !Task.isCancelled { track.add(cues); notify() } }
@@ -1248,18 +1256,20 @@ final class HybridEngine: NSObject, PlaybackEngine {
     // MARK: - Waiting for the drive or the server in the middle of a film
 
     /// The clock stands because what was read ahead is used up and the file has not answered (nil: it does not stand for that).
-    private var standsSince: Date?
+    private var standsSince: TimeInterval?
     var isWaitingForSource: Bool { standsSince != nil }
     /// How often that happened with this file, and for how long in all (statistics).
     private(set) var sourceWaits = (count: 0, seconds: 0.0)
-    private var lastStandEnded = Date.distantPast
+    private var lastStandEnded = -TimeInterval.infinity
+    /// Seconds that only go forward: the Mac's clock can be set back, and then a film stood.
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     /// Clock ticks in a row that found nothing left.
     private var emptyTicks = 0
     /// How much of the film has to be read before it goes on (or as much as is read ahead at all, about two seconds). When it stands again soon, the server is slower
     /// than the film: then it takes all there is room for and stands for half a second at least, for a few stops of seconds and not many short ones.
     private var secondsToGoOn: Double { standsAgain ? 3 : 1 }
     private static let leastStand = 0.5
-    private var standsAgain: Bool { standsSince.map { $0.timeIntervalSince(lastStandEnded) < 10 } ?? false }
+    private var standsAgain: Bool { standsSince.map { $0 - lastStandEnded < 10 } ?? false }
 
     /// What comes in when it is made (a camera, a radio station, a rewind buffer) goes on without the viewer: the clock keeps up with it as
     /// ever, and what was missed is gone or can be gone back to. The same for a disc's menu, which waits for the viewer. Everything else is the same film a moment later:
@@ -1284,7 +1294,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
     /// speed and the Mac's sleep do here what they do there.
     private func waitForSource() {
         emptyTicks = 0
-        standsSince = Date()
+        standsSince = Self.uptime
         sourceWaits.count += 1
         synchronizer.rate = 0
         pendingPlay = true
@@ -1295,19 +1305,19 @@ final class HybridEngine: NSObject, PlaybackEngine {
 
     private func standIsOver() {
         guard let since = standsSince else { return }
-        sourceWaits.seconds += Date().timeIntervalSince(since)
+        sourceWaits.seconds += Self.uptime - since
         standsSince = nil
-        lastStandEnded = Date()
+        lastStandEnded = Self.uptime
     }
 
     /// Enough was read, and has reached the renderers. `settled`: since when only the decoders are waited for.
-    private func canGoOn(_ s: Session, settled: inout Date?) -> Bool {
+    private func canGoOn(_ s: Session, settled: inout TimeInterval?) -> Bool {
         let clock = synchronizer.currentTime().seconds, rate = Double(desiredRate)
         guard s.hasReadOn(to: clock + secondsToGoOn * rate), !(s.progress.isWaiting && s.isEmpty(before: clock + standMargin)) else { settled = nil; return false }
-        if standsAgain, let since = standsSince, Date().timeIntervalSince(since) < Self.leastStand { return false }
-        let from = settled ?? Date()
+        if standsAgain, let since = standsSince, Self.uptime - since < Self.leastStand { return false }
+        let from = settled ?? Self.uptime
         settled = from
-        return s.isFilled(to: clock + standMargin + 0.1 * rate) || Date().timeIntervalSince(from) > 1.5
+        return s.isFilled(to: clock + standMargin + 0.1 * rate) || Self.uptime - from > 1.5
     }
 
     /// Lets the renderers fill before the clock starts, so the first frames are not late. `again`: in the middle of a run, where the clock stopped.
@@ -1315,7 +1325,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
         prebufferGeneration += 1
         let generation = prebufferGeneration
         isPrebuffering = true
-        var settled: Date?, told = Date.distantPast
+        var settled: TimeInterval?, told = -TimeInterval.infinity
 
         func poll() {
             guard generation == prebufferGeneration, let s = session else { return }
@@ -1344,7 +1354,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
                 return
             }
             // No clock runs to tell the player: what follows this song waits too, and the Now Playing card stands.
-            if again, Date().timeIntervalSince(told) > 0.25 { told = Date(); delegate?.engine(self, timeDidChange: currentTime) }
+            if again, Self.uptime - told > 0.25 { told = Self.uptime; delegate?.engine(self, timeDidChange: currentTime) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { MainActor.assumeIsolated { poll() } }
         }
         poll()
@@ -1583,19 +1593,22 @@ final class HybridEngine: NSObject, PlaybackEngine {
     var isAboutToPlay: Bool { pendingPlay }
 
     /// The Mac is going to sleep: stop the clock where it is. The renderers cannot be trusted afterwards.
+    /// A film then stands until Play is pressed; music, a recording, a stream and a cast go on after the wake.
     func handleSystemWillSleep() {
         guard loaded, !isShutDown, sleepResume == nil, !reportedFailure else { return }
-        let resume = (wasPlaying: isPlaying || pendingPlay, time: currentTime)
+        let goesOn = info?.isAudioOnly == true || delegate?.engineGoesOnAfterSleep(self) == true
+        let resume = (wasPlaying: goesOn && (isPlaying || pendingPlay), time: currentTime)
         pause()
         sleepResume = resume   // after pause(), which would record "paused" in it
     }
 
     /// The Mac woke up: flush both renderers and start again at the position it went to sleep at. Playing resumes
-    /// only if it was playing, and the first frames are on time because the run starts from a cold queue.
+    /// only for what goes on (see above) or when Play was pressed meanwhile, and the first frames are on time because the run starts from a cold queue.
     func handleSystemDidWake() {
         guard let resume = sleepResume else { return }
         sleepResume = nil
         guard loaded, !isShutDown, !reportedFailure else { return }
+        demuxer.growth?.source.wake()
         resync(at: resume.time, thenPlay: resume.wasPlaying)
     }
 
@@ -2380,7 +2393,9 @@ final class Feeder<Sample>: @unchecked Sendable {
     private func record(_ sample: Sample) {
         state.lock(); defer { state.unlock() }
         _enqueued += 1
-        _lastEnd = max(_lastEnd, endTime(sample).seconds)
+        // An end far before the latest one says that the latest was wrong (one bad time in a damaged file): the film would never reach it.
+        let end = endTime(sample).seconds
+        _lastEnd = end < _lastEnd - 10 ? end : max(_lastEnd, end)
     }
     private func markReachedEnd() { state.lock(); _reachedEnd = true; state.unlock() }
 
@@ -2502,8 +2517,8 @@ enum SubtitlePreread {
     /// Bytes of the file the latest pre-read read (tests and measurements).
     nonisolated(unsafe) static var lastBytesRead: Int64 = 0
 
-    static func cues(url: URL, stream: Int, from: Double, to: Double, settle requested: Double? = nil) -> [SubtitleCue] {
-        guard let demuxer = try? Demuxer(url: url), stream < demuxer.streamCount,
+    static func cues(url: URL, stream: Int, from: Double, to: Double, settle requested: Double? = nil, interrupt: IOInterruptToken = IOInterruptToken()) -> [SubtitleCue] {
+        guard let demuxer = try? Demuxer(url: url, interrupt: interrupt), stream < demuxer.streamCount,
               let decoder = try? SubtitleDecoder(parameters: demuxer.codecParameters(stream), timeBase: demuxer.timeBase(stream),
                                                  startOffsetSeconds: demuxer.startOffsetSeconds) else { return [] }
         // A text cue knows when it ends, so the read stops at the target. A bitmap or teletext cue is ended by a later event, which
@@ -2512,10 +2527,12 @@ enum SubtitlePreread {
         demuxer.joinTimeline()
         // A transport stream sought by its subtitle packets hands out the first one without its time, so that page is lost: the first line of a
         // recording that begins in silence. Sought by the picture it loses none.
-        let picture = demuxer.info.container == "mpegts" ? demuxer.info.primaryVideo?.index : nil
+        // Any other file is sought by its clock too: by the track alone the jump lands on its line before, which can be an hour back.
+        let clock = Self.clock(of: demuxer)
+        let picture = demuxer.disc == nil ? clock : nil
+        demuxer.dropsLeapingTimes = true
         demuxer.setActiveStreams(picture.map { [stream, $0] } ?? [stream])
         try? demuxer.seek(to: from)
-        let clock = Self.clock(of: demuxer)
         demuxer.setActiveStreams(clock.map { [stream, $0] } ?? [stream])
         var cues: [SubtitleCue] = []
         var reads = 0
@@ -2530,7 +2547,8 @@ enum SubtitlePreread {
             if let t = FFmpeg.seconds(packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts, demuxer.timeBase(packet.streamIndex)) {
                 let time = t - demuxer.startOffsetSeconds
                 reached = time
-                if time >= to + settle, !pageOpen || time >= to + settle + openPageSeconds { break }
+                let end = to + settle + (packet.streamIndex == clock && demuxer.disc == nil ? lateLines : 0)
+                if time >= end, !pageOpen || time >= end + openPageSeconds { break }
                 if time < from { continue }
             }
             guard packet.streamIndex == stream else { continue }
@@ -2546,7 +2564,11 @@ enum SubtitlePreread {
 
     /// The track that tells how far a second reader of a disc has come: its picture. A subtitle track alone says nothing until its next line, and
     /// after a film's last line (or on a track with a few forced ones) the reader would go through the rest of the disc at every jump.
-    static func clock(of demuxer: Demuxer) -> Int? { demuxer.disc == nil ? nil : demuxer.info.primaryVideo?.index }
+    /// The same for a file: an MKV is read through to the next line of a track with few of them. Not for MP4 and MOV, which have an index of
+    /// every track and would only read more with the picture.
+    static func clock(of demuxer: Demuxer) -> Int? { demuxer.disc == nil && demuxer.info.container.hasPrefix("mov") ? nil : demuxer.info.primaryVideo?.index }
+    /// A file whose lines were written a little behind their pictures is still read in full.
+    static let lateLines = 5.0
 }
 
 /// The clock as the subtitle look-ahead reads it from its own thread.
@@ -2564,10 +2586,18 @@ enum SubtitleLookahead {
     /// Feeds `track` the cues of `stream` from `from` on, never more than `lead + margin` seconds ahead of `playhead`.
     /// Ends when cancelled or at the end of the file.
     static func run(url: URL, stream: Int, from: Double, lead: Double, playhead: PlayheadBox, into track: SubtitleTrack) async {
-        guard let demuxer = try? Demuxer(url: url), stream < demuxer.streamCount,
+        let interrupt = IOInterruptToken()
+        await withTaskCancellationHandler {
+            await read(url: url, stream: stream, from: from, lead: lead, playhead: playhead, into: track, interrupt: interrupt)
+        } onCancel: { interrupt.cancel() }
+    }
+
+    private static func read(url: URL, stream: Int, from: Double, lead: Double, playhead: PlayheadBox, into track: SubtitleTrack, interrupt: IOInterruptToken) async {
+        guard let demuxer = try? Demuxer(url: url, interrupt: interrupt), stream < demuxer.streamCount,
               let decoder = try? SubtitleDecoder(parameters: demuxer.codecParameters(stream), timeBase: demuxer.timeBase(stream),
                                                  startOffsetSeconds: demuxer.startOffsetSeconds) else { return }
         demuxer.joinTimeline()
+        demuxer.dropsLeapingTimes = true
         let clock = SubtitlePreread.clock(of: demuxer)
         demuxer.setActiveStreams(clock.map { [stream, $0] } ?? [stream])
         try? demuxer.seek(to: max(0, from))

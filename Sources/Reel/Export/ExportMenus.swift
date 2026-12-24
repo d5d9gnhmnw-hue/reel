@@ -101,7 +101,7 @@ struct LastSecondsMenuItems: View {
 
     var body: some View {
         Button(background.isListening ? "Stop Keeping the Last 30 Seconds" : "Keep the Last 30 Seconds of This Stream") {
-            if background.isListening { background.stopAll() } else if let url = model?.url { Task { if let why = await background.keepLastSeconds(url) { background.tell("Cannot record", why) } } }
+            if background.isListening { background.stopAll() } else if let model, model.url != nil { Task { if let why = await background.keepLastSeconds(of: model) { background.tell("Cannot record", why) } } }
         }
         .disabled(!(background.isListening || canKeep) || !keysFree)
         .help(background.isListening ? (background.listeningText ?? "") : MenuReasons.when(!canKeep, "Only a network stream can be kept this way"))

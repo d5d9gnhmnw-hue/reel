@@ -13,10 +13,10 @@ struct AudioEffectsSettingsSection: View {
     var body: some View {
         LabeledContent("Audio effects") {
             HStack(spacing: 10) {
-                Text(AudioEffectsStatistics.summary(audio.effects)).foregroundStyle(.secondary).lineLimit(1)
+                Text(AudioEffectsStatistics.summary(audio.effects)).foregroundStyle(.hdrSecondary).lineLimit(1)
                 Button("Edit Effects…") { editing = true }
                     .accessibilityLabel("Edit audio effects")
-                    .popover(isPresented: $editing, arrowEdge: .bottom) { editor.frame(width: 460).padding(.vertical, 6) }
+                    .hdrPopover(isPresented: $editing, arrowEdge: .bottom) { editor.frame(width: 460).padding(.vertical, 6) }
             }
         }
     }
@@ -27,14 +27,17 @@ struct AudioEffectsSettingsSection: View {
             Picker("Stereo widener", selection: $audio.effects.widener) {
                 ForEach(StereoWidth.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .hdrControl()
             .accessibilityLabel("Stereo widener")
             Picker("Headphone crossfeed", selection: $audio.effects.crossfeed) {
                 ForEach(CrossfeedLevel.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .hdrControl()
             .accessibilityLabel("Headphone crossfeed")
             Picker("Karaoke (center cut)", selection: $audio.effects.karaoke) {
                 ForEach(KaraokeAmount.allCases, id: \.self) { Text($0.title).tag($0) }
             }
+            .hdrControl()
             .accessibilityLabel("Karaoke, center cut")
             Toggle("Compressor", isOn: Binding(get: { audio.effects.compressor.enabled }, set: { audio.effects.compressor.enabled = $0 }))
                 .accessibilityLabel("Compressor")
@@ -44,6 +47,7 @@ struct AudioEffectsSettingsSection: View {
                     ForEach(CompressorPreset.allCases, id: \.self) { Text($0.title).tag($0.rawValue) }
                     Text("Custom").tag("custom")
                 }
+                .hdrControl()
                 .accessibilityLabel("Compressor preset")
             slider("Threshold", compressor.thresholdDB, CompressorSettings.thresholdRange, unit: "dB", digits: 0)
             slider("Ratio", compressor.ratio, CompressorSettings.ratioRange, unit: ": 1", digits: 1)
@@ -55,7 +59,7 @@ struct AudioEffectsSettingsSection: View {
                     .accessibilityLabel("Reset audio effects")
             }
             Text("The compressor evens out loud and quiet parts and is separate from Night Mode. The widener, crossfeed and karaoke work on left and right pairs; mono sound passes through unchanged. Remembered for every video.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.hdrSecondary)
         }
         .formStyle(.grouped)
     }
@@ -64,6 +68,7 @@ struct AudioEffectsSettingsSection: View {
         LabeledContent(title) {
             HStack(spacing: 10) {
                 Slider(value: value, in: range)
+                    .hdrControl()
                     .frame(width: 180)
                     .disabled(!audio.effects.compressor.enabled)
                     .accessibilityLabel("Compressor \(title)")

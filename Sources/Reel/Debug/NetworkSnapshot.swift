@@ -76,11 +76,11 @@ extension DebugCommands {
         stage.window?.center()
         try? await Task.sleep(for: .seconds(1))
         if let stageWindow = stage.window {
-            let alert = OpenStreamSheet().makeAlert(pasteboardText: "http://\(host)/radio")
+            let alert = OpenStreamSheet.makeAlert(pasteboardText: "http://\(host)/radio").alert
             alert.beginSheetModal(for: stageWindow, completionHandler: { _ in })
             try? await Task.sleep(for: .seconds(1))
             await captureWithSheet(stageWindow, to: name("open-url"))
-            if let sheet = stageWindow.attachedSheet { stageWindow.endSheet(sheet, returnCode: .alertSecondButtonReturn) }
+            if let sheet = stageWindow.attachedSheet { stageWindow.endSheet(sheet, returnCode: .alertThirdButtonReturn) }
         }
         stage.window?.close()
         let hint = OpenStreamSheet.hint(for: "srt://camera.local:9000")

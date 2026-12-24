@@ -88,9 +88,11 @@ final class HuntE5FreezeTests: XCTestCase {
         spin(5) { (engine?.diagnostics.videoFrames ?? 0) > 0 }
         engine?.play()
         let gate = Gate()
-        Demuxer.beforeRead = { if !Thread.isMainThread { gate.pass() } }
+        // Only the thread that reads the film. The search for captions reads it too, on a demuxer of its own; on a busy Mac it was still at it, stood at the
+        // gate instead of the reader, and the reader then ended with the window and let the file go, as it should.
+        Demuxer.beforeRead = { if Thread.current.name == "reel.reader" { gate.pass() } }
         spin(10) { gate.held > 0 }
-        XCTAssertGreaterThan(gate.held, 0)      // another of the engine's readers may stand there too
+        XCTAssertGreaterThan(gate.held, 0)
         weak let demuxer = engine?.demuxer
         let began = Date()
         engine?.shutdown()

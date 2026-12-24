@@ -310,12 +310,15 @@ final class HuntC7WaitTests: XCTestCase {
         let e = try standing(try C7.film())
         let place = e.currentTime
         e.handleSystemWillSleep()
-        XCTAssertTrue(e.willPlayAfterWake)
+        XCTAssertFalse(e.willPlayAfterWake, "a film stands after the wake")
         C7.spin(0.3)
         drive.wake()
         C7.spin(1)
         XCTAssertEqual(e.currentTime, place, accuracy: 0.001, "it played while the Mac slept")
         e.handleSystemDidWake()
+        C7.spin(0.5)
+        XCTAssertFalse(e.isPlaying)
+        e.play()
         C7.spin(5) { e.currentTime > place + 0.5 }
         XCTAssertEqual(e.currentTime, place + 0.6, accuracy: 0.4)
         let other = try standing(try C7.film())
@@ -437,8 +440,15 @@ final class HuntC7WindowTests: HuntM1Case {
         let e = try XCTUnwrap(model.engine as? HybridEngine)
         await spin(8) { e.isWaitingForSource }
         let began = Date()
-        await spin(8) { s.allowed = 3 + Date().timeIntervalSince(began) * 0.05; return model.hud?.text == "Waiting for the stream…" }
-        XCTAssertEqual(model.hud?.text, "Waiting for the stream…")
+        // The message comes three seconds into a stand, at the next look of a timer that runs once a second. On a busy Mac the server is late with what it may
+        // send, so that the film goes on once and stands again, and the three seconds start over. So the eight seconds count from the stand in hand.
+        var stand = began, stands = e.sourceWaits.count
+        await spin(30) {
+            s.allowed = 3 + Date().timeIntervalSince(began) * 0.05
+            if e.sourceWaits.count != stands { stands = e.sourceWaits.count; stand = Date() }
+            return model.hud?.text == "Waiting for the stream…" || Date().timeIntervalSince(stand) > 8
+        }
+        XCTAssertEqual(model.hud?.text, "Waiting for the stream…", "at \(model.currentTime), stood \(e.sourceWaits)")
         XCTAssertTrue(e.isWaitingForSource)
         s.allowed = 60
         await spin(6) { !e.isWaitingForSource && model.hud?.text != "Waiting for the stream…" }

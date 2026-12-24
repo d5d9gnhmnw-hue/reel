@@ -94,18 +94,18 @@ enum CaptionDetector {
     static let maximumPackets = 900
 
     /// The video stream's carrier and index, or nil when this file's video cannot carry captions this reader knows.
-    static func carrier(of demuxer: Demuxer) -> (index: Int, carrier: CaptionCarrier)? {
-        guard let video = demuxer.info.primaryVideo else { return nil }
+    static func carrier(of demuxer: Demuxer, stream: Int? = nil) -> (index: Int, carrier: CaptionCarrier)? {
+        guard let video = demuxer.info.videoStreams.first(where: { $0.index == stream }) ?? demuxer.info.primaryVideo else { return nil }
         guard let carrier = CaptionCarrier.make(parameters: demuxer.codecParameters(video.index)) else { return nil }
         return (video.index, carrier)
     }
 
     /// Reads the first packets of a local file on a second demuxer (the playing one is not touched).
     /// `from` / `to` (seconds on the file's own clock) limit the look to a clip's own stretch: the first `scanSeconds` after `from`, never past `to`.
-    static func scan(url: URL, from: Double? = nil, to: Double? = nil, interrupt: IOInterruptToken? = nil) -> CaptionPresence? {
+    static func scan(url: URL, from: Double? = nil, to: Double? = nil, stream: Int? = nil, interrupt: IOInterruptToken? = nil) -> CaptionPresence? {
         // Never a disc: a second reader on a DVD or Blu-ray would compete with the playing one for the drive's state (it broke the menu buttons).
         // A stream URL is allowed here; whether the viewer's stream may be opened a second time is decided by the caller (Settings switch).
-        guard !url.isFileURL || DiscDetector.detect(url) == nil, let demuxer = try? Demuxer(url: url, interrupt: interrupt), let found = carrier(of: demuxer) else { return nil }
+        guard !url.isFileURL || DiscDetector.detect(url) == nil, let demuxer = try? Demuxer(url: url, interrupt: interrupt), let found = carrier(of: demuxer, stream: stream) else { return nil }
         // A clip's times are the player's.
         if (from ?? 0) > 0 { demuxer.joinTimeline(readingThrough: true) }
         return scan(demuxer: demuxer, stream: found.index, carrier: found.carrier, from: from, to: to)
@@ -163,10 +163,10 @@ enum CaptionReader {
     /// is set. `progress` gets the fraction of the file's duration read so far (about every hundred packets).
     static func read(url: URL, channel: CaptionChannel, from: Double = 0, to: Double = .infinity, closeOpenCues: Bool = true,
                      latencyMilliseconds: Int = CaptionDecoder.defaultLatencyMilliseconds, interrupt: IOInterruptToken? = nil,
-                     forceOwn608: Bool = false, wholeOnly: Bool = false, progress: ((Double) -> Void)? = nil, isCancelled: () -> Bool = { false }) throws -> Result {
+                     forceOwn608: Bool = false, wholeOnly: Bool = false, stream: Int? = nil, progress: ((Double) -> Void)? = nil, isCancelled: () -> Bool = { false }) throws -> Result {
         let original = SourceGuard(url)
         let demuxer = try Demuxer(url: url, interrupt: interrupt)
-        guard let found = CaptionDetector.carrier(of: demuxer) else { throw FFmpegError(-1, "This video cannot carry closed captions") }
+        guard let found = CaptionDetector.carrier(of: demuxer, stream: stream) else { throw FFmpegError(-1, "This video cannot carry closed captions") }
         demuxer.joinTimeline(readingThrough: true)   // cues and `from` / `to` are on the player's timeline
         let pump = try CaptionPump(carrier: found.carrier, channel: channel, timeBase: demuxer.timeBase(found.index),
                                    startOffsetSeconds: demuxer.startOffsetSeconds, latencyMilliseconds: latencyMilliseconds, forceOwn608: forceOwn608)

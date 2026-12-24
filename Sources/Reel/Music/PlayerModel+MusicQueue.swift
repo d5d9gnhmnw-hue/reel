@@ -99,8 +99,9 @@ extension PlayerModel {
     }
 
     /// Where the next file starts: its saved resume point (the same rule the normal open uses), or nil for the beginning.
-    func gaplessResumePosition(for next: URL, duration: Double) -> Double? {
-        guard preferences.resumePlayback, let seek = preferences.savedPosition(for: next), seek > 5, duration == 0 || seek < duration - 10 else { return nil }
+    func gaplessResumePosition(for next: URL, info: MediaInfo) -> Double? {
+        let duration = info.duration
+        guard preferences.resumePlayback, !BookSpeed.isSong(url: next, info: info), let seek = preferences.savedPosition(for: next), seek > 5, duration == 0 || seek < duration - 10 else { return nil }
         return seek
     }
 
@@ -184,7 +185,7 @@ extension PlayerModel {
                 let kind = EngineSelector.choose(for: opened.info, mode: model.preferences.engineMode)
                 let engine: any PlaybackEngine = kind == .extended
                     ? HybridEngine(demuxer: opened.demuxer, options: model.preferences.engineOptions, info: opened.info)
-                    : NativeEngine(url: next, info: opened.info)
+                    : NativeEngine(url: next, info: opened.info, alwaysNative: model.preferences.engineMode == .native)
                 engine.volume = Float(model.volume * model.sleepFade)
                 engine.isMuted = model.isMuted
                 engine.rate = model.rate
@@ -195,7 +196,7 @@ extension PlayerModel {
                 if let native = engine as? NativeEngine, let playing = model.engine as? NativeEngine { native.carryOutputRoute(from: playing) }
                 engine.load()
                 // A saved resume point: the next track is buffered from there, so the hand-over still starts it at once.
-                let resume = model.gaplessResumePosition(for: next, duration: opened.info.duration)
+                let resume = model.gaplessResumePosition(for: next, info: opened.info)
                 if let resume { engine.seek(to: resume) }
                 slot.prepared = GaplessSlot.Prepared(url: next, info: opened.info, demuxer: opened.demuxer, engine: engine, kind: kind, resumedAt: resume)
             }

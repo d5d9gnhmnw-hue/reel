@@ -67,9 +67,22 @@ enum BookSpeed {
     static func isBook(url: URL, info: MediaInfo, tags: MusicTags) -> Bool {
         let ext = url.pathExtension.lowercased()
         if ext == "m4b" || ext == "aax" || ext == "aa" { return true }
-        let genre = (tags.genre ?? "").lowercased()
-        if genre.contains("audiobook") || genre.contains("spoken") || genre.contains("podcast") { return true }
+        if isBook(genre: tags.genre ?? "") { return true }
         return info.duration > 2 * 3600
+    }
+
+    static func isBook(genre: String) -> Bool {
+        let genre = genre.lowercased()
+        return genre.contains("audiobook") || genre.contains("spoken") || genre.contains("podcast")
+    }
+
+    /// A song keeps no place to go on from: a file on a drive with sound only, shorter than this, and no book or podcast. Its album would otherwise
+    /// start it in the middle, and songs would push the places of films out of the list.
+    nonisolated static let longEnoughForAPlace = 20.0 * 60
+
+    /// `length`: what the player knows of it by now (a joined recording, and one still being written, are longer than the file says).
+    static func isSong(url: URL, info: MediaInfo, length: Double = 0) -> Bool {
+        url.isFileURL && info.isAudioOnly && info.duration > 0 && max(length, info.duration) < longEnoughForAPlace && !isBook(url: url, info: info, tags: MusicTags(info.tags))
     }
 
     static func speed(for url: URL, defaults: UserDefaults = StateIsolation.defaults) -> Float? {

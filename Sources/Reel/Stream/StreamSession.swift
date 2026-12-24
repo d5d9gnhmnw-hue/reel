@@ -5,6 +5,8 @@ final class StreamSession: @unchecked Sendable {
     let store: StreamStore
     let server: StreamServer
     let viewers: StreamViewers
+    /// The address of this Mac the stream is offered at.
+    private(set) var host = ""
     private(set) var fileProducer: FileStreamProducer?
     private(set) var liveProducer: LiveStreamProducer?
     let startedAt = Date()
@@ -31,6 +33,7 @@ final class StreamSession: @unchecked Sendable {
         let server = StreamServer(store: store, viewers: viewers)
         try await server.start(host: host, port: port)
         let session = StreamSession(store: store, server: server, viewers: viewers, plan: plan)
+        session.host = host
         let producer = FileStreamProducer(url: url, plan: plan, store: store, startAt: startAt, paced: paced)
         session.fileProducer = producer
         session.startAt = startAt
@@ -45,6 +48,7 @@ final class StreamSession: @unchecked Sendable {
         let server = StreamServer(store: store, viewers: viewers)
         try await server.start(host: host, port: port)
         let session = StreamSession(store: store, server: server, viewers: viewers, plan: nil)
+        session.host = host
         session.liveProducer = LiveStreamProducer(store: store, expectsAudio: hasAudio, hasVideo: hasVideo)
         return session
     }

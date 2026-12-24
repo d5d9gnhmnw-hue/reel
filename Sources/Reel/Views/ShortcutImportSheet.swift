@@ -76,6 +76,7 @@ struct ShortcutImportSheet: View {
                         Text("Merge").tag(ShortcutImportMode.merge)
                         Text("Replace").tag(ShortcutImportMode.replace)
                     }
+                    .hdrControl()
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .frame(width: 170)
@@ -157,6 +158,7 @@ struct ShortcutImportSheet: View {
                 Text("Keep mine").tag(ShortcutImportChoice.keepMine)
                 Text("Use file's").tag(ShortcutImportChoice.useFile)
             }
+            .hdrControl()
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 170)

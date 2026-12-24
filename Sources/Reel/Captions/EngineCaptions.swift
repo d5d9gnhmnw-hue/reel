@@ -298,7 +298,14 @@ final class CaptionFeed: @unchecked Sendable {
 /// than the session's reader gets to them.
 enum CaptionLookahead {
     static func run(url: URL, stream: Int, channel: CaptionChannel, from: Double, lead: Double, playhead: PlayheadBox, into track: SubtitleTrack) async {
-        guard let demuxer = try? Demuxer(url: url), stream < demuxer.streamCount,
+        let interrupt = IOInterruptToken()
+        await withTaskCancellationHandler {
+            await read(url: url, stream: stream, channel: channel, from: from, lead: lead, playhead: playhead, into: track, interrupt: interrupt)
+        } onCancel: { interrupt.cancel() }
+    }
+
+    private static func read(url: URL, stream: Int, channel: CaptionChannel, from: Double, lead: Double, playhead: PlayheadBox, into track: SubtitleTrack, interrupt: IOInterruptToken) async {
+        guard let demuxer = try? Demuxer(url: url, interrupt: interrupt), stream < demuxer.streamCount,
               let carrier = CaptionCarrier.make(parameters: demuxer.codecParameters(stream)),
               let pump = try? CaptionPump(carrier: carrier, channel: channel, timeBase: demuxer.timeBase(stream), startOffsetSeconds: demuxer.startOffsetSeconds) else { return }
         demuxer.joinTimeline()

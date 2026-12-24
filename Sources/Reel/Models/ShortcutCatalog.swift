@@ -186,6 +186,9 @@ enum ShortcutCatalog {
         "Edit ▸ Find ▸ Find Previous": "Find Previous in Transcript",
         "Playback ▸ Playlist ▸ Clear": "Clear Playlist",
         "Window ▸ Conversions": "Show Conversions",
+        "Subtitles ▸ Larger": "Larger Subtitles",
+        "Subtitles ▸ Smaller": "Smaller Subtitles",
+        "Subtitles ▸ Default Size": "Default Subtitle Size",
     ]
 
     /// Menu items with a key, read from `menu` (the main menu of the running app) in menu order.

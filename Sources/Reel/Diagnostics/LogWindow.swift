@@ -101,7 +101,7 @@ final class LogViewModel {
         panel.allowedContentTypes = [.plainText]
         panel.canCreateDirectories = true
         let choices = LogExportChoices()
-        let host = NSHostingView(rootView: LogExportAccessory(choices: choices))
+        let host = NSHostingView(rootView: LogExportAccessory(choices: choices).reelHDREnvironment())
         host.frame = NSRect(x: 0, y: 0, width: 420, height: 62)
         panel.accessoryView = host
         let lines = frozen ?? store.snapshot()
@@ -110,7 +110,7 @@ final class LogViewModel {
             guard response == .OK, let url = panel.url else { return }
             let text = LogExport.text(lines: lines, level: level, subsystem: subsystem, query: query, range: choices.range, includeFileNames: choices.includeFileNames,
                                       header: DiagnosticReport.text(), now: Date())
-            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { NSAlert(error: error).runModal() }
+            do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { ReelAlert.tell(error) }
         }
     }
 }
@@ -143,17 +143,19 @@ struct LogView: View {
             Picker("Level", selection: $model.level) {
                 ForEach(LogLevel.allCases, id: \.self) { Text($0.label).tag($0) }
             }
+            .hdrControl()
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 240)
             .accessibilityLabel("Log level")
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+                Image(systemName: "magnifyingglass").hdrSymbol().foregroundStyle(.hdrSecondary).accessibilityHidden(true)
                 TextField("Search", text: $model.query)
+                    .hdrControl()
                     .textFieldStyle(.plain)
                     .accessibilityLabel("Search the log")
                 if !model.query.isEmpty {
-                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.hdrSecondary) }
+                    Button { model.query = "" } label: { Image(systemName: "xmark.circle.fill").hdrSymbol().foregroundStyle(.hdrSecondary) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Clear search")
                 }
@@ -165,6 +167,7 @@ struct LogView: View {
                 Text("All subsystems").tag(String?.none)
                 ForEach(model.subsystems, id: \.self) { Text($0).tag(Optional($0)) }
             }
+            .hdrControl()
             .labelsHidden()
             .frame(width: 150)
             .accessibilityLabel("Log subsystem")
@@ -206,12 +209,14 @@ struct LogView: View {
                 .monospacedDigit()
             Spacer()
             Toggle(isOn: $model.follows) { Text("Follow") }
+                .hdrControl()
                 .toggleStyle(.button)
                 .controlSize(.small)
                 .accessibilityLabel("Follow the newest message")
             Toggle(isOn: $model.isPaused) {
                 StableText(model.isPaused ? "Resume" : "Pause", among: ["Pause", "Resume"])
             }
+            .hdrControl()
             .toggleStyle(.button)
             .controlSize(.small)
             .accessibilityLabel("Pause the log")

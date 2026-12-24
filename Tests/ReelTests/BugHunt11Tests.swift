@@ -178,62 +178,78 @@ final class BugHunt11Tests: XCTestCase {
 
     // MARK: - HDR interface highlights
 
-    /// The window's content layer goes back to what it was when the watcher moves to another window while accents are on.
-    func testMovingToAnotherWindowRestoresTheFirstWindowsLayer() throws {
-        func makeWindow() -> (NSWindow, CALayer) {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            let host = NSHostingView(rootView: Color.black)
-            window.contentView = host
-            return (window, host.layer!)
-        }
-        let (first, firstLayer) = makeWindow()
-        let (second, secondLayer) = makeWindow()
-        defer { first.close(); second.close() }
-        let original = firstLayer.preferredDynamicRange
-        let watcher = HDRDisplayWatcher()
-        watcher.attach(first)
-        watcher.applyWindowRequest(wanted: true)
-        XCTAssertEqual(firstLayer.preferredDynamicRange, .high)
-        watcher.attach(second)
-        XCTAssertEqual(firstLayer.preferredDynamicRange, original, "the first window kept the extended range request")
-        XCTAssertEqual(secondLayer.preferredDynamicRange, .high)
-    }
+    // Until 1.0.8 the watcher raised the content view's own layer and had to put it back. It now asks through a view of its own, so the window's layer
+    // must stay untouched whatever happens, and the request must go with its view.
 
-    /// Off (or no headroom) never touches the layer, and turning accents off puts back whatever the layer asked for
-    /// before, not a fixed value. (Written with the fix for the test above.)
-    func testTheWindowLayerIsRestoredToWhatItWasNotToAFixedValue() throws {
+    private func makeWindow() -> (NSWindow, NSView, CALayer) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: Color.black)
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 120))
+        host.wantsLayer = true
         window.contentView = host
-        let layer = try XCTUnwrap(host.layer)
+        window.orderFrontRegardless()
+        return (window, host, host.layer!)
+    }
+
+    private func wait(_ done: () -> Bool) {
+        let end = Date().addingTimeInterval(5)
+        while !done(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    }
+
+    /// The request moves with its view: the window that is left keeps nothing of it.
+    func testMovingToAnotherWindowTakesTheRequestAlong() throws {
+        let (first, firstHost, firstLayer) = makeWindow()
+        let (second, secondHost, secondLayer) = makeWindow()
+        defer { first.close(); second.close() }
+        firstLayer.preferredDynamicRange = .constrainedHigh
+        let request = HDRRequestView(frame: NSRect(x: 14, y: 14, width: 2, height: 2))
+        let watcher = HDRDisplayWatcher()
+        watcher.request = request
+        watcher.want(4)
+        firstHost.addSubview(request)
+        wait { !HDR1Light.requests(in: first).isEmpty && watcher.window === first }
+        XCTAssertFalse(HDR1Light.requests(in: first).isEmpty)
+        secondHost.addSubview(request)
+        wait { !HDR1Light.requests(in: second).isEmpty && watcher.window === second }
+        XCTAssertTrue(HDR1Light.requests(in: first).isEmpty, "the first window kept the extended range request")
+        XCTAssertFalse(HDR1Light.requests(in: second).isEmpty)
+        XCTAssertTrue(watcher.window === second)
+        XCTAssertEqual(firstLayer.preferredDynamicRange, .constrainedHigh, "the window's own layer is never touched")
+        XCTAssertEqual(secondLayer.preferredDynamicRange, .standard)
+    }
+
+    /// Off takes the request away and leaves the window's layer alone.
+    func testTheWindowLayerIsNeverTouched() throws {
+        let (window, host, layer) = makeWindow()
         defer { window.close() }
         layer.preferredDynamicRange = .constrainedHigh
+        let request = HDRRequestView(frame: NSRect(x: 14, y: 14, width: 2, height: 2))
+        host.addSubview(request)
         let watcher = HDRDisplayWatcher()
-        watcher.attach(window)
-        watcher.applyWindowRequest(wanted: false)
-        XCTAssertEqual(layer.preferredDynamicRange, .constrainedHigh, "Off must leave the layer alone")
-        watcher.applyWindowRequest(wanted: true)
-        XCTAssertEqual(layer.preferredDynamicRange, .high)
-        watcher.applyWindowRequest(wanted: false)
-        XCTAssertEqual(layer.preferredDynamicRange, .constrainedHigh, "back to what it was")
+        watcher.request = request
+        for peak in [nil, 4, nil] as [Double?] {
+            watcher.want(peak)
+            wait { HDR1Light.requests(in: window).isEmpty == (peak == nil) }
+            XCTAssertEqual(HDR1Light.requests(in: window).isEmpty, peak == nil)
+            XCTAssertEqual(layer.preferredDynamicRange, .constrainedHigh)
+        }
     }
 
-    /// A watcher that goes away while accents are on gives the window's layer back.
-    func testALayerIsGivenBackWhenTheWatcherGoesAway() throws {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: Color.black)
-        window.contentView = host
-        let layer = try XCTUnwrap(host.layer)
+    /// A window whose content goes away keeps no request.
+    func testTheRequestGoesWithTheContent() throws {
+        let (window, host, _) = makeWindow()
         defer { window.close() }
+        let request = HDRRequestView(frame: NSRect(x: 14, y: 14, width: 2, height: 2))
+        host.addSubview(request)
         var watcher: HDRDisplayWatcher? = HDRDisplayWatcher()
-        watcher?.attach(window)
-        watcher?.applyWindowRequest(wanted: true)
-        XCTAssertEqual(layer.preferredDynamicRange, .high)
+        watcher?.request = request
+        watcher?.want(4)
+        wait { request.isAlive }
+        XCTAssertTrue(request.isAlive)
+        request.removeFromSuperview()
         watcher = nil
-        XCTAssertEqual(layer.preferredDynamicRange, .standard)
+        XCTAssertFalse(request.isAlive)
+        XCTAssertTrue(HDR1Light.requests(in: window).isEmpty)
     }
 }
 

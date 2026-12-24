@@ -95,6 +95,7 @@ struct StatisticsPanel: View {
     var valueCap: CGFloat? = nil
     @Environment(\.reelA11y) private var a11y
     @Environment(\.hdrInterface) private var hdr
+    @Environment(\.hdrDisplay) private var display
 
     var body: some View {
         let detail = tier == .full || tier == .withoutMachine
@@ -203,6 +204,7 @@ struct StatisticsPanel: View {
                     row("GPU", sys.gpuUtilization.map { String(format: "%.0f%%", $0) } ?? "not reported")
                     row("Memory", ByteCountFormatter.string(fromByteCount: Int64(sys.memoryFootprint), countStyle: .memory))
                     row("Thermal", sys.thermalState.label)
+                    row("Interface HDR", display.summary)
                 }
             }
         }

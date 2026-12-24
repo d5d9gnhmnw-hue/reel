@@ -37,6 +37,9 @@ final class AudioStageCoordinator {
     private var lastResolution = AudioOutputChoice.Resolution(effectiveUID: nil, missing: false)
     /// The output devices that exist now: CoreAudio's list, or a fixed one in tests.
     var deviceList: () -> [AudioOutputDevice] = { AudioOutputDevices.shared.devices }
+    private var headphones = HeadphoneWatch()
+    /// The clock of `headphones`; tests set their own.
+    var now: () -> Date = { Date() }
 
     // Normalize Volume
     enum ScanState: Equatable { case idle, scanning, done(seconds: Double, elapsed: Double), unavailable(String) }
@@ -121,6 +124,8 @@ final class AudioStageCoordinator {
         }
         lastResolution = resolution
         currentDevice = effectiveDevice(resolution, in: devices)
+        // Before the engine is sent elsewhere, so that nothing is heard from the speakers.
+        if headphones.heard(currentDevice, devices: devices, chosen: resolution.effectiveUID != nil, now: now()) { model.headphonesLost() }
         model.adoptOutputDeviceDelay(for: currentDevice)
         passStatus = AudioPassThrough.status(switchOn: audio.passThrough, device: effectiveDevice(resolution, in: devices),
                                              codec: model.selectedAudioStream?.codecName, downmixToStereo: model.preferences.downmixToStereo)

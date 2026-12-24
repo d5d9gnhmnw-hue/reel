@@ -91,6 +91,7 @@ enum ConvertBatchPlanner {
             let name = source.deletingPathExtension().lastPathComponent
             var request = template
             request.source = source
+            request.program = nil
             request.audioStreams = nil
             request.subtitleStreams = nil
             request.burnSubtitle = nil

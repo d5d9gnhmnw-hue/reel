@@ -188,6 +188,7 @@ struct TranslateSubtitlesSheet: View {
                     Text(language.name).tag(language.id)
                 }
             }
+            .hdrControl()
             .labelsHidden()
             .frame(width: 280)
             .disabled(choices.isLoading || choices.isDownloading)

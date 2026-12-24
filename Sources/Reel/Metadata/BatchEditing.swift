@@ -236,27 +236,28 @@ struct BatchEditSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Edit \(model.urls.count) Files").font(.title3.weight(.semibold)).padding([.horizontal, .top]).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
+            Text("Edit \(model.urls.count) Files").foregroundStyle(.hdrPrimary).font(.title3.weight(.semibold)).padding([.horizontal, .top]).padding(.bottom, 4).accessibilityAddTraits(.isHeader)
             Text("Tick the fields to change. Each file is written to a copy, checked, and only then replaced; a file that fails is left alone.")
-                .font(.callout).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 8)
-            Divider()
+                .font(.callout).foregroundStyle(.hdrSecondary).padding(.horizontal).padding(.bottom, 8)
+            Divider().hdrControl()
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach($model.fields) { $field in
                         HStack(spacing: 8) {
                             Toggle(field.label, isOn: $field.enabled).frame(width: 100, alignment: .leading)
                             TextField(field.label, text: $field.value, prompt: Text(field.enabled ? "New \(field.label.lowercased())" : "Not changed"))
+                                .hdrControl()
                                 .textFieldStyle(.roundedBorder)
                                 .disabled(!field.enabled)
                                 .accessibilityLabel("New \(field.label) for every file")
                         }
                     }
                     HStack(spacing: 8) {
-                        Text("Cover").frame(width: 100, alignment: .leading)
+                        Text("Cover").foregroundStyle(.hdrPrimary).frame(width: 100, alignment: .leading)
                         Button("Choose…") { chooseCover() }
                         Button("Remove") { model.cover = .remove }
                         Button("Revert") { model.cover = .keep }.disabled(model.cover == .keep)
-                        Text(coverText).font(.callout).foregroundStyle(.secondary)
+                        Text(coverText).font(.callout).foregroundStyle(.hdrSecondary)
                     }
                     Toggle("Allow removing tags a file type has no place for", isOn: $model.allowDroppingTags)
                     if !model.results.isEmpty { resultList }
@@ -264,14 +265,14 @@ struct BatchEditSheet: View {
                 .padding()
                 .disabled(model.isRunning)
             }
-            Divider()
+            Divider().hdrControl()
             HStack {
                 if model.isRunning {
                     ProgressView(value: Double(model.done), total: Double(max(model.urls.count, 1))).frame(maxWidth: .infinity)
-                    Text("\(model.done) of \(model.urls.count)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(model.done) of \(model.urls.count)").font(.callout).monospacedDigit().foregroundStyle(.hdrSecondary)
                     Button("Stop") { model.cancel() }
                 } else if !model.results.isEmpty {
-                    Text(model.summary).font(.callout).foregroundStyle(.secondary).accessibilityLabel(model.summary)
+                    Text(model.summary).font(.callout).foregroundStyle(.hdrSecondary).accessibilityLabel(model.summary)
                     Spacer()
                     if !model.failures.isEmpty {
                         Button("Copy Failures") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(model.failures, forType: .string) }
@@ -301,14 +302,14 @@ struct BatchEditSheet: View {
 
     private var resultList: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text("Results").font(.caption).foregroundStyle(.secondary)
+            Text("Results").font(.caption).foregroundStyle(.hdrSecondary)
             ForEach(Array(model.results.enumerated()), id: \.offset) { _, result in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: result.outcome.isFailure ? "xmark.circle" : "checkmark.circle")
-                        .foregroundStyle(result.outcome.isFailure ? Color.red : Color.green)
+                    Image(systemName: result.outcome.isFailure ? "xmark.circle" : "checkmark.circle").hdrSymbol()
+                        .foregroundStyle(.hdr(result.outcome.isFailure ? .red : .green))
                         .accessibilityHidden(true)
-                    Text(result.url.lastPathComponent).lineLimit(1)
-                    Text(detail(result.outcome)).foregroundStyle(.secondary).lineLimit(2)
+                    Text(result.url.lastPathComponent).foregroundStyle(.hdrPrimary).lineLimit(1)
+                    Text(detail(result.outcome)).foregroundStyle(.hdrSecondary).lineLimit(2)
                 }
                 .font(.callout)
                 .accessibilityElement(children: .combine)

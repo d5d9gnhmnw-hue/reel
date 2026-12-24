@@ -47,7 +47,10 @@ struct HDRForeground: ShapeStyle {
     func boostedColor(in environment: EnvironmentValues) -> Color? {
         let hdr = environment.hdrInterface
         guard hdr.isActive else { return nil }
-        return hdr.boosted(source.resolve(in: environment))
+        // The accent color resolves to a gray in a disabled view, although the view draws it in color.
+        var enabled = environment
+        enabled.isEnabled = true
+        return hdr.boosted(source.resolve(in: enabled))
     }
 
     func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
@@ -62,6 +65,8 @@ extension ShapeStyle where Self == HDRForeground {
     static var hdrWhite: HDRForeground { HDRForeground(.white) }
     /// White at an opacity (the opacity applies to the boosted white, so the hierarchy is kept).
     static func hdrWhite(_ opacity: Double) -> HDRForeground { HDRForeground(Color.white.opacity(opacity)) }
+    /// A solid gray (0 is black, 1 is white).
+    static func hdrGray(_ white: Double) -> HDRForeground { HDRForeground(Color(white: white)) }
     static var hdrPrimary: HDRForeground { HDRForeground(level: .primary) }
     static var hdrSecondary: HDRForeground { HDRForeground(level: .secondary) }
     static var hdrTertiary: HDRForeground { HDRForeground(level: .tertiary) }

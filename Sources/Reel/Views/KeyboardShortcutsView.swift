@@ -58,13 +58,14 @@ struct KeyboardShortcutsView: View {
 
     private var searchField: some View {
         HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+            Image(systemName: "magnifyingglass").hdrSymbol().foregroundStyle(.hdrSecondary).accessibilityHidden(true)
             TextField("Search shortcuts", text: $query)
+                .hdrControl()
                 .textFieldStyle(.plain)
                 .focused($searchFocused)
                 .accessibilityLabel("Search shortcuts")
             if !query.isEmpty {
-                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.hdrSecondary) }
+                Button { query = "" } label: { Image(systemName: "xmark.circle.fill").hdrSymbol().foregroundStyle(.hdrSecondary) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
             }

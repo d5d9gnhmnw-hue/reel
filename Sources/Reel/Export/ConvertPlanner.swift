@@ -79,7 +79,13 @@ enum ConvertPlanner {
     /// Longest picture side an encoder gets (8K). Anything larger is capped.
     static let largestSide = 8192
 
-    static func plan(info: MediaInfo, request: ConvertRequest, sourceBytes: Int64? = nil) -> ConvertPlan {
+    static func plan(info whole: MediaInfo, request: ConvertRequest, sourceBytes: Int64? = nil) -> ConvertPlan {
+        // Only one program of a broadcast, or one quality of a list (ProgramStreams.swift): its picture, its sound, its subtitles.
+        let elsewhere = whole.streamsOfOtherPrograms(request.program)
+        var info = whole
+        info.streams.removeAll { elsewhere.contains($0.index) }
+        // The size of a list of pieces is that of the text file, not of the pictures and sound.
+        let sourceBytes = whole.container.contains("hls") ? nil : sourceBytes
         var notes: [String] = []
         var blocker: String?
         let duration = info.duration
@@ -232,6 +238,10 @@ enum ConvertPlanner {
             if droppedBitmap, preset.reencodesVideo { notes.append("Picture-based subtitles cannot go in \(container.title). Choose one to draw into the picture, or use Matroska (MKV) with Keep Quality.") }
             else if droppedBitmap { notes.append("Picture-based subtitles cannot go in \(container.title); they are left out. Matroska (MKV) keeps them.") }
             if request.burnSubtitle != nil, !preset.reencodesVideo { notes.append("Drawing a subtitle into the picture needs a preset that re-encodes the picture.") }
+        }
+
+        for s in whole.streams where elsewhere.contains(s.index) {
+            tracks.append(TrackPlan(sourceIndex: s.index, kind: s.kind, title: s.displayName, action: .drop("belongs to another program or quality")))
         }
 
         // Data tracks and attachments (fonts).

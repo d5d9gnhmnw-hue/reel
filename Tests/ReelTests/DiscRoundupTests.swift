@@ -51,12 +51,12 @@ final class DiscRoundupTests: XCTestCase {
         let unmarked = titles.map { var t = $0; t.isMain = false; return t }
         XCTAssertEqual(DiscTitlePicker.preselected(unmarked, current: nil), titles.max(by: { $0.duration < $1.duration })?.id)
         XCTAssertNil(DiscTitlePicker.preselected([], current: nil))
-        let (alert, popup) = DiscTitlePicker.makeAlert(titles: titles, current: nil)
-        XCTAssertEqual(popup.numberOfItems, titles.count)
-        XCTAssertEqual(popup.indexOfSelectedItem, titles.firstIndex(where: \.isMain))
-        XCTAssertTrue(popup.itemTitles.contains { $0.contains("repeats a clip") }, "a title that is probably not the feature says why")
+        let (alert, choice) = DiscTitlePicker.makeAlert(titles: titles, current: nil)
+        XCTAssertEqual(choice.rows.count, titles.count)
+        XCTAssertEqual(choice.index, titles.firstIndex(where: \.isMain))
+        XCTAssertTrue(choice.rows.contains { $0.contains("repeats a clip") }, "a title that is probably not the feature says why")
         XCTAssertEqual(alert.buttons.map(\.title), ["Play", "Cancel"])
-        XCTAssertEqual(popup.frame.size, DiscTitlePicker.size, "fixed size")
+        XCTAssertEqual(alert.width, DiscTitlePicker.size.width, "fixed size")
     }
 
     // MARK: Sound and subtitles from the Disc menu

@@ -90,6 +90,7 @@ extension PlayerModel {
             PlaylistMetadata.shared.clearMissing(wait.requested)
         }
         if look.isPlain(url) {
+            adoptLateIdentity(look, fromItsStart: wait.fromItsStart)
             wait.work.forEach { $0() }
             windowController?.updateTitle()
             readFile(url)

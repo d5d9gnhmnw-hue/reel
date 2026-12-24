@@ -39,7 +39,7 @@ extension HDRReportInput {
         input.eligibleForHDRPlayback = AVPlayer.eligibleForHDRPlayback
         input.lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         input.thermalState = thermal
-        input.interface = interfaceHighlights(on: patternWindow?.screen ?? NSScreen.main, lowPowerMode: input.lowPowerMode)
+        input.interface = interfaceHighlights(on: patternWindow?.screen ?? NSScreen.main)
         let manager = WindowManager.shared
         let playing = [manager.current].compactMap { $0 } + manager.controllers.map(\.model)
         if let player = playing.first(where: { $0.hasMedia && $0.engine != nil }), let engine = player.engine {
@@ -58,14 +58,13 @@ extension HDRReportInput {
 extension HDRReportInput {
     /// The setting, the headroom of the screen and the peak the interface would ask for there, as the app resolves them.
     @MainActor
-    static func interfaceHighlights(on screen: NSScreen?, lowPowerMode: Bool, headroom: Double? = nil, a11y: ReelA11y? = nil,
-                                    strength: InterfaceHDRStrength? = nil) -> InterfaceHighlights {
-        let a11y = a11y ?? ReelA11y.current, strength = strength ?? Preferences.shared.interfaceHDR
+    static func interfaceHighlights(on screen: NSScreen?, headroom: Double? = nil, strength: InterfaceHDRStrength? = nil) -> InterfaceHighlights {
+        let strength = strength ?? Preferences.shared.interfaceHDR
         let live = headroom == nil && HDRInterface.simulatedHeadroom == nil ? EDR.display(of: screen).currentHeadroom : 1
         let headroom = headroom ?? HDRInterface.simulatedHeadroom ?? EDR.display(of: screen).potentialHeadroom
-        let peak = HDRInterface.resolve(strength: strength, displayHeadroom: headroom, liveHeadroom: live, a11y: a11y, lowPowerMode: lowPowerMode).peak
+        let peak = HDRInterface.resolve(strength: strength, displayHeadroom: headroom, liveHeadroom: live).peak
         return InterfaceHighlights(setting: strength.label, displayHeadroom: headroom, peak: peak,
-                                   offReasons: peak > 1 ? [] : HDRInterface.offReasons(strength: strength, displayHeadroom: headroom, a11y: a11y, lowPowerMode: lowPowerMode))
+                                   offReasons: peak > 1 ? [] : HDRInterface.offReasons(strength: strength, displayHeadroom: headroom))
     }
 }
 
@@ -220,14 +219,14 @@ struct HDRPatternView: View {
                 .aspectRatio(CGFloat(HDRPattern.width) / CGFloat(HDRPattern.height), contentMode: .fit)
                 .frame(maxWidth: .infinity)
                 .background(Color.black)
-                .overlay(Rectangle().stroke(Color.secondary.opacity(0.5), lineWidth: 1))
+                .overlay(Rectangle().stroke(.hdr(Color.secondary.opacity(0.5)), lineWidth: 1))
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("HDR test pattern")
                 .accessibilityValue("Four bands at \(HDRPattern.labels.joined(separator: ", "))")
                 .accessibilityAddTraits(.isImage)
             HStack(spacing: 0) {
                 ForEach(HDRPattern.labels, id: \.self) { label in
-                    Text(label).font(.callout).frame(maxWidth: .infinity)
+                    Text(label).foregroundStyle(.hdrPrimary).font(.callout).frame(maxWidth: .infinity)
                 }
             }
             .accessibilityElement(children: .ignore)
@@ -235,7 +234,7 @@ struct HDRPatternView: View {
             .accessibilityValue(HDRPattern.labels.joined(separator: ", "))
             Text(model.verdict.text)
                 .font(.headline)
-                .foregroundStyle(model.verdict.isGood ? Color.green : Color.primary)
+                .foregroundStyle(model.verdict.isGood ? .hdr(.green) : HDRForeground.hdrPrimary)
                 .fixedSize(horizontal: false, vertical: true)
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
                 row("Display", model.displayName)
@@ -261,8 +260,8 @@ struct HDRPatternView: View {
 
     private func row(_ title: String, _ value: String) -> some View {
         GridRow {
-            Text(title).foregroundStyle(.secondary).gridColumnAlignment(.trailing).accessibilityHidden(true)
-            Text(value).textSelection(.enabled).accessibilityLabel("\(title): \(value)")
+            Text(title).foregroundStyle(.hdrSecondary).gridColumnAlignment(.trailing).accessibilityHidden(true)
+            Text(value).foregroundStyle(.hdrPrimary).textSelection(.enabled).accessibilityLabel("\(title): \(value)")
         }
     }
 }
@@ -295,7 +294,7 @@ enum HDRPatternWindow {
                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         panel.title = "HDR Test Pattern"
         panel.isReleasedWhenClosed = false
-        panel.contentViewController = NSHostingController(rootView: HDRPatternView(model: model))
+        panel.contentViewController = NSHostingController(rootView: HDRPatternView(model: model).reelHDREnvironment())
         panel.center()
         model.window = panel
         // The center keeps each observer block alive until it is removed, so the blocks hold the model weakly

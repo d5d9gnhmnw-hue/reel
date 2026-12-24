@@ -431,6 +431,7 @@ final class MusicTests: XCTestCase {
         }
     }
 
+    /// (A book: a song keeps no place of its own.)
     /// The next track has a saved resume point and a saved audio delay: it is still opened ahead, buffered from the resume point, and
     /// takes over at the end of the old one with no stop in between. A loop between A and B on the playing track is the one case that opens normally.
     @MainActor
@@ -438,7 +439,7 @@ final class MusicTests: XCTestCase {
         try reelSkipUnless(Fixtures.available, "ffmpeg is not installed")
         for (ext, codec) in [("flac", ["-c:a", "flac"]), ("opus", ["-c:a", "libopus", "-b:a", "96k"])] {
             let first = try make("resume-\(ext)-0.\(ext)", ["-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=4"] + codec)
-            let second = try make("resume-\(ext)-1.\(ext)", ["-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=40"] + codec)
+            let second = try make("resume-book-\(ext)-1.\(ext)", ["-f", "lavfi", "-i", "sine=frequency=400:sample_rate=48000:duration=40", "-metadata", "genre=Audiobook"] + codec)
             let prefs = Preferences(defaults: MemoryDefaults())
             prefs.savePosition(20, for: second)
             prefs.updateRememberedTracks(for: second) { $0.audioDelay = 0.2 }

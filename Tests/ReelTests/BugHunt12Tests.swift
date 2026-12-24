@@ -183,7 +183,7 @@ final class BugHunt12Tests: XCTestCase {
     }
 
     /// Every handler, in a state where a restart is delicate, must leave the engine alive, unfailed and in the play
-    /// state it was in, with at most one end report.
+    /// state it was in (a film stands after the sleep), with at most one end report.
     private func hammer(_ engine: HybridEngine, events: Events, label: String) {
         for _ in 0..<2 {
             engine.handleAudioRendererFlushed(at: nil)
@@ -224,6 +224,10 @@ final class BugHunt12Tests: XCTestCase {
             spin(5) { engine.isPlaying && engine.currentTime > 0.5 }
             let t = engine.currentTime
             hammer(engine, events: events, label: name)
+            if video {
+                XCTAssertFalse(engine.isPlaying, "\(name): a film stands after a sleep")
+                engine.play()
+            }
             spin(5) { engine.currentTime > t + 0.5 }
             XCTAssertTrue(engine.isPlaying, "\(name): stopped playing")
             XCTAssertGreaterThan(engine.currentTime, t + 0.3, "\(name): did not continue")

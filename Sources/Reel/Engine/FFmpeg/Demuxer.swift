@@ -473,6 +473,7 @@ final class Demuxer {
         if r == 0 {
             if Self.dropImpossibleTimes(packet.pointer, timeBase(packet.streamIndex), ogg: isOggFile) { droppedTimes = true }
             if disc != nil { adjustForDisc(packet) }
+            if dropsLeapingTimes { dropLeapingTime(packet.pointer) }
             if timeline != nil || continuity != nil { moveOntoTimeline(packet) }
             if isChainedAudioOgg { continueLabels(of: packet) }
             if let growth { noteGrowth(growth, packet) }
@@ -507,6 +508,40 @@ final class Demuxer {
     }
 
     private lazy var isOggFile = isOgg
+    // MARK: A time that leaps out of the film
+
+    /// Set by the player for its own reader (not for converting or saving, which copy what the file says).
+    var dropsLeapingTimes = false
+    /// Where each picture and sound track has come to, in seconds on the file's clock; and after a jump, where it went.
+    private var lastTimes: [Int32: (seconds: Double, dropped: Int)] = [:]
+    private var jumpedTo: Double?
+    private static let leap = 60.0, pastLength = 10.0, leapsThatStay = 900
+
+    /// One damaged byte can put a picture or a sound hours ahead: a time that can be, so `dropImpossibleTimes` keeps it, and the film then never
+    /// ends. One that leaps far ahead of its track AND lies past the film's length is given no time. Only in a plain file on a drive: a file still
+    /// being written, a disc, a stream and a joined recording have leaps of their own.
+    private func dropLeapingTime(_ packet: UnsafeMutablePointer<AVPacket>) {
+        guard url.isFileURL, disc == nil, growth == nil, shift == nil, info.duration > 0, timeline.map({ $0.wasReadThrough && !$0.isJoined }) ?? true else { return }
+        let index = packet.pointee.stream_index
+        guard index >= 0, index < streamCount else { return }
+        let kind = codecParameters(Int(index)).pointee.codec_type
+        guard kind == AVMEDIA_TYPE_VIDEO || kind == AVMEDIA_TYPE_AUDIO else { return }
+        let stamp = packet.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointee.pts : packet.pointee.dts
+        guard stamp != REEL_AV_NOPTS_VALUE, let seconds = FFmpeg.seconds(stamp, timeBase(Int(index))) else { return }
+        let before = lastTimes[index]?.seconds ?? jumpedTo
+        if let before, seconds > before + Self.leap, seconds - startOffsetSeconds > info.duration + Self.pastLength {
+            // One that goes on like that for long is where the film really is.
+            let dropped = (lastTimes[index]?.dropped ?? 0) + 1
+            if dropped < Self.leapsThatStay {
+                lastTimes[index] = (before, dropped)
+                packet.pointee.pts = REEL_AV_NOPTS_VALUE
+                packet.pointee.dts = REEL_AV_NOPTS_VALUE
+                return
+            }
+        }
+        lastTimes[index] = (seconds, 0)
+    }
+
     /// A packet of this file had a time that cannot be.
     private(set) var droppedTimes = false
 
@@ -705,6 +740,8 @@ final class Demuxer {
         heldUntilKey = nil
         landedOn = nil
         awaitsLanding = nil
+        lastTimes = [:]
+        jumpedTo = startOffsetSeconds
         if let shift { _ = shift.seek(to: -.infinity); return }
         clearStickyReadError()
         if let disc { try seekDisc { disc.restart() }; return }
@@ -729,6 +766,8 @@ final class Demuxer {
         heldUntilKey = nil
         landedOn = nil
         awaitsLanding = nil
+        lastTimes = [:]
+        jumpedTo = seconds + startOffsetSeconds
         if let shift {
             guard shift.seek(to: seconds) else { throw FFmpegError(-1, "Nothing is buffered yet") }
             return

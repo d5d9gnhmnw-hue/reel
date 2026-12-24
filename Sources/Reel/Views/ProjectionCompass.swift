@@ -21,7 +21,7 @@ struct ProjectionCompass: View {
                     .padding(.top, 0)
             }
             .rotationEffect(.degrees(-look.yawDegrees))
-            Image(systemName: "arrowtriangle.up.fill")
+            Image(systemName: "arrowtriangle.up.fill").hdrSymbol()
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(.hdrWhite(0.9))
         }

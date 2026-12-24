@@ -18,6 +18,11 @@ final class WorkspaceEventHub {
     private var sleepHandlers: [UUID: @MainActor () -> Void] = [:]
     private var wakeHandlers: [UUID: @MainActor () -> Void] = [:]
 
+    /// What player windows hear. Kept apart from the engines' listeners, which `listenerCount` counts.
+    private var windowSleepHandlers: [UUID: @MainActor () -> Void] = [:]
+    private var awayHandlers: [UUID: @MainActor () -> Void] = [:]
+    private var awayTokens: [NSObjectProtocol] = []
+
     /// The Mac is between "will sleep" and "did wake". A listener that arrives in that stretch is told about the sleep at once,
     /// so the wake that follows puts it right like every other listener.
     private(set) var isAsleep = false
@@ -34,7 +39,47 @@ final class WorkspaceEventHub {
         return id
     }
 
+    /// For a player window: the Mac's sleep, and the screen going away (locked, put to sleep, or taken over by another user).
+    func addWindow(willSleep: @escaping @MainActor () -> Void, away: @escaping @MainActor () -> Void) -> UUID {
+        installIfNeeded()
+        installAwayIfNeeded()
+        let id = UUID()
+        windowSleepHandlers[id] = willSleep
+        awayHandlers[id] = away
+        return id
+    }
+
+    /// Test hook: what a locked screen, a sleeping screen or a user switch does.
+    func postAwayForTesting() { deliverAway() }
+
+    private func deliverAway() { deliver(awayHandlers.keys, from: \.awayHandlers) }
+
+    private func installAwayIfNeeded() {
+        guard awayTokens.isEmpty else { return }
+        let workspace = NSWorkspace.shared.notificationCenter
+        let heard: [(NotificationCenter, Notification.Name)] = [
+            (workspace, NSWorkspace.screensDidSleepNotification), (workspace, NSWorkspace.sessionDidResignActiveNotification),
+        ]
+        awayTokens = heard.map { center, name in
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.deliverAway() }
+            }
+        }
+        // A locked screen has no public notification; macOS posts this one.
+        awayTokens.append(Self.listen(for: Notification.Name("com.apple.screenIsLocked"), on: .default()) { [weak self] in self?.deliverAway() })
+    }
+
+    /// Listens on the distributed center; returns what to hand to `removeObserver`.
+    /// AppKit holds distributed notifications back from an app that is not in front, and a block observer cannot ask to have them at once.
+    static func listen(for name: Notification.Name, on center: DistributedNotificationCenter, heard: @escaping @MainActor () -> Void) -> NSObject {
+        let listener = DistributedListener(heard)
+        center.addObserver(listener, selector: #selector(DistributedListener.notified), name: name, object: nil, suspensionBehavior: .deliverImmediately)
+        return listener
+    }
+
     func remove(_ id: UUID) {
+        windowSleepHandlers[id] = nil
+        awayHandlers[id] = nil
         sleepHandlers[id] = nil
         wakeHandlers[id] = nil
     }
@@ -45,6 +90,7 @@ final class WorkspaceEventHub {
     private func deliverSleep() {
         isAsleep = true
         deliver(sleepHandlers.keys, from: \.sleepHandlers)
+        deliver(windowSleepHandlers.keys, from: \.windowSleepHandlers)
     }
 
     private func deliverWake() {
@@ -71,5 +117,13 @@ final class WorkspaceEventHub {
             MainActor.assumeIsolated { self?.deliverWake() }
         })
         workspaceRegistrations += 2
+    }
+}
+
+private final class DistributedListener: NSObject, Sendable {
+    private let heard: @MainActor () -> Void
+    init(_ heard: @escaping @MainActor () -> Void) { self.heard = heard }
+    @objc func notified(_ note: Notification) {
+        DispatchQueue.main.async { [heard] in MainActor.assumeIsolated { heard() } }
     }
 }

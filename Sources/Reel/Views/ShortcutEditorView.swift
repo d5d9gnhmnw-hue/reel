@@ -104,7 +104,7 @@ struct ShortcutEditorRow: View {
             .accessibilityAddTraits(.isButton)
 
             Button { editor.restoreDefault(entry.id) } label: {
-                Image(systemName: "arrow.uturn.backward")
+                Image(systemName: "arrow.uturn.backward").hdrSymbol()
                     .foregroundStyle(.hdrSecondary)
                     .frame(width: 24, height: 24)
             }
@@ -132,7 +132,7 @@ struct ShortcutEditorRow: View {
                     .foregroundStyle(.hdrTertiary)
             } else {
                 HStack(spacing: 4) {
-                    if entry.isLocked { Image(systemName: "lock.fill").font(.caption).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
+                    if entry.isLocked { Image(systemName: "lock.fill").hdrSymbol().font(.caption).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
                     ForEach(Array(entry.binding.caps.enumerated()), id: \.offset) { _, cap in KeyCap(text: cap) }
                 }
             }
@@ -216,11 +216,11 @@ struct ShortcutEditorButtons: View {
             panel.canCreateDirectories = true
             let write: (NSApplication.ModalResponse) -> Void = { response in
                 guard response == .OK, let url = panel.url else { return }
-                do { try data.write(to: url, options: .atomic) } catch { NSAlert(error: error).runModal() }
+                do { try data.write(to: url, options: .atomic) } catch { ReelAlert.tell(error) }
             }
             if let window = KeyboardShortcutsWindow.current { panel.beginSheetModal(for: window, completionHandler: write) } else { write(panel.runModal()) }
         } catch {
-            NSAlert(error: error).runModal()
+            ReelAlert.tell(error)
         }
     }
 

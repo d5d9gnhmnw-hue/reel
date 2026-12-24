@@ -21,10 +21,12 @@ struct AudioSettingsPane<Sound: View, Language: View>: View {
                 Picker("Stereo mode", selection: $audio.stereoMode) {
                     ForEach(StereoMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
+                .hdrControl()
                 .accessibilityLabel("Stereo mode")
                 LabeledContent("Equalizer") {
                     HStack(spacing: 10) {
                         Toggle("Use equalizer", isOn: Binding(get: { audio.equalizer.enabled }, set: { audio.equalizer = audio.equalizer.switched($0) }))
+                            .hdrControl()
                             .toggleStyle(.switch)
                             .labelsHidden()
                             .accessibilityLabel("Use equalizer")
@@ -35,9 +37,10 @@ struct AudioSettingsPane<Sound: View, Language: View>: View {
                 soundSwitches
                 language
             } header: {
-                Text("Sound")
+                Text("Sound").hdrControl()
             } footer: {
                 Text("Night Mode and Dialogue Boost are also in the Audio menu. Downmix applies to newly opened files.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 Toggle("Normalize volume", isOn: $audio.normalizeVolume)
@@ -45,14 +48,16 @@ struct AudioSettingsPane<Sound: View, Language: View>: View {
                 Picker("Target loudness", selection: $audio.normalizeTarget) {
                     ForEach(AudioSettings.targetChoices, id: \.self) { Text(AudioSettings.targetTitle($0)).tag($0) }
                 }
+                .hdrControl()
                 .disabled(!audio.normalizeVolume)
                 .accessibilityLabel("Target loudness")
                 ReplayGainModeRow(music: MusicPreferences.shared)
                     .disabled(!audio.normalizeVolume)
             } header: {
-                Text("Volume")
+                Text("Volume").hdrControl()
             } footer: {
                 Text("Uses the file's loudness tags (ReplayGain or R128) or measures it.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 Picker("Output device", selection: Binding(get: { audio.outputDeviceUID ?? "" }, set: { audio.outputDeviceUID = $0.isEmpty ? nil : $0 })) {
@@ -60,14 +65,15 @@ struct AudioSettingsPane<Sound: View, Language: View>: View {
                     ForEach(devices.devices) { Text($0.name).tag($0.uid) }
                     if let uid = audio.outputDeviceUID, !devices.devices.contains(where: { $0.uid == uid }) { Text("Unavailable device").tag(uid) }
                 }
+                .hdrControl()
                 .accessibilityLabel("Output device")
                 Toggle("Pass through Dolby Digital to a receiver", isOn: $audio.passThrough)
                     .disabled(offer != nil && !audio.passThrough)
                     .accessibilityLabel("Pass through Dolby Digital to a receiver")
                     .help("Dolby Digital goes to the receiver untouched; volume, equalizer and Night Mode stand aside. DTS and TrueHD play decoded.")
-                if let offer { Text(offer).font(.footnote).foregroundStyle(.secondary) }
+                if let offer { Text(offer).font(.footnote).foregroundStyle(.hdrSecondary) }
             } header: {
-                Text("Output")
+                Text("Output").hdrControl()
             }
         }
         .formStyle(.grouped)

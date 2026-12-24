@@ -4,8 +4,8 @@ import Foundation
 extension PlayerModel {
     /// Called from the engine's time tick: keeps `liveTimeline` and `duration` current (a quarter of a second apart at most).
     func refreshLiveTimeline(from engine: PlaybackEngine) {
-        let now = Date()
-        guard liveTimeline != nil || engine.liveTimeline != nil, now.timeIntervalSince(lastTimelineRefresh) >= 0.25 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard liveTimeline != nil || engine.liveTimeline != nil, now - lastTimelineRefresh >= 0.25 else { return }
         lastTimelineRefresh = now
         let timeline = engine.liveTimeline
         if timeline != liveTimeline { liveTimeline = timeline }

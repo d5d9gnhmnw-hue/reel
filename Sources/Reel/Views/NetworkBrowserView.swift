@@ -34,7 +34,7 @@ struct NetworkBrowserView: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Button { model.back() } label: { Image(systemName: "chevron.left").frame(width: 24, height: 24) }
+            Button { model.back() } label: { Image(systemName: "chevron.left").hdrSymbol().frame(width: 24, height: 24) }
                 .buttonStyle(.plain)
                 .foregroundStyle(.hdrWhite(model.isTop ? 0.25 : 0.9))
                 .disabled(model.isTop)
@@ -88,7 +88,7 @@ struct NetworkBrowserView: View {
 
     private var introduction: some View {
         VStack(spacing: 14) {
-            Image(systemName: "network").font(.system(size: 38)).foregroundStyle(.hdrWhite(0.8)).accessibilityHidden(true)
+            Image(systemName: "network").hdrSymbol().font(.system(size: 38)).foregroundStyle(.hdrWhite(0.8)).accessibilityHidden(true)
             Text("Look for media on this network")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.hdrPrimary)
@@ -158,7 +158,7 @@ struct NetworkBrowserView: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if let d = row.duration { Text(TimeFormatting.clock(d)).font(.system(size: 12, design: .rounded)).monospacedDigit().foregroundStyle(.hdrSecondary) }
-                        if row.kind == .folder { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
+                        if row.kind == .folder { Image(systemName: "chevron.right").hdrSymbol().font(.system(size: 11, weight: .semibold)).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
                     }
                     .padding(.horizontal, 14)
                     .frame(height: Self.rowHeight)
@@ -183,7 +183,7 @@ struct NetworkBrowserView: View {
     private func icon(for row: NetworkBrowserModel.Row) -> some View {
         ZStack {
             RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.hdrWhite(0.08))
-            if let art = row.artwork { RemoteArtwork(url: art) } else { Image(systemName: row.symbol).font(.system(size: 15)).foregroundStyle(.hdrWhite(0.75)) }
+            if let art = row.artwork { RemoteArtwork(url: art) } else { Image(systemName: row.symbol).hdrSymbol().font(.system(size: 15)).foregroundStyle(.hdrWhite(0.75)) }
         }
         .frame(width: 64, height: 36)
         .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -205,13 +205,13 @@ struct NetworkBrowserView: View {
 
     private func line(symbol: String, title: String, caption: String, chevron: Bool) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol).font(.system(size: 15)).foregroundStyle(.hdrWhite(0.8)).frame(width: 28).accessibilityHidden(true)
+            Image(systemName: symbol).hdrSymbol().font(.system(size: 15)).foregroundStyle(.hdrWhite(0.8)).frame(width: 28).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 13)).foregroundStyle(.hdrPrimary).lineLimit(1)
                 Text(caption).font(.system(size: 11)).foregroundStyle(.hdrSecondary).lineLimit(1).truncationMode(.middle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if chevron { Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
+            if chevron { Image(systemName: "chevron.right").hdrSymbol().font(.system(size: 11, weight: .semibold)).foregroundStyle(.hdrTertiary).accessibilityHidden(true) }
         }
         .padding(.horizontal, 14)
         .frame(height: Self.rowHeight)

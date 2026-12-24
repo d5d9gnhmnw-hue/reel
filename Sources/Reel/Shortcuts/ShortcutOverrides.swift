@@ -31,6 +31,9 @@ final class ShortcutOverrides: @unchecked Sendable {
         ("View ▸ Show or Hide Playback Statistics", ShortcutBinding(key: "1", flags: [.command])),
         ("View ▸ Half Size", ShortcutBinding(key: "2", flags: [.command, .shift])),
         ("Subtitles ▸ Load Subtitle File…", ShortcutBinding(key: "l", flags: [.command, .option])),
+        ("Subtitles ▸ Larger", ShortcutBinding(key: "=", flags: [.option])),
+        ("Subtitles ▸ Smaller", ShortcutBinding(key: "-", flags: [.option])),
+        ("Subtitles ▸ Default Size", ShortcutBinding(key: "0", flags: [.option])),
     ]
 
     private func yieldNewDefaults() {

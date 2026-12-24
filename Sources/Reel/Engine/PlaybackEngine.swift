@@ -28,6 +28,8 @@ protocol PlaybackEngineDelegate: AnyObject {
     func engine(_ engine: PlaybackEngine, hdrNotice text: String)
     /// Night Mode / Dialogue Boost turned out to be impossible for what is playing (or possible again): see `audioEnhancementUnavailableReason`.
     func engineAudioEnhancementAvailabilityDidChange(_ engine: PlaybackEngine)
+    /// Whether the window records, streams or casts, so a sleep of the Mac does not end its playing.
+    func engineGoesOnAfterSleep(_ engine: PlaybackEngine) -> Bool
 }
 
 extension PlaybackEngineDelegate {
@@ -192,4 +194,8 @@ struct EngineOptions {
 
 extension PlaybackEngine {
     func settleStatistics() async {}
+}
+
+extension PlaybackEngineDelegate {
+    func engineGoesOnAfterSleep(_ engine: PlaybackEngine) -> Bool { false }
 }

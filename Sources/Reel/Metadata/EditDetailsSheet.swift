@@ -255,14 +255,14 @@ struct EditDetailsSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Edit Details").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("Edit Details").foregroundStyle(.hdrPrimary).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Spacer()
             }
             .padding([.horizontal, .top])
             .padding(.bottom, 8)
-            Text(subtitle).font(.callout).foregroundStyle(.secondary).padding(.horizontal).padding(.bottom, 10)
+            Text(subtitle).font(.callout).foregroundStyle(.hdrSecondary).padding(.horizontal).padding(.bottom, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Divider()
+            Divider().hdrControl()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     field("Title", $model.edits.title)
@@ -276,12 +276,12 @@ struct EditDetailsSheet: View {
                     field("Comment", $model.edits.comment)
                     coverRow
                     if model.supportsChapters { chaptersSection }
-                    if let limits = model.formatLimits { Text(limits).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                    if let limits = model.formatLimits { Text(limits).font(.caption).foregroundStyle(.hdrSecondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 .padding()
                 .disabled(!model.acceptsInput)
             }
-            Divider()
+            Divider().hdrControl()
             footer
         }
         .frame(width: Self.size.width, height: model.supportsChapters ? Self.chapterHeight : Self.size.height)
@@ -302,8 +302,9 @@ struct EditDetailsSheet: View {
 
     private func field(_ label: String, _ text: Binding<String>, width: CGFloat? = nil) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.hdrSecondary)
             TextField(label, text: text, prompt: Text(""))
+                .hdrControl()
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel(label)
                 .frame(width: width)
@@ -317,21 +318,21 @@ struct EditDetailsSheet: View {
                 if let image = model.coverImage {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 } else {
-                    Image(systemName: "photo").font(.title2).foregroundStyle(.secondary)
+                    Image(systemName: "photo").hdrSymbol().font(.title2).foregroundStyle(.hdrSecondary)
                 }
             }
             .frame(width: 84, height: 84)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.coverImage == nil ? "No cover picture" : "Cover picture")
             VStack(alignment: .leading, spacing: 6) {
-                Text("Cover").font(.caption).foregroundStyle(.secondary)
+                Text("Cover").font(.caption).foregroundStyle(.hdrSecondary)
                 HStack {
                     Button("Choose…") { model.chooseCover() }
                     Button("Remove") { model.removeCover() }.disabled(model.coverImage == nil)
                     Button("Revert") { model.keepCover() }.disabled(model.edits.cover == .keep)
                 }
                 if !model.supportsCover {
-                    Text("This kind of file cannot hold a cover picture.").font(.caption).foregroundStyle(.secondary)
+                    Text("This kind of file cannot hold a cover picture.").font(.caption).foregroundStyle(.hdrSecondary)
                 }
             }
             .disabled(!model.supportsCover)
@@ -342,7 +343,7 @@ struct EditDetailsSheet: View {
     private var chaptersSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Chapters").font(.caption).foregroundStyle(.secondary)
+                Text("Chapters").font(.caption).foregroundStyle(.hdrSecondary)
                 Spacer()
                 Button("Add") { model.addChapter(at: model.edits.chapters?.last.map { $0.start + 60 } ?? 0) }
                     .controlSize(.small).accessibilityLabel("Add a chapter")
@@ -352,14 +353,14 @@ struct EditDetailsSheet: View {
                     .controlSize(.small).disabled(!model.canRevertChapters).accessibilityLabel("Put the chapters back as they were")
             }
             if (model.edits.chapters ?? []).isEmpty {
-                Text("No chapters").font(.callout).foregroundStyle(.secondary)
+                Text("No chapters").font(.callout).foregroundStyle(.hdrSecondary)
             }
             ForEach(Array((model.edits.chapters ?? []).enumerated()), id: \.element.id) { index, chapter in
                 ChapterEditRow(chapter: chapter, index: index, flagged: model.unreadableTimes.contains(chapter.id), reads: { model.chapterTime(chapter.id, reads: $0) }) { updated in
                     if let at = model.edits.chapters?.firstIndex(where: { $0.id == chapter.id }) { model.edits.chapters?[at] = updated }
                 } remove: { model.removeChapter(chapter.id) }
             }
-            if let problem = model.chapterProblem { Text(problem).font(.caption).foregroundStyle(.red).accessibilityLabel("Chapter problem: \(problem)") }
+            if let problem = model.chapterProblem { Text(problem).font(.caption).foregroundStyle(.hdr(.red)).accessibilityLabel("Chapter problem: \(problem)") }
         }
     }
 
@@ -372,13 +373,13 @@ struct EditDetailsSheet: View {
             case .saving:
                 HStack {
                     ProgressView(value: model.progress).frame(maxWidth: .infinity)
-                    Text("Writing and checking…").font(.callout).foregroundStyle(.secondary)
+                    Text("Writing and checking…").font(.callout).foregroundStyle(.hdrSecondary)
                 }
             case .confirmDrop(let tags):
                 Text("The new file cannot keep: \(tags.prefix(6).joined(separator: ", "))\(tags.count > 6 ? " and \(tags.count - 6) more" : ""). Saving removes them.")
-                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    .font(.callout).foregroundStyle(.hdr(.orange)).fixedSize(horizontal: false, vertical: true)
             case .failed(let message):
-                Text(message).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                Text(message).font(.callout).foregroundStyle(.hdr(.red)).fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Error: \(message)")
             }
             HStack {
@@ -439,17 +440,19 @@ struct ChapterEditRow: View {
     var body: some View {
         HStack(spacing: 8) {
             TextField("Start", text: $timeText)
+                .hdrControl()
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 110)
-                .foregroundStyle(ChapterEdit.parseTime(timeText) == nil && !timeText.isEmpty ? Color.red : Color.primary)
+                .foregroundStyle(ChapterEdit.parseTime(timeText) == nil && !timeText.isEmpty ? .hdr(.red) : HDRForeground.hdrPrimary)
                 .accessibilityLabel("Start of chapter \(index + 1)")
                 // Taken over as it is typed, like the title: clicking Save does not submit a field.
                 .onChange(of: timeText) { _, _ in commitTime() }
             TextField("Title", text: $titleText)
+                .hdrControl()
                 .textFieldStyle(.roundedBorder)
                 .accessibilityLabel("Title of chapter \(index + 1)")
                 .onChange(of: titleText) { _, value in var next = chapter; next.title = value; update(next) }
-            Button { remove() } label: { Image(systemName: "minus.circle") }
+            Button { remove() } label: { Image(systemName: "minus.circle").hdrSymbol().foregroundStyle(.hdrPrimary) }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove chapter \(index + 1)")
         }

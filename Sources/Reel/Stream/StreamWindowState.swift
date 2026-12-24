@@ -226,10 +226,17 @@ final class StreamWindowState {
         return false
     }
 
+    static let addressChanged = "This Mac's network address changed, so the stream stopped."
+    /// The addresses this Mac has now (replaced in tests).
+    @ObservationIgnored var addressList: () -> [NetworkChoice] = { NetworkInterfaces.choices() }
+    /// How long the stream's own address may be missing, awake, before the stream is given up: a short Wi-Fi drop brings it back. Tests shorten it.
+    @ObservationIgnored var addressPatience: TimeInterval = 30
+
     private func watch() {
         watcher?.cancel()
         watcher = Task { [weak self] in
             var finishedAt: Date?
+            var missingSince: TimeInterval?
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(500))
                 guard let self, let session = self.session else { return }
@@ -238,6 +245,11 @@ final class StreamWindowState {
                 self.followPlayerLength()
                 self.viewerText = StreamViewers.text(session.viewers.count)
                 if let failure = stats.failure, self.phase != .off { self.failure = failure; self.stopSession(); return }
+                // Nobody can reach a stream at an address this Mac no longer has. (The clock of uptime stands still while the Mac sleeps.)
+                let now = ProcessInfo.processInfo.systemUptime
+                if self.addressList().contains(where: { $0.address == session.host }) { missingSince = nil }
+                else if now - (missingSince ?? now) >= self.addressPatience { self.failure = Self.addressChanged; self.stopSession(); return }
+                else { missingSince = missingSince ?? now }
                 if stats.finished {
                     if finishedAt == nil { finishedAt = Date(); self.phase = .finishing }
                     // The wait is counted from the last moment a receiver was in the stream.

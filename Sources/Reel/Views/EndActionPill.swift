@@ -7,7 +7,7 @@ struct EndActionPill: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: "moon.zzz.fill")
+            Image(systemName: "moon.zzz.fill").hdrSymbol()
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(.hdr(Color.indigo.mix(with: .white, by: 0.45)))
                 .frame(width: 22)

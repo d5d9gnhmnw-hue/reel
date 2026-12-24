@@ -5,14 +5,12 @@ import XCTest
 @testable import Reel
 
 /// Interface HDR highlights: the strength → headroom math, the off conditions, the colors (above 1.0 only when headroom
-/// exists), what a rendered view really reaches, and that the window request leaves video layers alone. The display's
+/// exists) and what a rendered view really reaches. How a window asks the display is in the HuntHDR1 files. The display's
 /// headroom is always injected; nothing here depends on the real screen.
 @MainActor
 final class HDRInterfaceTests: XCTestCase {
-    private let calm = ReelA11y()
-
-    private func resolve(_ s: InterfaceHDRStrength, headroom: Double, a11y: ReelA11y? = nil, low: Bool = false) -> HDRInterface {
-        HDRInterface.resolve(strength: s, displayHeadroom: headroom, a11y: a11y ?? calm, lowPowerMode: low)
+    private func resolve(_ s: InterfaceHDRStrength, headroom: Double) -> HDRInterface {
+        HDRInterface.resolve(strength: s, displayHeadroom: headroom)
     }
 
     // MARK: Math
@@ -37,26 +35,24 @@ final class HDRInterfaceTests: XCTestCase {
         }
     }
 
-    func testMaximumIsNeverDimmedByAFadeOrASystemSetting() {
-        var hdr = resolve(.maximum, headroom: 4)
-        for level in [0.0, 0.4, 1.0] {
-            hdr.level = level
-            XCTAssertEqual(hdr.effectivePeak, 4, accuracy: 1e-9)
-            XCTAssertEqual(hdr.requestedPeak(for: .timelineKnob), 4, accuracy: 1e-6)
+    /// Every level is its own peak, all the time: there is no fade and no system setting left that turns one down. (Until 1.0.8 Subtle and Bright
+    /// went off with Reduce Motion, Reduce Transparency, Increase Contrast and Low Power Mode, and faded in with the controls. That windows keep
+    /// their brightness with those settings on is in HuntHDR1WindowTests.)
+    func testNoLevelIsEverTurnedDown() {
+        for (strength, peak) in [(InterfaceHDRStrength.subtle, 1.6), (.bright, 2.5), (.maximum, 4)] {
+            let hdr = resolve(strength, headroom: 4)
+            XCTAssertEqual(hdr.effectivePeak, peak, accuracy: 1e-9)
+            XCTAssertEqual(hdr.requestedPeak(for: .timelineKnob), peak, accuracy: 1e-6)
+            XCTAssertEqual(HDRInterface.offReasons(strength: strength, displayHeadroom: 4), [])
         }
-        var a11y = ReelA11y()
-        a11y.reduceMotion = true; a11y.reduceTransparency = true; a11y.increaseContrast = true
-        XCTAssertEqual(resolve(.maximum, headroom: 4, a11y: a11y, low: true).peak, 4, accuracy: 1e-9)
-        XCTAssertEqual(HDRInterface.offReasons(strength: .maximum, displayHeadroom: 4, a11y: a11y, lowPowerMode: true), [])
-        XCTAssertEqual(resolve(.bright, headroom: 4, a11y: a11y, low: true).peak, 1)
     }
 
     func testMaximumFollowsWhatTheDisplayDeliversNowAndStaysOffWithoutHeadroom() {
-        let live = HDRInterface.resolve(strength: .maximum, displayHeadroom: 16, liveHeadroom: 3.2, a11y: calm, lowPowerMode: false)
+        let live = HDRInterface.resolve(strength: .maximum, displayHeadroom: 16, liveHeadroom: 3.2)
         XCTAssertEqual(live.peak, 3.2, accuracy: 1e-9)
-        let notYet = HDRInterface.resolve(strength: .maximum, displayHeadroom: 16, liveHeadroom: 1, a11y: calm, lowPowerMode: false)
+        let notYet = HDRInterface.resolve(strength: .maximum, displayHeadroom: 16, liveHeadroom: 1)
         XCTAssertEqual(notYet.peak, 16, accuracy: 1e-9)
-        let bright = HDRInterface.resolve(strength: .bright, displayHeadroom: 16, liveHeadroom: 1.4, a11y: calm, lowPowerMode: false)
+        let bright = HDRInterface.resolve(strength: .bright, displayHeadroom: 16, liveHeadroom: 1.4)
         XCTAssertEqual(bright.peak, 2.5, accuracy: 1e-9)
         XCTAssertEqual(resolve(.maximum, headroom: 1), .off)
         XCTAssertEqual(resolve(.maximum, headroom: 1).color(.hdrBadge), HDRTone.purple.sdr)
@@ -91,28 +87,11 @@ final class HDRInterfaceTests: XCTestCase {
         XCTAssertTrue(resolve(.subtle, headroom: 8).isActive)
     }
 
-    func testEverySystemPreferenceSwitchesAccentsOff() {
-        for a11y in [ReelA11y(reduceMotion: true), ReelA11y(reduceTransparency: true), ReelA11y(increaseContrast: true)] {
-            XCTAssertEqual(resolve(.bright, headroom: 8, a11y: a11y).peak, 1, "\(a11y)")
-        }
-        XCTAssertEqual(resolve(.bright, headroom: 8, low: true).peak, 1, "Low Power Mode")
-        // Differentiate Without Color is about color cues, not light or motion: accents stay.
-        XCTAssertEqual(resolve(.bright, headroom: 8, a11y: ReelA11y(differentiateWithoutColor: true)).peak, 2.5, accuracy: 1e-9)
-        let reasons = HDRInterface.offReasons(strength: .off, displayHeadroom: 1, a11y: ReelA11y(reduceMotion: true), lowPowerMode: true)
-        XCTAssertEqual(reasons.count, 4)
-        XCTAssertTrue(HDRInterface.offReasons(strength: .subtle, displayHeadroom: 8, a11y: calm, lowPowerMode: false).isEmpty)
-    }
-
-    func testLevelEasesBetweenSDRAndThePeak() {
-        var hdr = resolve(.bright, headroom: 8)
-        hdr.level = 0
-        XCTAssertFalse(hdr.isActive)
-        hdr.level = 0.5
-        XCTAssertEqual(hdr.effectivePeak, 1.75, accuracy: 1e-9)
-        hdr.level = 1
-        XCTAssertEqual(hdr.effectivePeak, 2.5, accuracy: 1e-9)
-        hdr.level = 7
-        XCTAssertEqual(hdr.effectivePeak, 2.5, accuracy: 1e-9, "level is clamped")
+    func testOnlyTheSettingAndTheDisplayAreReasonsToBeAtWhite() {
+        XCTAssertEqual(HDRInterface.offReasons(strength: .off, displayHeadroom: 1).count, 2)
+        XCTAssertEqual(HDRInterface.offReasons(strength: .off, displayHeadroom: 8), ["the setting is Off"])
+        XCTAssertEqual(HDRInterface.offReasons(strength: .subtle, displayHeadroom: 1), ["this display has no HDR headroom"])
+        XCTAssertTrue(HDRInterface.offReasons(strength: .subtle, displayHeadroom: 8).isEmpty)
     }
 
     func testNoElementExceedsThePeakAndAllTakeTheFullShare() {
@@ -194,7 +173,9 @@ final class HDRInterfaceTests: XCTestCase {
 
     // MARK: Window request and video
 
-    func testWindowRequestIsMadeOnlyWhileActiveAndNeverTouchesVideoLayers() throws {
+    /// The window asks through a small layer of its own; no other layer is touched. (Until 1.0.8 the range was asked of the content view's layer,
+    /// which has no picture of its own, so nothing came of it.)
+    func testWindowRequestIsMadeOnlyWhileActiveAndNeverTouchesOtherLayers() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let host = NSHostingView(rootView: Color.black)
@@ -206,15 +187,22 @@ final class HDRInterfaceTests: XCTestCase {
         let sdrSibling = CALayer()
         layer.addSublayer(sdrSibling)
 
+        let request = HDRRequestView(frame: NSRect(x: 14, y: 14, width: 2, height: 2))
+        host.addSubview(request)
         let watcher = HDRDisplayWatcher()
+        watcher.request = request
         watcher.attach(window)
-        XCTAssertEqual(layer.preferredDynamicRange, .standard, "untouched until accents are on")
-        watcher.applyWindowRequest(wanted: true)
-        XCTAssertEqual(layer.preferredDynamicRange, .high)
+        XCTAssertFalse(request.isAlive, "nothing is asked until the interface is on")
+        watcher.want(4)
+        let end = Date().addingTimeInterval(5)
+        while !request.isAlive, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        XCTAssertTrue(request.isAlive)
+        XCTAssertEqual(layer.preferredDynamicRange, .standard, "the window's own layer stays as the system made it")
         XCTAssertEqual(video.preferredDynamicRange, .high, "the video layer keeps its own request")
         XCTAssertEqual(sdrSibling.preferredDynamicRange, .standard, "other layers are not changed")
-        watcher.applyWindowRequest(wanted: false)
-        XCTAssertEqual(layer.preferredDynamicRange, .standard, "back exactly as the system made it")
+        watcher.want(nil)
+        XCTAssertFalse(request.isAlive)
+        XCTAssertTrue(request.layer?.sublayers?.isEmpty ?? true, "the request leaves nothing behind")
         XCTAssertEqual(video.preferredDynamicRange, .high)
         XCTAssertTrue(EDR.requestsFullRange(video))
         window.close()
@@ -244,12 +232,12 @@ final class HDRInterfaceTests: XCTestCase {
 
     func testReportShowsSettingHeadroomAndPeak() {
         var input = HDRReportInput()
-        input.interface = HDRReportInput.interfaceHighlights(on: nil, lowPowerMode: false, headroom: 8, a11y: calm, strength: .bright)
+        input.interface = HDRReportInput.interfaceHighlights(on: nil, headroom: 8, strength: .bright)
         var text = HDRReport.text(input)
         XCTAssertTrue(text.contains("Interface highlights: Bright · display headroom 8.00× · interface asks for up to 2.50× SDR white"), text)
-        input.interface = HDRReportInput.interfaceHighlights(on: nil, lowPowerMode: true, headroom: 1, a11y: calm, strength: .subtle)
+        input.interface = HDRReportInput.interfaceHighlights(on: nil, headroom: 1, strength: .subtle)
         text = HDRReport.text(input)
-        XCTAssertTrue(text.contains("up to 1.00× SDR white (off: this display has no HDR headroom, Low Power Mode is on)"), text)
+        XCTAssertTrue(text.contains("up to 1.00× SDR white (off: this display has no HDR headroom)"), text)
         XCTAssertFalse(HDRReport.text(HDRReportInput()).contains("Interface highlights"), "older inputs print no line")
     }
 

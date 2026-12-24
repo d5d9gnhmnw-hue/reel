@@ -58,6 +58,7 @@ struct VideoAdjustmentsView: View {
     private var header: some View {
         HStack(spacing: 10) {
             Toggle("Adjustments", isOn: Binding(get: { model.look.pictureOn }, set: { model.setPictureOn($0) }))
+                .hdrControl()
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .foregroundStyle(.hdrWhite)
@@ -70,6 +71,7 @@ struct VideoAdjustmentsView: View {
                     Button(preset.title) { model.applyPreset(preset) }
                 }
             }
+            .hdrControl()
             .menuStyle(.button)
             .fixedSize()
             .frame(width: 100, alignment: .trailing)
@@ -92,6 +94,7 @@ struct VideoAdjustmentsView: View {
                     Preferences.shared.pictureForEveryVideo = on
                     if on { Preferences.shared.everyVideoPicture = model.look.picture }
                 }))
+                .hdrControl()
                 .toggleStyle(.checkbox)
                 .foregroundStyle(.hdrWhite(0.85))
                 .help("Use these sliders for every video that has none of its own")
@@ -134,6 +137,7 @@ struct VideoAdjustmentsView: View {
                 .frame(width: 68, alignment: .leading)
                 .onTapGesture(count: 2) { binding.wrappedValue = reset }
             Slider(value: binding, in: range)
+                .hdrControl()
                 .controlSize(.small)
                 .accessibilityLabel(name)
                 .accessibilityValue(value)
@@ -144,7 +148,7 @@ struct VideoAdjustmentsView: View {
                 .frame(width: 46, alignment: .trailing)
                 .onTapGesture(count: 2) { binding.wrappedValue = reset }
             Button { binding.wrappedValue = reset } label: {
-                Image(systemName: "arrow.counterclockwise")
+                Image(systemName: "arrow.counterclockwise").hdrSymbol()
                     .font(.system(size: 10, weight: .regular))
                     .frame(width: 16, height: 16)
             }

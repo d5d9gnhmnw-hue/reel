@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
@@ -13,7 +14,7 @@ struct ABLoop: Equatable {
     var a: Double?
     var b: Double?
     /// When the last wrap happened, so one overshoot is not counted twice while the seek is in flight.
-    var lastJump = Date.distantPast
+    var lastJump = -Double.infinity
 
     var isActive: Bool { a != nil && b != nil }
     var isEmpty: Bool { a == nil && b == nil }
@@ -88,10 +89,10 @@ extension PlayerModel {
     /// Engine clock tick: jumps back to A once B is reached. True when it jumped.
     func handleLoopTick(_ time: Double) -> Bool {
         guard isPlaying, !isScrubbing, let target = abLoop.wrapTarget(at: time),
-              Date().timeIntervalSince(abLoop.lastJump) > 0.25 else { return false }
+              ProcessInfo.processInfo.systemUptime - abLoop.lastJump > 0.25 else { return false }
         // End of Current Video: with a loop, the video "ends" where the loop would start over, otherwise it would never stop.
-        if SleepTimer.shared.videoDidEnd(in: self) { abLoop.lastJump = Date(); return true }
-        abLoop.lastJump = Date()
+        if SleepTimer.shared.videoDidEnd(in: self) { abLoop.lastJump = ProcessInfo.processInfo.systemUptime; return true }
+        abLoop.lastJump = ProcessInfo.processInfo.systemUptime
         seek(to: target)
         return true
     }
@@ -99,7 +100,7 @@ extension PlayerModel {
     /// The file ended while B sits at (or within a second of) its end: wrap instead of stopping.
     func handleLoopAtEnd() -> Bool {
         guard let a = abLoop.a, let b = abLoop.b, duration > 0, b >= duration - ABLoop.catchWindow, let engine else { return false }
-        abLoop.lastJump = Date()
+        abLoop.lastJump = ProcessInfo.processInfo.systemUptime
         // Play first: at the end of the file the native engine's play() rewinds to zero, which must not undo the jump to A.
         engine.play()
         seek(to: a)
@@ -191,7 +192,7 @@ extension PlayerModel {
         panel.nameFieldStringValue = FrameExporter.fileName(title: title, seconds: time, ext: "png")
         panel.canCreateDirectories = true
         let chooser = isHDR ? FrameFormatChooser(panel: panel) : nil
-        panel.accessoryView = chooser?.view
+        panel.accessoryView = chooser?.makeView()
         isPresentingSheet = true
         panel.beginSheetModal(for: window) { [weak self] response in
             MainActor.assumeIsolated {
@@ -218,31 +219,43 @@ extension PlayerModel {
 
 /// The format popup in the save panel for HDR sources: tone-mapped PNG (default) or 10-bit HDR HEIC.
 @MainActor
-final class FrameFormatChooser: NSObject {
-    let view: NSView
-    private let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private weak var panel: NSSavePanel?
+@Observable
+final class FrameFormatChooser {
+    @ObservationIgnored private weak var panel: NSSavePanel?
+    var wantsHEIC = false { didSet { if wantsHEIC != oldValue { changed() } } }
 
-    init(panel: NSSavePanel) {
-        self.panel = panel
-        popup.addItems(withTitles: ["PNG (tone-mapped to SDR)", "HEIC (10-bit HDR)"])
-        let label = NSTextField(labelWithString: "Format:")
-        let stack = NSStackView(views: [label, popup])
-        stack.orientation = .horizontal
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 0, bottom: 8, right: 0)
-        view = stack
-        super.init()
-        popup.target = self
-        popup.action = #selector(changed)
+    init(panel: NSSavePanel) { self.panel = panel }
+
+    func makeView() -> NSView {
+        let host = NSHostingView(rootView: FrameFormatMenu(chooser: self).reelHDREnvironment())
+        host.frame = NSRect(origin: .zero, size: FrameFormatMenu.size)
+        return host
     }
 
-    var wantsHEIC: Bool { popup.indexOfSelectedItem == 1 }
-
-    @objc private func changed() {
+    private func changed() {
         guard let panel else { return }
         let ext = wantsHEIC ? "heic" : "png"
         panel.allowedContentTypes = [wantsHEIC ? .heic : .png]
         panel.nameFieldStringValue = (panel.nameFieldStringValue as NSString).deletingPathExtension + "." + ext
+    }
+}
+
+struct FrameFormatMenu: View {
+    @Bindable var chooser: FrameFormatChooser
+
+    static let size = CGSize(width: 320, height: 44)
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Format:").foregroundStyle(.hdrPrimary)
+            Picker("Format", selection: $chooser.wantsHEIC) {
+                Text("PNG (tone-mapped to SDR)").tag(false)
+                Text("HEIC (10-bit HDR)").tag(true)
+            }
+            .hdrControl()
+            .labelsHidden()
+            .fixedSize()
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
     }
 }

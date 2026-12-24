@@ -30,7 +30,10 @@ struct PlaylistRow: View {
     }
 
     private var duration: Double? { (isCurrent ? liveDuration : nil) ?? facts.duration }
-    private var resume: Double? { Preferences.shared.resumePlayback ? Preferences.shared.savedPosition(for: url) : nil }
+    private var resume: Double? {
+        guard Preferences.shared.resumePlayback, !(duration.map { ContinueWatching.isSong(url, length: $0) } ?? false) else { return nil }
+        return Preferences.shared.savedPosition(for: url)
+    }
     private var title: String { facts.title }
     private var isMissing: Bool { facts.isMissing }
 
@@ -43,7 +46,7 @@ struct PlaylistRow: View {
         ListDiagnostics.rowBodies += 1
         _ = metadata.epoch
         return HStack(spacing: 8) {
-            Image(systemName: isPlaying ? "speaker.wave.2.fill" : "pause.fill")
+            Image(systemName: isPlaying ? "speaker.wave.2.fill" : "pause.fill").hdrSymbol()
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(markColor(.nowPlayingMarker))
                 .opacity(isCurrent ? 1 : 0)
@@ -53,7 +56,7 @@ struct PlaylistRow: View {
                 .overlay(alignment: .topTrailing) {
                     // Differentiate Without Color: a selected row also carries a check mark, not only the highlight.
                     if isSelected, a11y.differentiateWithoutColor {
-                        Image(systemName: "checkmark.circle.fill")
+                        Image(systemName: "checkmark.circle.fill").hdrSymbol()
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(.hdrWhite, Color.black)
                             .padding(2)
@@ -102,7 +105,7 @@ struct PlaylistRow: View {
                     .frame(width: Self.thumbnailSize.width, height: Self.thumbnailSize.height)
                     .clipped()
             } else {
-                Image(systemName: placeholderSymbol)
+                Image(systemName: placeholderSymbol).hdrSymbol()
                     .font(.system(size: 14))
                     .foregroundStyle(.hdrSecondary)
                     .frame(width: Self.thumbnailSize.width, height: Self.thumbnailSize.height)

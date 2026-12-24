@@ -33,8 +33,9 @@ struct PodcastView: View {
 
     private var addBar: some View {
         HStack(spacing: 10) {
-            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.hdrSecondary).accessibilityHidden(true)
+            Image(systemName: "dot.radiowaves.left.and.right").hdrSymbol().foregroundStyle(.hdrSecondary).accessibilityHidden(true)
             TextField("Podcast feed address (https://…)", text: $model.newAddress)
+                .hdrControl()
                 .textFieldStyle(.plain)
                 .focused($addressFocused)
                 .onSubmit { model.subscribe() }
@@ -98,7 +99,7 @@ struct PodcastView: View {
         let played = model.played(episode)
         let progress = model.progressText(episode)
         return HStack(spacing: 10) {
-            Image(systemName: played ? "checkmark.circle.fill" : "circle")
+            Image(systemName: played ? "checkmark.circle.fill" : "circle").hdrSymbol()
                 .font(.system(size: 13))
                 .foregroundStyle(.hdrWhite(played ? 0.9 : 0.35))
                 .frame(width: 18)

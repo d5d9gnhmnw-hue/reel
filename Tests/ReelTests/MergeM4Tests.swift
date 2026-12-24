@@ -191,7 +191,7 @@ final class MergeM4Tests: XCTestCase {
     /// Another test (the bare-letter shortcut test of BugHunt7) puts a text field in a window and makes it first responder, which loads AppKit's text
     /// machinery; after that SwiftUI's off-screen render also draws the system controls (volume thumb, glass buttons). The readings used to differ by order.
     func testWholeInterfaceReadingsAreTheSameBeforeAndAfterAppKitTextIsUsed() throws {
-        let hdr = HDRInterface.resolve(strength: .bright, displayHeadroom: 8, a11y: ReelA11y(), lowPowerMode: false)
+        let hdr = HDRInterface.resolve(strength: .bright, displayHeadroom: 8)
         let names = ["Control bar", "Welcome view"]
         func readings() throws -> [String: HDRWholeInterface.Reading] {
             var out: [String: HDRWholeInterface.Reading] = [:]

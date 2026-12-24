@@ -12,17 +12,19 @@ struct ReelHelpLine: Identifiable, Equatable {
 struct ReelHelpTopic: Identifiable, Equatable {
     let title: String
     let lines: [ReelHelpLine]
+    /// One sentence about something that is not a command of Reel's.
+    var note: String? = nil
     var id: String { title }
 
     /// The short version of docs/FEATURES.md. A test checks every command against the real menu bar.
     static let all: [ReelHelpTopic] = [
         ReelHelpTopic(title: "Open", lines: [
-            ReelHelpLine(text: "Films, music, playlists and disc images; you can also drop them on the window, whole folders too", command: "File ▸ Open…"),
+            ReelHelpLine(text: "Films, music, playlists, disc images and whole folders, such as a season; you can also drop them on the window", command: "File ▸ Open…"),
             ReelHelpLine(text: "A web address, a live stream or internet radio", command: "File ▸ Open URL…"),
             ReelHelpLine(text: "A DVD, Blu-ray, Audio CD or Video CD without copy protection", command: "File ▸ Open Disc…"),
             ReelHelpLine(text: "Media servers, shared folders and cameras on your network", command: "File ▸ Open Other ▸ Browse Network…"),
-            ReelHelpLine(text: "Your own folders of films, with what is watched and what is new", command: "Window ▸ Library"),
-        ]),
+            ReelHelpLine(text: "Your own folders of films, with what is watched and what is new; also on the welcome window", command: "Window ▸ Library"),
+        ], note: "To make Reel the player for a kind of file, select such a file in Finder, choose File ▸ Get Info, pick Reel under Open with, and press Change All."),
         ReelHelpTopic(title: "Watch", lines: [
             ReelHelpLine(text: "Play and pause", command: "Playback ▸ Play or Pause"),
             ReelHelpLine(text: "Jump ahead; scrolling sideways with two fingers does it too", command: "Playback ▸ Skip Forward"),
@@ -31,11 +33,13 @@ struct ReelHelpTopic: Identifiable, Equatable {
             ReelHelpLine(text: "Fill the window without black bars", command: "View ▸ Fill Window"),
             ReelHelpLine(text: "See and sort what plays next", command: "View ▸ Show or Hide Playlist"),
             ReelHelpLine(text: "A small picture that stays in front of other windows", command: "View ▸ Mini Video Player"),
+            ReelHelpLine(text: "A film pauses when the Mac sleeps or headphones disconnect, and keeps its place when renamed or moved. It can also pause when the screen locks (Window and Controls, off at first)", command: "Reel ▸ Settings…"),
         ]),
         ReelHelpTopic(title: "Subtitles and Sound", lines: [
             ReelHelpLine(text: "Switch to the next subtitles, or turn them off", command: "Subtitles ▸ Next Subtitle Track"),
             ReelHelpLine(text: "Add a subtitle file", command: "Subtitles ▸ Load Subtitle File…"),
             ReelHelpLine(text: "Subtitles come too early: show them later", command: "Subtitles ▸ Subtitles Later"),
+            ReelHelpLine(text: "Subtitles too small to read from the sofa", command: "Subtitles ▸ Larger"),
             ReelHelpLine(text: "Make subtitles from the speech, on this Mac", command: "Subtitles ▸ Generate Subtitles…"),
             ReelHelpLine(text: "Switch to another language", command: "Audio ▸ Next Audio Track"),
             ReelHelpLine(text: "Loud scenes quieter and quiet ones louder, for late evenings", command: "Audio ▸ Night Mode"),
@@ -76,6 +80,7 @@ struct ReelHelpView: View {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(topic.title).font(.headline).foregroundStyle(.hdrPrimary).accessibilityAddTraits(.isHeader)
                             ForEach(topic.lines) { line in row(line) }
+                            if let note = topic.note { Text(note).font(.callout).foregroundStyle(.hdrSecondary).fixedSize(horizontal: false, vertical: true) }
                         }
                     }
                 }

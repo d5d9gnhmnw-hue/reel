@@ -34,7 +34,10 @@ enum ConvertCaptions {
     /// After a finished job: verify that the captions stayed, or write the sidecar when they could not. Blocking (reads both files); runs on the converting thread.
     static func finish(info: MediaInfo, convertPlan: ConvertPlan, request: ConvertRequest, output: URL, interrupt: IOInterruptToken? = nil) -> Result {
         let source = request.source
-        let channels = source.isFileURL ? CaptionCarrying.channels(of: source, from: request.from, to: request.to, interrupt: interrupt) : []
+        // The captions of the picture that was kept: of the program converted, not of the file's first.
+        let pictures = Set(info.videoStreams.map(\.index))
+        let stream = convertPlan.keptTracks.first { $0.kind == .video && pictures.contains($0.sourceIndex) }?.sourceIndex
+        let channels = source.isFileURL ? CaptionCarrying.channels(of: source, from: request.from, to: request.to, stream: stream, interrupt: interrupt) : []
         let plan = plan(channels: channels, info: info, convertPlan: convertPlan)
         switch plan.outcome {
         case .nothingToKeep:
@@ -45,7 +48,7 @@ enum ConvertCaptions {
                                                                  detail: ok ? "all \(channels.count) caption channel\(channels.count == 1 ? "" : "s") found in the new file" : "the new file lost caption channels"), sidecar: nil)
         case .lostUseSidecar:
             do {
-                if let url = try CaptionCarrying.writeSidecar(source: source, beside: output, from: request.from, to: request.to, interrupt: interrupt) {
+                if let url = try CaptionCarrying.writeSidecar(source: source, beside: output, from: request.from, to: request.to, stream: stream, interrupt: interrupt) {
                     return Result(plan: plan, check: ConvertVerify.Check(name: "Closed captions", passed: true, detail: "saved beside the file as \(url.lastPathComponent)"), sidecar: url)
                 }
                 return Result(plan: plan, check: ConvertVerify.Check(name: "Closed captions", passed: false, detail: "no caption text could be read"), sidecar: nil)

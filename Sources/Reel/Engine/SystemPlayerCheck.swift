@@ -21,7 +21,7 @@ struct SystemPlayerCheck: Equatable {
 
     /// Why the file is better off in the extended engine; nil when the system player shows and plays what is in it. Only what the extended engine can do
     /// better counts: a codec it has no decoder for either is no reason to leave.
-    func missing(from info: MediaInfo) -> String? {
+    func missing(from info: MediaInfo, everyLanguage: Bool = true) -> String? {
         // A stream (HLS) lists no tracks, and only the system can open a protected file.
         guard !isProtected, !pictures.isEmpty || !sounds.isEmpty else { return nil }
         // (Raw pictures whose arrangement the file does not name: FFmpeg cannot open them either, and the sound at least plays here.)
@@ -36,7 +36,7 @@ struct SystemPlayerCheck: Equatable {
         let languages = Set(sound.compactMap { LanguageCodes.normalize($0.language) })
         guard languages.count > 1 else { return nil }
         if Set(sounds.filter(\.isEnabled).compactMap(\.language)).count > 1 { return "AVFoundation plays two languages at once" }
-        return choices.count < languages.count ? "AVFoundation does not offer every language" : nil
+        return everyLanguage && choices.count < languages.count ? "AVFoundation does not offer every language" : nil
     }
 
     @MainActor static func ask(_ asset: AVURLAsset, choices: AVMediaSelectionGroup?) async throws -> SystemPlayerCheck {

@@ -87,11 +87,11 @@ enum CaptionExport {
     }
 
     /// Blocking: reads every cue of `source`. For a video, `progress` gets the share of its duration read; `isCancelled` ends the read early (the cues so far come back).
-    static func collect(url: URL, source: Source, to end: Double = .infinity, interrupt: IOInterruptToken? = nil, progress: ((Double) -> Void)? = nil, isCancelled: () -> Bool = { false }) throws -> [SubtitleCue] {
+    static func collect(url: URL, source: Source, to end: Double = .infinity, stream: Int? = nil, interrupt: IOInterruptToken? = nil, progress: ((Double) -> Void)? = nil, isCancelled: () -> Bool = { false }) throws -> [SubtitleCue] {
         switch source {
         case .file(let file): return try CaptionFile.load(file, interrupt: interrupt, isCancelled: isCancelled)
         case .channel(let channel):
-            return try CaptionReader.read(url: url, channel: channel, to: end, interrupt: interrupt, wholeOnly: true, progress: progress, isCancelled: isCancelled).cues
+            return try CaptionReader.read(url: url, channel: channel, to: end, interrupt: interrupt, wholeOnly: true, stream: stream, progress: progress, isCancelled: isCancelled).cues
         }
     }
 
@@ -109,10 +109,10 @@ enum CaptionExport {
 
     /// Reads and writes the result to `target` (the name's ending picks SubRip or WebVTT unless `format` is given). Returns the number of entries written.
     @discardableResult
-    static func export(url: URL, source: Source, to target: URL, format: Format? = nil, styled: Bool = false, clip: (from: Double, to: Double?)? = nil,
+    static func export(url: URL, source: Source, to target: URL, format: Format? = nil, styled: Bool = false, clip: (from: Double, to: Double?)? = nil, stream: Int? = nil,
                        interrupt: IOInterruptToken? = nil, progress: ((Double) -> Void)? = nil, isCancelled: () -> Bool = { false }) throws -> Int {
         try ExportTarget.refuseFolder(target)
-        var cues = try collect(url: url, source: source, to: clip?.to ?? .infinity, interrupt: interrupt, progress: progress, isCancelled: isCancelled)
+        var cues = try collect(url: url, source: source, to: clip?.to ?? .infinity, stream: stream, interrupt: interrupt, progress: progress, isCancelled: isCancelled)
         if let clip { cues = clipped(cues, from: clip.from, to: clip.to) }
         if isCancelled() { throw CancellationError() }
         let list = entries(from: cues)

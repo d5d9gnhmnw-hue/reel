@@ -11,13 +11,13 @@ struct MediaInfoView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(model.title).font(.title3.weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
+                Text(model.title).foregroundStyle(.hdrPrimary).font(.title3.weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
                 Spacer()
                 MediaInfoActions(model: model, details: details, showsEditor: $showsEditor)
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
             .padding()
-            Divider()
+            Divider().hdrControl()
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let info = model.info {
@@ -109,7 +109,7 @@ struct MediaInfoView: View {
                             }
                         }
                     } else {
-                        Text("No media loaded").foregroundStyle(.secondary)
+                        Text("No media loaded").foregroundStyle(.hdrSecondary)
                     }
                 }
                 .padding()
@@ -125,7 +125,7 @@ struct MediaInfoView: View {
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(title).foregroundStyle(.hdrPrimary).font(.headline).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 4) { content() }
                 .padding(10)
                 .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -143,8 +143,8 @@ struct MediaInfoView: View {
 
     private func rowContent(_ label: String, _ value: String) -> some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary).frame(width: 110, alignment: .trailing)
-            Text(value).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(label).foregroundStyle(.hdrSecondary).frame(width: 110, alignment: .trailing)
+            Text(value).foregroundStyle(.hdrPrimary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
         .font(.callout)
         .accessibilityElement(children: .combine)

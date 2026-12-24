@@ -103,8 +103,6 @@ final class BugHunt19WorkspaceHubTests: BugHunt19Case {
 // MARK: - 1. Interface HDR
 
 final class BugHunt19HDRTests: BugHunt19Case {
-    private func quiet() -> ReelA11y { ReelA11y() }
-
     /// The four-segment picker at the Settings window's real width: the same size at every text size, every label fits its segment.
     func testPickerKeepsItsSizeAndNoLabelIsCut() throws {
         var frames: [CGRect] = []
@@ -135,30 +133,12 @@ final class BugHunt19HDRTests: BugHunt19Case {
         XCTAssertEqual(Set(frames.map { $0.width }).count, 1, "the picker changed size with the text size: \(frames)")
     }
 
-    /// Every level against every system setting: Off stays off, Subtle and Bright turn off for each of the four, Maximum stays on.
-    func testSystemSettingsPerLevel() {
-        let conditions: [(String, ReelA11y, Bool)] = [
-            ("none", quiet(), false),
-            ("Reduce Motion", ReelA11y(reduceMotion: true), false),
-            ("Reduce Transparency", ReelA11y(reduceTransparency: true), false),
-            ("Increase Contrast", ReelA11y(increaseContrast: true), false),
-            ("Low Power Mode", quiet(), true),
-            ("all four", ReelA11y(reduceMotion: true, reduceTransparency: true, increaseContrast: true), true),
-        ]
+    /// Every level on a display with and without HDR: only Off and the display decide. (Until 1.0.8 four system settings also switched Subtle and
+    /// Bright off; the owner wants the chosen level at all times.)
+    func testEachLevelDependsOnTheDisplayOnly() {
         for strength in InterfaceHDRStrength.allCases {
-            for (name, a11y, lowPower) in conditions {
-                let hdr = HDRInterface.resolve(strength: strength, displayHeadroom: 8, a11y: a11y, lowPowerMode: lowPower)
-                let calm = name == "none"
-                let expected: Bool
-                switch strength {
-                case .off: expected = false
-                case .subtle, .bright: expected = calm
-                case .maximum: expected = true
-                }
-                XCTAssertEqual(hdr.isActive, expected, "\(strength) with \(name)")
-                // With no HDR headroom nothing is ever on.
-                XCTAssertFalse(HDRInterface.resolve(strength: strength, displayHeadroom: 1, a11y: a11y, lowPowerMode: lowPower).isActive, "\(strength) on an SDR display with \(name)")
-            }
+            XCTAssertEqual(HDRInterface.resolve(strength: strength, displayHeadroom: 8).isActive, strength != .off, "\(strength)")
+            XCTAssertFalse(HDRInterface.resolve(strength: strength, displayHeadroom: 1).isActive, "\(strength) on an SDR display")
         }
     }
 
@@ -175,7 +155,7 @@ final class BugHunt19HDRTests: BugHunt19Case {
         }
     }
 
-    /// A window moved from a simulated HDR screen to an SDR one drops its interface and gives the layer back; moving it back raises it again.
+    /// A window moved from a simulated HDR screen to an SDR one drops its request; moving it back brings it again.
     func testWindowMovedBetweenHDRAndSDRScreens() throws {
         let saved = Preferences.shared.interfaceHDR
         Preferences.shared.interfaceHDR = .maximum
@@ -189,20 +169,20 @@ final class BugHunt19HDRTests: BugHunt19Case {
         let host = NSHostingView(rootView: Color.black.reelHDREnvironment())
         window.contentView = host
         defer { window.close() }
-        let layer = try XCTUnwrap(host.layer)
-        let original = layer.preferredDynamicRange
-        spin(1) { layer.preferredDynamicRange == .high }
-        XCTAssertEqual(layer.preferredDynamicRange, .high, "on the HDR screen the window asks for extended range")
+        window.orderFrontRegardless()
+        // The window asks through a layer of its own (until 1.0.8 it asked of the content view's layer, which did nothing).
+        spin(5) { !HDR1Light.living(in: window).isEmpty }
+        XCTAssertFalse(HDR1Light.living(in: window).isEmpty, "on the HDR screen the window asks for extended range")
         // The window moves to an SDR screen.
         HDRInterface.simulatedHeadroom = 1
         NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
-        spin(1) { layer.preferredDynamicRange == original }
-        XCTAssertEqual(layer.preferredDynamicRange, original, "on the SDR screen the layer goes back to what the system made it")
+        spin(5) { HDR1Light.requests(in: window).isEmpty }
+        XCTAssertTrue(HDR1Light.requests(in: window).isEmpty, "on the SDR screen the request is gone")
         // And back.
         HDRInterface.simulatedHeadroom = 8
         NotificationCenter.default.post(name: NSWindow.didChangeScreenNotification, object: window)
-        spin(1) { layer.preferredDynamicRange == .high }
-        XCTAssertEqual(layer.preferredDynamicRange, .high)
+        spin(5) { !HDR1Light.living(in: window).isEmpty }
+        XCTAssertFalse(HDR1Light.living(in: window).isEmpty)
     }
 
     // MARK: The display watcher's timer

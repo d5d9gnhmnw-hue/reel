@@ -18,12 +18,7 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDrive
     @ObservationIgnored var busy = UpdateBusy()
     @ObservationIgnored var isPlaying: () -> Bool = { false }
     /// The alert for a postponed install. Replaced in tests.
-    @ObservationIgnored var tell: (String) -> Void = { text in
-        let alert = NSAlert()
-        alert.messageText = "The update is ready."
-        alert.informativeText = text
-        alert.runModal()
-    }
+    @ObservationIgnored var tell: (String) -> Void = { ReelAlert.tell("The update is ready.", $0) }
 
     /// A short message over the picture of the front window; false when it cannot be seen now. Replaced by the player and in tests.
     @ObservationIgnored var announce: (String) -> Bool = { _ in false }
@@ -32,12 +27,7 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDrive
     @ObservationIgnored private var announcing: Task<Void, Never>?
     @ObservationIgnored private var didSayWhere = false
     /// The alert for a copy that runs from a place where it cannot update itself. Replaced in tests.
-    @ObservationIgnored var tellPlace: (_ title: String, _ text: String) -> Void = { title, text in
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = text
-        alert.runModal()
-    }
+    @ObservationIgnored var tellPlace: (_ title: String, _ text: String) -> Void = { ReelAlert.tell($0, $1) }
 
     /// Takes Sparkle's window away. Replaced in tests.
     @ObservationIgnored var closeUpdateWindow: (UpdateController) -> Void = { $0.driver?.dismissUpdateInstallation() }

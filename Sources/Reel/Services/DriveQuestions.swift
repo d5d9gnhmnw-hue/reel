@@ -194,6 +194,8 @@ struct FileLook: Sendable {
     var fingerprint: String?
     /// A .cue file that names files beside it.
     var cue: Cue?
+    /// The file's name, size and number on its volume (nil for a folder or a disc).
+    var identity: FileIdentity?
 
     struct Cue: Sendable {
         var sheet: CueSheet
@@ -219,6 +221,7 @@ struct FileLook: Sendable {
         look.url = MediaTypes.resolvingAlias(requested).ownAddress
         if cues, let cue = cue(look.url) { look.cue = cue; return look }
         look.disc = DiscDetector.detect(look.url)
+        if look.disc == nil { look.identity = FileIdentity.of(look.url) }
         look.fingerprint = look.disc.flatMap { DiscFingerprint.of($0.root) }
         return look
     }

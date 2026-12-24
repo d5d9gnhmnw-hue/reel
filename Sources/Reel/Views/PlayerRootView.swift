@@ -184,31 +184,31 @@ private struct PlayerRootContent: View {
             } isTargeted: { isTargeted = $0 }
             // One sheet can hand over to another (Find Subtitles Online to Sync): the flag follows whether any of them is up.
             .onChange(of: model.anySheetShown) { _, showing in model.isPresentingSheet = showing }
-            .sheet(isPresented: $model.showsMediaInfo) {
+            .hdrSheet(isPresented: $model.showsMediaInfo) {
                 MediaInfoView(model: model)
             }
-            .sheet(isPresented: $model.showsGenerateSheet) {
+            .hdrSheet(isPresented: $model.showsGenerateSheet) {
                 GenerateSubtitlesSheet(model: model)
             }
-            .sheet(isPresented: $model.showsTranslateSheet) {
+            .hdrSheet(isPresented: $model.showsTranslateSheet) {
                 TranslateSubtitlesSheet(model: model)
             }
-            .sheet(isPresented: $model.showsSyncSheet) {
+            .hdrSheet(isPresented: $model.showsSyncSheet) {
                 SyncSubtitlesSheet(model: model)
             }
-            .sheet(isPresented: $model.showsOnlineSearch) {
+            .hdrSheet(isPresented: $model.showsOnlineSearch) {
                 SubtitleSearchSheet(model: model)
             }
-            .sheet(isPresented: $model.showsGoToTime) {
+            .hdrSheet(isPresented: $model.showsGoToTime) {
                 GoToTimeSheet(model: model)
             }
-            .sheet(isPresented: $model.showsCaptureSheet) {
+            .hdrSheet(isPresented: $model.showsCaptureSheet) {
                 CaptureDeviceSheet(model: model)
             }
-            .sheet(isPresented: $model.showsStreamSheet) {
+            .hdrSheet(isPresented: $model.showsStreamSheet) {
                 StreamToNetworkSheet(model: model)
             }
-            .sheet(isPresented: $model.showsBookmarkName) {
+            .hdrSheet(isPresented: $model.showsBookmarkName) {
                 BookmarkNameSheet(model: model)
             }
         }
@@ -366,7 +366,7 @@ struct DropTargetOverlay: View {
             .strokeBorder(.hdr(.accentColor), lineWidth: 3)
             .padding(8)
             .overlay {
-                Label("Drop to play", systemImage: "arrow.down.circle.fill")
+                Label { Text("Drop to play") } icon: { Image(systemName: "arrow.down.circle.fill").hdrSymbol().accessibilityHidden(true) }
                     .font(.title2.weight(.semibold))
                     .foregroundStyle(.hdrPrimary)
                     .padding(16)
@@ -420,7 +420,7 @@ struct FailureCard: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: "exclamationmark.triangle.fill").hdrSymbol()
                 .font(.system(size: 30))
                 .foregroundStyle(.hdr(.yellow))
                 .accessibilityHidden(true)
@@ -446,7 +446,7 @@ struct FailureCard: View {
                     Button("Open Another…") { WindowManager.shared.showOpenPanel() }
                 }
             }
-            .buttonStyle(.glass)
+            .buttonStyle(.hdrGlass)
             .padding(.top, 4)
         }
         .foregroundStyle(.hdrPrimary)

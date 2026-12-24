@@ -11,6 +11,15 @@ extension PlayerModel {
 
     var fileTurnsClockwise: Int { Self.fileTurnsClockwise(of: info) }
 
+    /// The program of a broadcast, or the quality of a list, that the window shows: what Record, Convert and Export Clip keep.
+    var shownProgram: ShownProgram? {
+        guard let info else { return nil }
+        if info.programs.count > 1 { return selectedProgram.map { ShownProgram(program: $0) } }
+        let playing = (engine as? HybridEngine)?.currentVideoStreamIndex
+        guard let picture = info.videoStreams.first(where: { $0.index == playing }) ?? info.primaryVideo, picture.variantBitrate > 0 else { return nil }
+        return ShownProgram(bandwidth: picture.variantBitrate, width: picture.width, height: picture.height)
+    }
+
     /// How far the file's own rotation flag turns the stored picture, in clockwise quarter turns (the flag is counterclockwise degrees).
     static func fileTurnsClockwise(of info: MediaInfo?) -> Int {
         let rotation = info?.primaryVideo?.rotation ?? 0
@@ -71,6 +80,7 @@ extension PlayerModel {
 
     func convertContext(mode: ConvertSheetModel.Mode) -> ConvertSheetModel.Context {
         var c = ConvertSheetModel.Context()
+        c.program = shownProgram
         c.audioStreamIndex = sourceStreamIndex(forTrackID: selectedAudioTrackID, audio: true)
         c.subtitleStreamIndex = sourceStreamIndex(forTrackID: selectedSubtitleTrackID, audio: false)
         c.loopStart = abLoop.isActive ? abLoop.a : nil

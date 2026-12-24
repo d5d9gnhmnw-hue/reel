@@ -11,7 +11,7 @@ struct ConversionsView: View {
         VStack(spacing: 0) {
             if queue.jobs.isEmpty {
                 VStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    Image(systemName: "arrow.triangle.2.circlepath").hdrSymbol()
                         .font(.system(size: 28))
                         .foregroundStyle(.hdrWhite(0.5))
                         .accessibilityHidden(true)
@@ -83,6 +83,7 @@ struct ConversionRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 ProgressView(value: job.state == .finished ? 1 : job.progress.fraction)
+                    .hdrControl()
                     .progressViewStyle(.linear)
                     .tint(tint)
                     .opacity(job.state == .waiting || job.state.isFinal && job.state != .finished ? 0.35 : 1)
@@ -111,7 +112,7 @@ struct ConversionRow: View {
                 Button {
                     queue.remove(job)
                 } label: {
-                    Image(systemName: "xmark")
+                    Image(systemName: "xmark").hdrSymbol()
                 }
                 .frame(width: 30)
                 .disabled(!job.state.isFinal)
@@ -124,7 +125,7 @@ struct ConversionRow: View {
         .frame(height: 78)
     }
 
-    private var tint: Color { job.state == .finished ? .green : (job.state.isFinal ? .orange : .accentColor) }
+    private var tint: Color { job.state == .finished ? .green : (job.state.isFinal ? .orange : .accentColor) }   // HDR-exempt: the tint of the progress bar, raised with it
 
     private var statusColor: some ShapeStyle {
         switch job.state {

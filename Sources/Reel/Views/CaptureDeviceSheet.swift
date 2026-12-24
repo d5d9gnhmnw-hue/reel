@@ -182,6 +182,7 @@ struct CaptureDeviceSheet: View {
             Picker("Source", selection: $state.kind) {
                 ForEach(LiveSourceKind.allCases) { Text($0.label).tag($0) }
             }
+            .hdrControl()
             .pickerStyle(.segmented)
             .labelsHidden()
             .accessibilityLabel("Kind of source")
@@ -194,7 +195,7 @@ struct CaptureDeviceSheet: View {
             }
             .frame(width: 440, height: 138, alignment: .topLeading)
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: state.messageIsProblem ? "exclamationmark.triangle.fill" : "info.circle")
+                Image(systemName: state.messageIsProblem ? "exclamationmark.triangle.fill" : "info.circle").hdrSymbol()
                     .foregroundStyle(state.messageIsProblem ? .hdr(Color.orange) : .hdrWhite(0.6))
                     .accessibilityHidden(true)
                 Text(state.message)
@@ -253,6 +254,7 @@ struct CaptureDeviceSheet: View {
                 Picker("Camera", selection: Binding(get: { state.cameraID }, set: { state.selectCamera($0) })) {
                     ForEach(state.cameras) { Text($0.isExternal ? "\($0.name) (external)" : $0.name).tag($0.id) }
                 }
+                .hdrControl()
                 .labelsHidden().frame(width: 320, alignment: .leading)
                 .accessibilityLabel("Camera")
             }
@@ -261,11 +263,13 @@ struct CaptureDeviceSheet: View {
                 Picker("Size", selection: Binding(get: { state.formatID }, set: { state.selectFormat($0) })) {
                     ForEach(state.formats) { Text($0.label).tag($0.id) }
                 }
+                .hdrControl()
                 .labelsHidden().frame(width: 170, alignment: .leading)
                 .accessibilityLabel("Picture size")
                 Picker("Frame rate", selection: $state.frameRate) {
                     ForEach(state.rates, id: \.self) { Text(LiveFormatList.rateLabel($0)).tag($0) }
                 }
+                .hdrControl()
                 .labelsHidden().frame(width: 140, alignment: .leading)
                 .accessibilityLabel("Frame rate")
             }
@@ -275,6 +279,7 @@ struct CaptureDeviceSheet: View {
                     Text("None").tag(CaptureSheetState.noSound)
                     ForEach(state.microphones) { Text($0.name).tag($0.id) }
                 }
+                .hdrControl()
                 .labelsHidden().frame(width: 320, alignment: .leading)
                 .accessibilityLabel("Sound with the picture")
             }
@@ -290,6 +295,7 @@ struct CaptureDeviceSheet: View {
                 Picker("Microphone", selection: $state.microphoneID) {
                     ForEach(state.microphones) { Text($0.isExternal ? "\($0.name) (external)" : $0.name).tag($0.id) }
                 }
+                .hdrControl()
                 .labelsHidden().frame(width: 320, alignment: .leading)
                 .accessibilityLabel("Microphone")
             }
@@ -320,6 +326,7 @@ struct CaptureDeviceSheet: View {
             Picker("Frame rate", selection: $state.screenRate) {
                 ForEach(CaptureSheetState.screenRates, id: \.self) { Text(LiveFormatList.rateLabel($0)).tag($0) }
             }
+            .hdrControl()
             .labelsHidden().frame(width: 140, alignment: .leading)
             .accessibilityLabel("Frame rate")
         }
@@ -331,7 +338,7 @@ struct CaptureDeviceSheet: View {
 
     private func emptyState(_ symbol: String, _ text: String) -> some View {
         VStack(spacing: 8) {
-            Image(systemName: symbol).font(.system(size: 28, weight: .light)).foregroundStyle(.hdrWhite(0.5)).accessibilityHidden(true)
+            Image(systemName: symbol).hdrSymbol().font(.system(size: 28, weight: .light)).foregroundStyle(.hdrWhite(0.5)).accessibilityHidden(true)
             Text(text).foregroundStyle(.hdrWhite(0.7))
         }
         .frame(width: 440, height: 110)

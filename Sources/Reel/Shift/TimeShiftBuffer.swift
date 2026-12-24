@@ -23,8 +23,9 @@ final class TimeShiftSettings: @unchecked Sendable {
     }
 
     /// The disk the buffer may take: a quarter of what is free, between 256 MB and 2 GB.
-    /// What the volume holding `url` has free; nil when it cannot be asked. Tests replace it.
-    nonisolated(unsafe) static var freeSpace: (URL) -> Int64? = { (try? $0.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage }
+    /// What the volume holding `url` really has free; nil when it cannot be asked. Tests replace it. (Not what macOS could free up besides: a service
+    /// answers that, which can take ten seconds during a backup.)
+    nonisolated(unsafe) static var freeSpace: (URL) -> Int64? = { (try? $0.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity.map(Int64.init) }
 
     static func byteCap(freeBytes: Int64? = nil) -> Int64 {
         // Before the first stream the buffer's folder does not exist yet: then the folder it will be made in is asked.

@@ -75,13 +75,31 @@ extension PlayerModel {
     // MARK: Shuffle whole albums
 
     /// With Shuffle on and Shuffle Whole Albums chosen, the queue plays whole albums in track order, albums in random order.
+    /// Every song is opened for its tags, so that happens in its drive's line: a share that takes its time or is gone never holds the window, and
+    /// the order arrives when the tags have (the queue is shuffled by song until then).
     func applyAlbumShuffle() {
         guard MusicPreferences.shared.shuffleByAlbum, playlist.isShuffled, playlist.count > 1, MusicOrder.isAllAudio(playlist.items), playlist.count <= MusicOrder.maxFiles else { return }
-        let rest = playlist.shuffleQueue
-        let deadline = Date().addingTimeInterval(MusicOrder.timeLimit)
-        var generator = SystemRandomNumberGenerator()
-        let ordered = MusicOrder.albumShuffled(rest, tags: { Date() < deadline ? MusicOrder.tags(of: $0) : nil }, using: &generator)
-        playlist.replaceShuffleQueue(ordered)
+        let items = playlist.items, rest = playlist.shuffleQueue
+        guard let first = rest.first else { return }
+        let answer = DriveQuestions.ask(about: first.path) { () -> [URL] in
+            let deadline = Date().addingTimeInterval(MusicOrder.timeLimit)
+            var generator = SystemRandomNumberGenerator()
+            return MusicOrder.albumShuffled(rest, tags: { url in
+                guard Date() < deadline else { return nil }
+                DriveQuestions.looking(at: url)
+                return MusicOrder.tags(of: url)
+            }, using: &generator)
+        }
+        if let ordered = answer.now() {
+            playlist.replaceShuffleQueue(ordered)
+            return
+        }
+        Task { [weak self] in
+            guard let ordered = await answer.later(within: DriveQuestions.limit), let self else { return }
+            // Still the same list, shuffled, with nothing to play that the order does not know.
+            guard MusicPreferences.shared.shuffleByAlbum, self.playlist.isShuffled, self.playlist.items == items, Set(self.playlist.shuffleQueue).isSubset(of: rest) else { return }
+            self.playlist.replaceShuffleQueue(ordered)
+        }
     }
 
     /// With Repeat All and Shuffle on, a finished round starts the next one: the queue is empty when the last song of a round ends. The new round is

@@ -14,8 +14,13 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 - Automatic engine choice per file; Settings ▸ Video can force one. If AVFoundation refuses a file, cannot show its picture, plays none of its sound or cannot offer every language in it, Reel goes on with the extended engine, at the same place.
 - Native engine: MP4, MOV, M4V and friends through AVPlayer (HDR, Dolby Vision, AirPlay, system subtitles). Extended engine: MKV, AVI, WebM, MPEG-TS, FLV, WMV, OGV, RM, MXF and more, with VideoToolbox decode for H.264, HEVC, VP9, ProRes and AV1 where the Mac has the hardware, and software decode for the rest.
 - Playback Statistics (View ▸ Show Playback Statistics, ⌘1): engine, codec, decode path (hardware or software), delivered, dropped and late frames for both engines (native: counted by a frame meter only while the statistics are being read and the file is playing, dropped checked against the file's picture times and left out where they cannot tell, such as above 100 pictures a second, with pictures the meter could not watch counted apart as not checked; extended: the system renderer), audio underruns (extended; silence that is in the file does not count), audio path, queues, app and system CPU, GPU, memory, thermal state, plus rows for whatever is active (network, rewind buffer, disc, captions, conversion, streaming, projection, music).
-- Resume where playback stopped, remembered audio and subtitle choices per video, series memory (choices carry to the next episode in a folder), window size and position memory.
+- Sleep: a film stands at its place after the Mac wakes and Play goes on; music plays on, and a window that records, streams or casts carries on as before.
+- Headphones: when the Bluetooth or headphone-jack device that is playing disconnects and the sound would move to the Mac's speakers, playback pauses and says why. Choosing another output does not pause.
+- Screen lock: Settings ▸ Window and Controls ▸ Pause when the screen locks (off at first) pauses a film when the screen locks or is put to sleep or another user takes over. Music, and a window that records, streams, casts or plays to AirPlay, go on.
+- Renamed and moved films keep their place, track choices and Library marks: a film renamed or moved on the same disk, or one with the same name and size on another disk or a share (when only one fits; a copy takes the place once; DVD parts are never matched by name).
+- Resume where playback stopped (a song starts at its beginning; audiobooks, podcasts and long recordings keep their place), remembered audio and subtitle choices per video, series memory (choices carry to the next episode in a folder), window size and position memory.
 - Continue Watching cards on the welcome screen; Open Recent; Dock recents.
+- The welcome screen has Open…, Open URL… and Library.
 - Chapters on the timeline, hover thumbnails, frame stepping, speed 0.25x to 4x with pitch correction, loop, volume to 200%.
 - Media keys and Now Playing (Control Center, AirPods).
 
@@ -28,7 +33,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 | Item | Shortcut | What it does |
 | --- | --- | --- |
 | New Window | ⌘N | Another player window. |
-| Open… | ⌘O | Files, playlists, CUE sheets and disc images. A folder of videos or songs opens as one list when dropped on a window or the Dock icon; a disc folder opens with Open Disc…. |
+| Open… | ⌘O | Files, playlists, CUE sheets, disc images and whole folders, such as a season. A folder of videos or songs opens as one list, chosen here or dropped on a window or the Dock icon; folders and files chosen together make one list; a disc folder opens as a disc. |
 | Open URL… | ⇧⌘O | HTTP(S), HLS, internet radio, RTSP, FTP, RTMP, UDP/multicast, SDP; keeps 20 recent addresses (tokens in the Keychain); sign-in sheet; Record in Background button. |
 | Open Disc… | none | DVD-Video and Blu-ray (unencrypted only) from a folder, ISO or drive; Audio CD; Video CD and Super Video CD. Open Other ▸ Recent Discs remembers where you stopped. |
 | Open Recent ▸ | none | The files you opened lately. |
@@ -91,7 +96,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 ## Subtitles menu
 
-- Off, Next Subtitle Track (S), Load Subtitle File…, Second Subtitle Track (shown at the top or above the main subtitles), Subtitle Delay: Earlier (Z), Later (X), Reset (⇧Z).
+- Off, Next Subtitle Track (S), Load Subtitle File…, Second Subtitle Track (shown at the top or above the main subtitles), Subtitle Delay: Earlier (Z), Later (X), Reset (⇧Z). Larger (⌥=), Smaller (⌥-) and Default Size (⌥0): the same setting as Settings ▸ Subtitle Style; off for picture subtitles and for built-in subtitles that AVFoundation draws.
 - Text and bitmap tracks in the extended engine (SRT, ASS, WebVTT, mov_text, PGS, VobSub, DVB); closed captions CEA-608 (CC1 to CC4, text T1 to T4) and CEA-708 (each service listed with its language) from H.264, HEVC, MPEG-2, AV1, H.266 and DVD recordings, and SCC and MCC files; Teletext level 1 (Latin) subtitle pages decoded by Reel.
 - Text Encoding: Automatic detection and a list of about 30 encodings.
 - Generate Subtitles… (on-device speech to text), Translate Subtitles… (Apple's Translation framework), Sync Subtitles to Sound… (on-device word matching), each with Save As… and Remove; Export Captions… (SRT or WebVTT, background with Cancel).
@@ -110,7 +115,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 ## Window, Library and Music
 
-- Window ▸ Library (⌃⌘L): folders you add, grid and list view with sortable columns, smart folders (Unwatched, In Progress, Recently Added, Videos, Music, 4K and Up and HDR, and your own rules), search, watched marks, drag to the playlist, Show in Finder, remove without touching the file, offline folders that come back with the disk, pause and stop of a scan. Discs stay one item.
+- Window ▸ Library (⌃⌘L): folders you add, grid and list view with sortable columns, smart folders (Unwatched, In Progress, Recently Added, Videos, Music, 4K and Up and HDR, and your own rules), search, watched marks (also by hand: Mark as Watched and Mark as Unwatched in the right-click menu, for one or many files), drag to the playlist, Show in Finder, remove without touching the file, offline folders that come back with the disk, pause and stop of a scan. Discs stay one item.
 - Music: songs get a Now Playing page (cover, tags, format line, lyrics from .lrc or tags), gapless and optional crossfade, CUE sheets as track lists, album order for a folder, Audiobooks remember their own speed, Audio CD as an album, Mini Player and Standard Music Window, volume leveling by song or album tag.
 - Window ▸ Minimize (⌘M), Zoom, Bring All to Front. Window ▸ Conversions shows progress, time left, speed, Cancel and Show in Finder for every conversion.
 
@@ -122,7 +127,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 A sidebar with four groups.
 
-- General: Playback (Resuming: resume, Continue Watching; Skipping: skip interval, intros and credits; Next Episode: auto-advance, queue next episodes, remember audio and subtitle choices, series memory; Discs: Open a DVD at); Window and Controls (remember size, several files as one playlist, pause when minimized, statistics, interface HDR brightness, controls hide delay); Gestures.
+- General: Playback (Resuming: resume, Continue Watching; Skipping: skip interval, intros and credits; Next Episode: auto-advance, queue next episodes, remember audio and subtitle choices, series memory; Discs: Open a DVD at); Window and Controls (remember size, several files as one playlist, pause when minimized, pause when the screen locks, statistics, interface HDR brightness, controls hide delay); Gestures.
 - Picture and Sound: Video (Video Adjustments for every video, forget saved adjustments; Decoding: engine, hardware decoding, macOS Dolby Vision decoder for MKV); Audio (stereo mode, equalizer, audio effects, downmix, Night Mode, Dialogue Boost, preferred audio language, normalize volume and target, volume leveling source, output device, Dolby Digital pass-through); Music (gapless, crossfade, shuffle whole albums, audiobook speed).
 - Subtitles: Subtitles (load matching files, preferred languages, forced-subtitle rule, closed-caption own style, look for captions in streams); Subtitle Style (text size, color, background, position; the second track's position, size and color); Online Subtitles (your OpenSubtitles API key, user name and password in the Keychain).
 - Files and Network: Convert and Record (recordings folder, live streams saved as, stop after, new file every, notification on finish); Network (buffering, reconnect, system proxy, rewind buffer, forget saved logins, clear stream history, updates in released copies).
@@ -131,7 +136,7 @@ A sidebar with four groups.
 
 - Convert presets: Keep Quality (container change only), Apple HEVC, Apple H.264, Smaller 1080p, Smaller 720p, ProRes, and audio only (AAC, Apple Lossless, FLAC, MP3, Opus, copy). VideoToolbox hardware encoders; HDR stays HDR for HEVC, tone-mapped for H.264.
 - Options: cut by A-B loop or typed times, choose sound and subtitle tracks, burn a subtitle in, language filter, deinterlace choice, rate limit, Video Adjustments applied, closed-caption sidecar when captions would be lost, verification after writing, pause and resume, notification when done.
-- Record: live streams are copied untouched to TS or MKV, network streams can stop after time or size and split into parts (a camera or screen: the time limit only), record in the background, record from 30 seconds ago.
+- Record: live streams are copied untouched to TS or MKV (of several programs or qualities only the one shown), network streams can stop after time or size and split into parts (a camera or screen: the time limit only), record in the background, record from 30 seconds ago.
 - Stream to Network and Cast reuse the same encoder reports; the statistics panel shows the encoder (media engine or CPU).
 
 ## Command-line options

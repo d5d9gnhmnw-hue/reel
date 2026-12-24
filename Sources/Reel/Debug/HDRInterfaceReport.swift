@@ -28,7 +28,6 @@ enum HDRInterfaceProbe {
             // solid look (the Reduce Transparency one); the marks drawn on them are the same.
             .environment(\.reelA11y, ReelA11y(reduceTransparency: true))
             .environment(\.hdrInterface, hdr)
-            .environment(\.hdrSettled, true)
             .frame(width: size.width, height: size.height)
             .background(Color.black)
         let renderer = ImageRenderer(content: content)
@@ -80,28 +79,31 @@ enum HDRInterfaceProbe {
 /// `--hdr-ui-report`: what the interface's HDR highlights ask for, on this screen and on a simulated 8× screen.
 @MainActor
 enum HDRInterfaceReport {
-    static let mechanism = "SwiftUI Color(.sRGBLinear) with components above 1.0 (extended range); window layer preferredDynamicRange .high while on"
+    static let mechanism = "SwiftUI Color(.sRGBLinear) with components above 1.0 (extended range); every window holds a small Metal layer that asks the display for extended range while on"
     static let simulatedHeadroom = 8.0
 
     static func text() -> String {
         let a11y = ReelA11y.current
-        let low = ProcessInfo.processInfo.isLowPowerModeEnabled
         let screen = EDR.display(of: NSScreen.main)
         var lines = [
             "Reel HDR interface report",
             "Setting now: \(Preferences.shared.interfaceHDR.label)",
             "Mechanism: \(mechanism)",
             "Video layers: unchanged (preferredDynamicRange stays \"\(videoRequest)\"; the interface never touches them)",
-            "Accessibility: reduce motion \(a11y.reduceMotion), reduce transparency \(a11y.reduceTransparency), increase contrast \(a11y.increaseContrast); Low Power Mode \(low)",
+            "Does not turn it down: reduce motion \(a11y.reduceMotion), reduce transparency \(a11y.reduceTransparency), increase contrast \(a11y.increaseContrast); Low Power Mode \(ProcessInfo.processInfo.isLowPowerModeEnabled)",
             "",
         ]
+        let windows = HDRWindowStatus.all
+        lines.append("Open windows")
+        lines += windows.isEmpty ? ["  none"] : windows.map { "  " + $0.line }
+        lines.append("")
         let scenarios: [(String, Double)] = [("This screen: \(screen.name.isEmpty ? "Display" : screen.name)", screen.potentialHeadroom),
                                              ("Simulated screen", simulatedHeadroom)]
         for (title, headroom) in scenarios {
             lines.append("\(title) · headroom \(String(format: "%.2f×", headroom))")
             for strength in [InterfaceHDRStrength.subtle, .bright, .maximum] {
-                let hdr = HDRInterface.resolve(strength: strength, displayHeadroom: headroom, a11y: a11y, lowPowerMode: low)
-                let why = HDRInterface.offReasons(strength: strength, displayHeadroom: headroom, a11y: a11y, lowPowerMode: low)
+                let hdr = HDRInterface.resolve(strength: strength, displayHeadroom: headroom)
+                let why = HDRInterface.offReasons(strength: strength, displayHeadroom: headroom)
                 lines.append("  \(strength.label): interface peak \(String(format: "%.2f×", hdr.peak)) SDR white" + (hdr.isActive ? "" : " (off: \(why.joined(separator: ", ")))"))
                 for element in HDRElement.allCases {
                     let requested = hdr.requestedPeak(for: element)
@@ -127,12 +129,14 @@ extension HDRInterfaceReport {
     /// Puts accents at the Bright peak in a real window (the same layer request the app makes) and reads the window back
     /// through ScreenCaptureKit. A display without headroom clamps the capture at SDR white; this says what came back.
     static func windowReadback() async -> [String] {
-        let hdr = HDRInterface(peak: InterfaceHDRStrength.bright.requestedPeak, level: 1)
+        let hdr = HDRInterface(peak: InterfaceHDRStrength.bright.requestedPeak)
         let swatch = Rectangle().fill(hdr.color(.timelineKnob)).environment(\.hdrInterface, hdr)
         let window = NSWindow(contentRect: NSRect(x: 80, y: 120, width: 240, height: 160), styleMask: [.titled], backing: .buffered, defer: false)
         window.backgroundColor = .black
         window.contentView = NSHostingView(rootView: swatch)
-        window.contentView?.layer?.preferredDynamicRange = .high
+        let request = HDRRequestView(frame: NSRect(x: 14, y: 14, width: HDRRequestView.side, height: HDRRequestView.side))
+        window.contentView?.addSubview(request)
+        request.ask(hdr.peak, step: .quiet)
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
         try? await Task.sleep(for: .seconds(1.0))

@@ -243,8 +243,12 @@ final class Stabilization1HandlerTests: Stabilization1Case {
         XCTAssertEqual(engine.currentTime, asleepAt, accuracy: 0.05, "the clock must stand still while asleep")
         engine.handleSystemDidWake()
         XCTAssertEqual(engine.currentTime, asleepAt, accuracy: 0.1)
+        spin(1.0)
+        XCTAssertFalse(engine.isPlaying, "a film stands after the wake")
+        XCTAssertEqual(engine.currentTime, asleepAt, accuracy: 0.1)
+        engine.play()
         spin(5) { engine.isPlaying && engine.currentTime > asleepAt + 1.0 }
-        XCTAssertTrue(engine.isPlaying, "playback should resume on wake")
+        XCTAssertTrue(engine.isPlaying, "Play should go on after the wake")
         XCTAssertEqual(engine.currentTime, asleepAt + 1.0, accuracy: 0.6)
         if let audio = engine.firstAudioTimestamp, let video = engine.firstFrameSpan { XCTAssertEqual(audio, video.start, accuracy: 0.1) }
         XCTAssertLessThanOrEqual(engine.statistics().lateFrames ?? 0, 2)
@@ -274,6 +278,9 @@ final class Stabilization1HandlerTests: Stabilization1Case {
         XCTAssertFalse(engine.isPlaying)
         let t = engine.currentTime
         NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: NSWorkspace.shared)
+        spin(0.5)
+        XCTAssertFalse(engine.isPlaying, "a film stands after the wake")
+        engine.play()
         spin(5) { engine.isPlaying && engine.currentTime > t + 0.5 }
         XCTAssertTrue(engine.isPlaying)
         XCTAssertGreaterThan(engine.currentTime, t + 0.4)
@@ -323,6 +330,8 @@ final class Stabilization1HandlerTests: Stabilization1Case {
             engine.handleSystemWillSleep()   // a second will-sleep must not overwrite the saved position
             spin(0.3)
             engine.handleSystemDidWake()
+            XCTAssertFalse(engine.isPlaying, "round \(round): a film stands after the wake")
+            engine.play()
             spin(5) { engine.isPlaying && engine.currentTime > t + 0.7 }
             XCTAssertTrue(engine.isPlaying, "round \(round)")
             XCTAssertGreaterThan(engine.currentTime, t + 0.6, "round \(round)")

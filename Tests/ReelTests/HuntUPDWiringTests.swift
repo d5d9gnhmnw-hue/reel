@@ -207,8 +207,8 @@ final class HuntUPDWiringTests: XCTestCase {
         XCTAssertFalse(controller.isPlaying())
     }
 
-    /// The Mac went to sleep over a playing film: it goes on after the wake.
-    func testAFilmThatGoesOnAfterSleepHoldsTheWindowBack() throws {
+    /// The Mac went to sleep over a playing film: it stands after the wake, so nothing holds the update window back.
+    func testAFilmThatStandsAfterSleepDoesNotHoldTheWindowBack() throws {
         try reelSkipUnless(Fixtures.available, "Homebrew ffmpeg needed")
         let url = try Fixtures.make("huntupd-sleep.mkv", ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"], seconds: 8)
         let model = model()
@@ -219,7 +219,7 @@ final class HuntUPDWiringTests: XCTestCase {
         spin(5) { !model.isPlaying }
         XCTAssertFalse(model.isPlaying)
         XCTAssertNotEqual(model.status, .loading)
-        XCTAssertTrue(controller.isPlaying())
+        XCTAssertFalse(controller.isPlaying())
     }
 
     func testAClosedWindowShowsAWaitingUpdateOnceAndOnlyWhenNothingRuns() {

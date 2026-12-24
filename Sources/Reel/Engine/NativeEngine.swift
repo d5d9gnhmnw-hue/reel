@@ -57,7 +57,11 @@ final class NativeEngine: NSObject, PlaybackEngine {
         }
     }
 
-    init(url: URL, info: MediaInfo?) {
+    /// Settings ▸ Engine is "Always native": a language the system player does not offer is no reason to leave it then.
+    private let alwaysNative: Bool
+
+    init(url: URL, info: MediaInfo?, alwaysNative: Bool = false) {
+        self.alwaysNative = alwaysNative
         self.url = url
         self.info = info
         asset = AVURLAsset(url: url)
@@ -351,7 +355,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         do {
             let (duration, audible, legible) = try await (asset.load(.duration), asset.loadMediaSelectionGroup(for: .audible), asset.loadMediaSelectionGroup(for: .legible))
             loadedDuration = duration.isNumeric ? duration.seconds : 0
-            if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info) {
+            if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info, everyLanguage: !alwaysNative) {
                 heardFromAsset(missing)
                 return
             }

@@ -172,7 +172,13 @@ final class GrowingFileTests: XCTestCase {
         let later = try XCTUnwrap(model.liveTimeline)
         XCTAssertGreaterThan(later.end, first.end + 2, "the length keeps growing with the file")
         XCTAssertEqual(model.duration, later.end, accuracy: 3, "the player's length follows")
-        XCTAssertTrue(model.engine?.sourceStatisticsRows.first?.value.contains("growing") == true)
+        // The row may say "no new data lately" while the writer has its turn to wait: then the next data is waited for. ("Stopped growing" counts only if it
+        // says so at once, as before; waiting for it would pass whatever the row says while the file grows. "Cut shorter" stays, and fails here: that is what
+        // this test met on a busy Mac, see HuntT9OvertakenTests.)
+        func row() -> String { model.engine?.sourceStatisticsRows.first?.value ?? "no row" }
+        let atOnce = row()
+        if !atOnce.contains("growing") { spin(10) { row().contains("still growing") } }
+        XCTAssertTrue(atOnce.contains("growing") || row().contains("still growing"), "\(atOnce), then \(row())")
         model.goToLive()
         spin(5)
         XCTAssertGreaterThan(model.displayTime, (model.liveTimeline?.end ?? 0) - 6, "Go to End lands near the end of what is written")

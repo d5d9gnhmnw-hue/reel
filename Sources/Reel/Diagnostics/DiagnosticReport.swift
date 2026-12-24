@@ -45,6 +45,7 @@ enum DiagnosticReport {
         Setting(name: "Preferred audio language") { $0.preferredAudioLanguage.isEmpty ? "system" : $0.preferredAudioLanguage },
         Setting(name: "Preferred subtitle language") { $0.preferredSubtitleLanguage.isEmpty ? "system" : $0.preferredSubtitleLanguage },
         Setting(name: "Pause when minimized") { $0.pauseWhenMinimized ? "on" : "off" },
+        Setting(name: "Pause when the screen locks") { $0.pauseWhenScreenLocks ? "on" : "off" },
         Setting(name: "Float on top") { $0.floatOnTop ? "on" : "off" },
         Setting(name: "Show statistics") { $0.showStatistics ? "on" : "off" },
         Setting(name: "Interface HDR") { $0.interfaceHDR.rawValue },
@@ -82,6 +83,7 @@ enum DiagnosticReport {
             let hdr = d.isHDRCapable ? "HDR up to \(HDRStatus.times(d.potentialHeadroom)) SDR white" : "SDR"
             lines.append("    \(i + 1). \(Int(screen.frame.width))×\(Int(screen.frame.height)) @\(Int(screen.backingScaleFactor))x, \(screen.maximumFramesPerSecond) Hz, \(hdr)")
         }
+        lines += interfaceHDR()
         lines.append("")
         lines.append("Playback")
         if let model, model.hasMedia {
@@ -110,6 +112,12 @@ enum DiagnosticReport {
         lines.append("Log: \(counts.joined(separator: ", ")) in the last \(all.count) messages")
         lines.append("No file names, folders or web addresses are included in this report.")
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// What Interface HDR asks for and gets, window by window (kinds of windows only, no titles of videos).
+    static func interfaceHDR() -> [String] {
+        let windows = HDRWindowStatus.all
+        return ["  Interface HDR: \(Preferences.shared.interfaceHDR.label)" + (windows.isEmpty ? " · no window is open" : "")] + windows.map { "    " + $0.line }
     }
 
     static func copyToPasteboard(model: PlayerModel?) {

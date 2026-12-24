@@ -45,10 +45,10 @@ struct AirPlayPickerButton: NSViewRepresentable {
     func makeNSView(context: Context) -> ReelRoutePickerView {
         let view = ReelRoutePickerView(frame: NSRect(x: 0, y: 0, width: 34, height: 34))
         view.isRoutePickerButtonBordered = false
-        view.setRoutePickerButtonColor(NSColor.white.withAlphaComponent(0.85), for: .normal)
-        view.setRoutePickerButtonColor(NSColor.white, for: .normalHighlighted)
-        view.setRoutePickerButtonColor(NSColor.controlAccentColor, for: .active)
-        view.setRoutePickerButtonColor(NSColor.controlAccentColor, for: .activeHighlighted)
+        view.setRoutePickerButtonColor(NSColor.white.withAlphaComponent(0.85), for: .normal)   // HDR-exempt: raised with the button
+        view.setRoutePickerButtonColor(NSColor.white, for: .normalHighlighted)   // HDR-exempt: raised with the button
+        view.setRoutePickerButtonColor(NSColor.controlAccentColor, for: .active)   // HDR-exempt: raised with the button
+        view.setRoutePickerButtonColor(NSColor.controlAccentColor, for: .activeHighlighted)   // HDR-exempt: raised with the button
         view.player = player
         return view
     }
@@ -64,6 +64,7 @@ struct AirPlayBarButton: View {
 
     var body: some View {
         AirPlayPickerButton(player: (model.engine as? NativeEngine)?.player)
+            .hdrControl()
             .frame(width: 34, height: 34)
             .help(AirPlayActions.buttonHelp(for: model))
             .accessibilityLabel("AirPlay")

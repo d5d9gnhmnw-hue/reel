@@ -76,6 +76,7 @@ struct ConvertSheet: View {
                         Text(size.isEmpty ? preset.title : "\(preset.title) — \(size)").tag(preset)
                     }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 440, alignment: .leading)
                 .accessibilityLabel("Format")
@@ -96,6 +97,7 @@ struct ConvertSheet: View {
                 Picker("File type", selection: $model.container) {
                     ForEach(OutputContainer.videoChoices) { Text($0.title).tag($0) }
                 }
+                .hdrControl()
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 330)
@@ -107,6 +109,7 @@ struct ConvertSheet: View {
                 Text("Quality").frame(width: Self.labelWidth, alignment: .leading).foregroundStyle(.hdrWhite(0.85))
                 Text("Smaller").font(.callout).foregroundStyle(.hdrWhite(0.7)).frame(width: 50, alignment: .trailing)
                 Slider(value: $model.quality, in: 0...1)
+                    .hdrControl()
                     .frame(width: 260)
                     .disabled(!model.preset.usesQualitySlider)
                     .accessibilityLabel("Quality")
@@ -119,6 +122,7 @@ struct ConvertSheet: View {
                 Picker("Largest picture height", selection: $model.maxHeight) {
                     ForEach(ConvertSheetModel.heightChoices, id: \.self) { h in Text(h == 0 ? "Same as the original" : "At most \(h)p").tag(h) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 190, alignment: .leading)
                 .disabled(!model.preset.reencodesVideo || model.preset.maxHeight != nil)
@@ -127,6 +131,7 @@ struct ConvertSheet: View {
                 Picker("Most pictures a second", selection: $model.maxFrameRate) {
                     ForEach(ConvertSheetModel.frameRateChoices, id: \.self) { Text($0 == 0 ? "Same rate" : "At most \($0) a second").tag($0) }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 150, alignment: .leading)
                 .disabled(!model.preset.reencodesVideo)
@@ -139,6 +144,7 @@ struct ConvertSheet: View {
                     Text("Always").tag(DeinterlaceChoice.Mode.on)
                     Text("Never").tag(DeinterlaceChoice.Mode.off)
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 190, alignment: .leading)
                 .disabled(!model.preset.reencodesVideo)
@@ -159,11 +165,13 @@ struct ConvertSheet: View {
                 Text("Cut").frame(width: Self.labelWidth, alignment: .leading).foregroundStyle(.hdrWhite(0.85))
                 Text("From").foregroundStyle(.hdrWhite(0.7))
                 TextField("Start", text: $model.fromText)
+                    .hdrControl()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100, height: 24)
                     .accessibilityLabel("Start time")
                 Text("to").foregroundStyle(.hdrWhite(0.7))
                 TextField("End", text: $model.toText)
+                    .hdrControl()
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 100, height: 24)
                     .accessibilityLabel("End time")
@@ -192,6 +200,7 @@ struct ConvertSheet: View {
                         Text("None").tag(Int?.none)
                         ForEach(model.info?.subtitleStreams ?? []) { Text($0.displayName).tag(Int?.some($0.index)) }
                     }
+                    .hdrControl()
                     .labelsHidden()
                     .frame(width: 118)
                     .disabled(!model.preset.reencodesVideo || (model.info?.subtitleStreams.isEmpty ?? true))
@@ -213,6 +222,7 @@ struct ConvertSheet: View {
                         Text("Ticked tracks").tag(String?.none)
                         ForEach(model.languageChoices, id: \.code) { Text("Only \($0.name)").tag(String?.some($0.code)) }
                     }
+                    .hdrControl()
                     .labelsHidden()
                     .frame(width: 130)
                     .disabled(model.languageChoices.isEmpty)
@@ -230,7 +240,7 @@ struct ConvertSheet: View {
                             if on { selection.wrappedValue.remove(stream.index) } else { selection.wrappedValue.insert(stream.index) }
                         } label: {
                             HStack(spacing: 6) {
-                                Image(systemName: on ? "checkmark.square.fill" : "square")
+                                Image(systemName: on ? "checkmark.square.fill" : "square").hdrSymbol()
                                     .foregroundStyle(on ? .hdr(Color.accentColor) : .hdrWhite(0.6))
                                     .frame(width: 16)
                                 Text(stream.displayName)
@@ -259,7 +269,7 @@ struct ConvertSheet: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                Image(systemName: plan?.blocker != nil || model.probeError != nil ? "exclamationmark.triangle.fill" : "info.circle")
+                Image(systemName: plan?.blocker != nil || model.probeError != nil ? "exclamationmark.triangle.fill" : "info.circle").hdrSymbol()
                     .foregroundStyle(plan?.blocker != nil || model.probeError != nil ? .hdr(Color.orange) : .hdrWhite(0.6))
                     .accessibilityHidden(true)
                 Text(headline)
@@ -448,10 +458,10 @@ enum ConvertSheetPresenter {
             guard var url = panel.url else { return nil }
             if url.pathExtension.lowercased() != plan.container.fileExtension { url.deletePathExtension(); url.appendPathExtension(plan.container.fileExtension) }
             if ConvertNaming.sameFile(url, model.source) {
-                let alert = NSAlert()
+                let alert = ReelAlert()
                 alert.messageText = "That would replace the original"
                 alert.informativeText = "Choose another name or folder for the new file."
-                alert.runModal()
+                _ = alert.runModal()
                 continue
             }
             return url

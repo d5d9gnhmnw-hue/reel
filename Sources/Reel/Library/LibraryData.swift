@@ -22,6 +22,8 @@ struct LibraryFile: Hashable, Sendable, Identifiable {
     let size: Int64
     let modified: Date
     let added: Date
+    /// The volume's code and the file's number on it (FileIdentity), by which its marks are found again after a rename.
+    var disk: String? = nil
 
     var id: String { path }
     var url: URL { URL(fileURLWithPath: path) }

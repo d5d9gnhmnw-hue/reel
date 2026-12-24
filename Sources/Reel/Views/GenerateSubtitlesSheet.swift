@@ -107,6 +107,7 @@ struct GenerateSubtitlesSheet: View {
                         Text(choice.isInstalled ? choice.name : choice.name + " (download needed)").tag(choice.id)
                     }
                 }
+                .hdrControl()
                 .labelsHidden()
                 .frame(width: 280)
                 .disabled(choices.isLoading || choices.isDownloading)

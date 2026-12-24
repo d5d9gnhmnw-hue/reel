@@ -192,9 +192,16 @@ extension PlayerModel {
         if others.isEmpty { return [] }
         func path(_ url: URL) -> String { url.resolvingSymlinksInPath().standardizedFileURL.path }
         let named = Set((list?.entries ?? []).compactMap(\.url).filter(\.isFileURL).map(path))
-        return others.filter { url in
-            guard url.isFileURL else { return true }
-            return !named.contains(path(url)) && (PlaylistFile.isPlaylistFile(url) || !WindowManager.mediaURLs(in: [url], guessing: false).isEmpty)
+        return others.flatMap { url -> [URL] in
+            guard url.isFileURL else { return [url] }
+            if WindowManager.isFolder(url), !WindowManager.looksAtDisc(url) {
+                let inside = PlaylistImport.expand([url])
+                let unnamed = inside.filter { !named.contains(path($0)) }
+                // The folder itself when the list names none of its files: it opens as one list (an empty one is said to be).
+                return unnamed.count == inside.count ? [url] : unnamed
+            }
+            let opens = !named.contains(path(url)) && (PlaylistFile.isPlaylistFile(url) || !WindowManager.mediaURLs(in: [url], guessing: false).isEmpty)
+            return opens ? [url] : []
         }
     }
 

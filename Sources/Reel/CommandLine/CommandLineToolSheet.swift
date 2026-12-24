@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 /// Help ▸ Install Command Line Tool…: shows the one command that makes `reel` available in Terminal. Reel itself writes nothing outside
 /// its own app: the command is for the owner to run (or copy).
@@ -22,20 +23,27 @@ enum CommandLineTool {
 
     static func shellQuoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
-    static func show() {
-        guard let script = scriptURL else { return }
-        let command = installCommand(script: script.path)
-        let alert = NSAlert()
+    /// The explanation with the command in it, ready to be shown.
+    static func makeAlert(command: String) -> ReelAlert {
+        let alert = ReelAlert()
         alert.messageText = "Install the reel command"
         alert.informativeText = "Paste this line into Terminal. It adds a link named reel in ~/.local/bin and changes nothing else; Reel never writes outside its own app. If ~/.local/bin is not on your PATH, add it there first.\n\nThen run reel --help."
         alert.addButton(withTitle: "Copy Command")
         alert.addButton(withTitle: "Done")
-        let field = NSTextField(wrappingLabelWithString: command)
-        field.isSelectable = true
-        field.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        field.frame = NSRect(x: 0, y: 0, width: 420, height: 54)
-        field.setAccessibilityLabel("Command to run in Terminal")
-        alert.accessoryView = field
+        alert.width = 420
+        alert.accessory = AnyView(Text(command)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(.hdrPrimary)
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading))
+        return alert
+    }
+
+    static func show() {
+        guard let script = scriptURL else { return }
+        let command = installCommand(script: script.path)
+        let alert = makeAlert(command: command)
         WindowManager.shared.current?.isPresentingSheet = true
         let response = alert.runModal()
         WindowManager.shared.current?.isPresentingSheet = false

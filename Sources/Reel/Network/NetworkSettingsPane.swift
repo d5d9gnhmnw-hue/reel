@@ -13,21 +13,24 @@ struct NetworkSettingsPane: View {
                 Picker("Network cache", selection: $mode) {
                     ForEach(NetworkCacheMode.allCases) { Text($0.label).tag($0) }
                 }
+                .hdrControl()
                 .pickerStyle(.radioGroup)
                 .accessibilityLabel("Network cache")
                 Text(mode.explanation)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.hdrSecondary)
             } header: {
-                Text("Buffering")
+                Text("Buffering").hdrControl()
             } footer: {
                 Text("Applies to streams opened from now on.")
+                    .foregroundStyle(.hdrSecondary)
             }
             Section {
                 Toggle("Reconnect automatically when a stream drops", isOn: $reconnect).accessibilityLabel("Reconnect automatically when a stream drops")
                 Toggle("Use the proxy from System Settings", isOn: $proxy).accessibilityLabel("Use the proxy from System Settings")
             } footer: {
                 Text("Reel tries again up to five times, waiting longer each time, and says so in the middle of the picture.")
+                    .foregroundStyle(.hdrSecondary)
             }
             TimeShiftSettingsSection()
             Section {
@@ -37,10 +40,11 @@ struct NetworkSettingsPane: View {
                     Spacer()
                     Text(cleared ?? " ")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.hdrSecondary)
                 }
             } footer: {
                 Text("A login is kept only when you tick Remember, and only in the Keychain.")
+                    .foregroundStyle(.hdrSecondary)
             }
             if let updates = UpdateController.shared { UpdateSettingsSection(updates: updates) }
         }

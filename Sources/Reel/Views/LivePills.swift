@@ -77,7 +77,7 @@ struct StreamingPill: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "dot.radiowaves.left.and.right")
+            Image(systemName: "dot.radiowaves.left.and.right").hdrSymbol()
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.hdr(Color.green))
                 .accessibilityHidden(true)
@@ -91,7 +91,7 @@ struct StreamingPill: View {
                 .lineLimit(1)
                 .frame(width: 88, alignment: .leading)
             Button("Stop") { model.stopStreaming() }
-                .buttonStyle(.glass)
+                .buttonStyle(.hdrGlass)
                 .controlSize(.small)
                 .frame(width: 52)
                 .accessibilityLabel("Stop streaming")
@@ -114,7 +114,7 @@ struct LiveFailureCard: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: "exclamationmark.triangle.fill").hdrSymbol()
                 .font(.system(size: 30))
                 .foregroundStyle(.hdr(.yellow))
                 .accessibilityHidden(true)
@@ -129,9 +129,9 @@ struct LiveFailureCard: View {
                 .frame(maxWidth: 380)
             HStack(spacing: 10) {
                 if let kind = settingsKind {
-                    Button("Open System Settings") { NSWorkspace.shared.open(kind.privacyPaneURL) }.buttonStyle(.glass)
+                    Button("Open System Settings") { NSWorkspace.shared.open(kind.privacyPaneURL) }.buttonStyle(.hdrGlass)
                 }
-                Button("Open Capture Device…") { WindowManager.shared.showCaptureSheet() }.buttonStyle(.glass)
+                Button("Open Capture Device…") { WindowManager.shared.showCaptureSheet() }.buttonStyle(.hdrGlass)
             }
             .padding(.top, 4)
         }
