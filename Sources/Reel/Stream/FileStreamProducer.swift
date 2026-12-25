@@ -42,9 +42,13 @@ final class FileStreamProducer: @unchecked Sendable {
     private var stopped = false
     /// Tests: called by the producer thread before each packet, to imitate a read or an encoder that does not answer.
     var beforeEachPacket: (@Sendable () -> Void)?
+    /// Tests: a failed read of this code, instead of the next packet.
+    var simulatedReadFailure: (@Sendable () -> Int32?)?
+    /// What the pacing counts by: the time this Mac was awake. It stands still in sleep and is not moved by setting the clock.
+    var clock: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// While the receiver is paused nothing is read, so the pieces it is paused at stay in the store; the time held does not count for the pacing.
     /// A hold never stops the first `lead` seconds of a stream: a receiver needs pieces before it can be anything but loading.
-    private var holdBegan: Date?
+    private var holdBegan: TimeInterval?
     private var heldTotal: TimeInterval = 0
     /// How far ahead of real time a paced stream may run (seconds of media beyond what a viewer could have played).
     static let lead = 12.0
@@ -89,12 +93,12 @@ final class FileStreamProducer: @unchecked Sendable {
     /// Stops reading (or goes on). Only a paced stream can be held.
     func setHeld(_ on: Bool) {
         lock.withLock {
-            if on { if holdBegan == nil { holdBegan = Date() } }
-            else if let began = holdBegan { heldTotal += Date().timeIntervalSince(began); holdBegan = nil }
+            if on { if holdBegan == nil { holdBegan = clock() } }
+            else if let began = holdBegan { heldTotal += clock() - began; holdBegan = nil }
         }
     }
     var isHeld: Bool { lock.withLock { holdBegan != nil } }
-    private var held: TimeInterval { lock.withLock { heldTotal + (holdBegan.map { Date().timeIntervalSince($0) } ?? 0) } }
+    private var held: TimeInterval { lock.withLock { heldTotal + (holdBegan.map { clock() - $0 } ?? 0) } }
 
     /// Stops and waits a moment for the thread to leave. One that is stuck in a read or in the encoder ends by itself later (`StreamTeardown`).
     func stop() {
@@ -132,6 +136,8 @@ final class FileStreamProducer: @unchecked Sendable {
     private func run(_ plan: StreamPlan, silenceAfter: Double = 10) throws {
         _ = FFmpeg.configure
         guard url.isFileURL, !Demuxer.isUnreadableSpecialFile(url) else { throw FFmpegError(-1, "Only a regular file on this Mac can be streamed") }
+        // Made before the reader opens: it says at the end whether the end that was seen was the file's.
+        let original = SourceGuard(url)
         // The same reader the player uses, so a disc title (a VIDEO_TS or BDMV folder, a disc image) streams like a file. A copy-protected disc is refused there.
         let demuxer = try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: false)
         let input = demuxer.context
@@ -200,7 +206,7 @@ final class FileStreamProducer: @unchecked Sendable {
             }
         }
         if startAt > 0 { go(to: startAt) }
-        let wallStart = Date()
+        let wallStart = clock()
         let startSource = startAt + demuxer.startOffsetSeconds
         let reencodes = videoPipe != nil
         var latest = 0.0
@@ -299,13 +305,31 @@ final class FileStreamProducer: @unchecked Sendable {
             demuxer.usesTimeline = true
         }
 
+        /// Failed reads in a row.
+        var failures = 0
         readLoop: while !isStopped {
             beforeEachPacket?()
             joinOnTheWay()
+            let packet: Packet
             // readPacket skips a disc's placeholder packets and puts a disc title's times on one timeline.
-            guard case .packet(let packet) = demuxer.readPacket() else {
+            switch simulatedReadFailure?().map(Demuxer.ReadResult.failure) ?? demuxer.readPacket() {
+            case .packet(let read):
+                failures = 0
+                packet = read
+            case .failure(REEL_AVERROR_EAGAIN):
+                Thread.sleep(forTimeInterval: 0.005)
+                continue readLoop
+            case .failure(let code):
+                // A damaged spot is passed over, by the player's own rule; a drive that is gone is not the end of the film.
+                failures += 1
+                if failures <= 20 { continue readLoop }
+                if isStopped { break readLoop }
+                if ResilienceWording.isDriveGone(code: code) { throw PlainFailure(ResilienceWording.driveGone) }
+                if startFurtherBack() { failures = 0; continue readLoop }
+                break readLoop
+            case .endOfStream:
                 if startFurtherBack() { continue readLoop }
-                break
+                break readLoop
             }
             let index = packet.streamIndex
             let stream = input.pointee.streams[index]!
@@ -363,7 +387,7 @@ final class FileStreamProducer: @unchecked Sendable {
                 try sound(packet.pointer)
             }
             if let origin, let readAt { latest = max(latest, readAt - origin) }
-            let wall = Date().timeIntervalSince(wallStart)
+            let wall = clock() - wallStart
             update {
                 $0.segments = writer.segments
                 $0.bytes = store.bytesProduced
@@ -373,9 +397,11 @@ final class FileStreamProducer: @unchecked Sendable {
             }
             if paced {
                 // Stay a little ahead of real time, so a viewer is never starved and the buffer never runs far ahead.
-                while !isStopped, (isHeld && latest >= Self.lead) || latest - (Date().timeIntervalSince(wallStart) - held) > Self.lead { Thread.sleep(forTimeInterval: 0.05) }
+                while !isStopped, (isHeld && latest >= Self.lead) || latest - (clock() - wallStart - held) > Self.lead { Thread.sleep(forTimeInterval: 0.05) }
             }
         }
+        // A file cut short gives no error, only an end.
+        if !isStopped, !original.isStillWhole { throw PlainFailure(SourceGuard.message) }
         if !isStopped {
             // A track that never sent anything is silent to the end: a player that is promised sound stops where it ends.
             if let audioPipe, let audioOut, let origin { try audioPipe.silence(until: origin + latest) { out in try emit(out, audioOut, audioPipe.encoder.pointee.time_base) } }
@@ -384,7 +410,7 @@ final class FileStreamProducer: @unchecked Sendable {
             writer.finish()
             if let error = writer.failure { throw error }
         }
-        let wall = Date().timeIntervalSince(wallStart)
+        let wall = clock() - wallStart
         update {
             $0.segments = writer.segments
             $0.bytes = store.bytesProduced

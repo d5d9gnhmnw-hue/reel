@@ -84,6 +84,9 @@ private struct PlayerRootContent: View {
                 } else if model.status == .loading {
                     // Something is being opened (a slow address, the next file of a playlist): black and the spinner, not the welcome screen.
                     LoadingIndicator(model: model)
+                } else if model.status == .ready {
+                    // Ready without an engine: the other engine is being made. The black behind stays.
+                    Color.clear
                 } else {
                     WelcomeView(model: model)
                         // The playlist panel takes the right side; the welcome content centers in what is left.

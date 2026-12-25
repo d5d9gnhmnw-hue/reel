@@ -25,7 +25,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private var audibleGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
     /// Subtitles ▸ Off was asked for: if AVPlayer turns a track on by itself afterwards, it is switched off again.
-    private var subtitlesPinnedOff = false
+    private var subtitlesPinnedOff = false, soundPinnedOff = false
     private var desiredRate: Float = 1
     /// Night Mode and Dialogue Boost: a tap on the item's audio tracks while a switch is on (see AudioDynamicsTap).
     let enhancementBox = AudioEnhancementBox()
@@ -367,6 +367,8 @@ final class NativeEngine: NSObject, PlaybackEngine {
             }
             audibleGroup = audible
             legibleGroup = legible
+            // The film can be ready, and its sound switched off, before the lists are here.
+            takesBackWhatIsOff()
             if chapters.isEmpty {
                 let groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
                 var loaded: [ChapterInfo] = []
@@ -388,12 +390,19 @@ final class NativeEngine: NSObject, PlaybackEngine {
     }
 
     private func mediaSelectionDidChange() {
-        if subtitlesPinnedOff, let group = legibleGroup, group.allowsEmptySelection, let item,
-           item.currentMediaSelection.selectedMediaOption(in: group) != nil {
-            item.select(nil, in: group)   // posts this notification again, with nothing selected
-            return
-        }
+        if takesBackWhatIsOff() { return }   // posts this notification again, with nothing selected
         delegate?.engineTracksDidChange(self)
+    }
+
+    /// The system player goes on choosing sound and subtitles by itself for a moment; what was switched off stays off.
+    @discardableResult private func takesBackWhatIsOff() -> Bool {
+        var took = false
+        for (off, group) in [(soundPinnedOff, audibleGroup), (subtitlesPinnedOff, legibleGroup)] {
+            guard off, let group, group.allowsEmptySelection, let item, item.currentMediaSelection.selectedMediaOption(in: group) != nil else { continue }
+            item.select(nil, in: group)
+            took = true
+        }
+        return took
     }
 
     private func statusChanged(_ item: AVPlayerItem) {
@@ -575,7 +584,10 @@ final class NativeEngine: NSObject, PlaybackEngine {
         item?.step(byCount: forward ? 1 : -1)
     }
 
-    func selectAudioTrack(_ id: String?) { select(id, in: audibleGroup, prefix: "a") }
+    func selectAudioTrack(_ id: String?) {
+        soundPinnedOff = id == nil
+        select(id, in: audibleGroup, prefix: "a")
+    }
     /// `--no-video`: the picture's track is switched off, the sound plays on.
     func setVideoOff(_ off: Bool) {
         for track in item?.tracks ?? [] where track.assetTrack?.mediaType == .video { track.isEnabled = !off }

@@ -162,7 +162,9 @@ final class PlayerModel: PlaybackEngineDelegate {
     @ObservationIgnored let panelRows = PlaylistPanelRows()
     /// The media files next to the opened one, in Finder order, kept out of the playlist (the setting "queue the following
     /// files" is off) so Previous and Next can still step through the folder. See PlayerModel+FolderWalk.swift.
-    var folderWalk: [URL] = []
+    var folderWalk: [URL] = [] { didSet { folderWalkPlace = nil } }
+    /// Where the opened file stands in `folderWalk`.
+    var folderWalkPlace: (url: URL, at: Int?)?
     /// The playlist panel: shown or not, selected rows, keyboard focus (see PlayerModel+Playlist.swift).
     var listPanel = PlaylistPanelState() { didSet { panelRows.update(items: playlist.items, filter: listPanel.filter) } }
     /// The transcript panel (PlayerModel+Transcript.swift); it and the playlist share the trailing slot.
@@ -302,8 +304,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     var subtitleWhy: SubtitleWhy?
     /// The viewer's own audio and subtitle picks, carried to the extended engine when the native one gives up mid-play
     /// (track ids differ between the engines, so they are matched by language and title like a remembered pick).
-    private var carriedAudioChoice: TrackChoice?
-    private var carriedSubtitleChoice: TrackChoice?
+    private(set) var carriedAudioChoice: TrackChoice?
+    private(set) var carriedSubtitleChoice: TrackChoice?
     /// What the previous episode from this folder left behind (SeriesMemory.swift), what of it this file took, and whether that was said.
     var seriesCarry: SeriesChoices?
     var seriesCarried = SeriesMatching.Carried()
@@ -673,9 +675,9 @@ final class PlayerModel: PlaybackEngineDelegate {
         externalSubtitles = []
         activeExternalSubtitleID = nil
         activeCues = []
-        resetGeneratedSubtitles()
-        resetTranslatedSubtitles()
-        resetSubtitleSync()
+        resetForNothingOpen()
+        // (Not the sliders for every video: a live picture has no stage for them, and the window would show them as at work.)
+        look = VideoLook()
         dropOnlineSearch()
         EndOfPlaylistAction.shared.windowMovedOn(self)
         bookmarks = []
@@ -887,8 +889,25 @@ final class PlayerModel: PlaybackEngineDelegate {
         embeddedSubtitleTracks = []
         externalSubtitles = []
         activeExternalSubtitleID = nil
+        resetForNothingOpen()
+        loadRememberedVideo(nil)
         windowController?.updateTitle()
         NowPlayingController.shared.update(for: self)
+    }
+
+    /// What belonged to the film that was here and must not reach what comes next: a camera in this window, or nothing.
+    private func resetForNothingOpen() {
+        launchSession = nil
+        resetSecondSubtitle()
+        resetGeneratedSubtitles()
+        resetTranslatedSubtitles()
+        resetSubtitleSync()
+        cancelVideoWork()
+        framing = Framing()
+        discMenu = DVDMenuState()
+        playingDiscStream = nil
+        sidecarOrder = []
+        openedFile = nil
     }
 
     func noteMarkedByHand(watched: Bool) {
@@ -962,6 +981,9 @@ final class PlayerModel: PlaybackEngineDelegate {
             if let token = (engine as? HybridEngine)?.releaseToken { closedLayerClearings.insert(token) }
         }
         audioStage.engineStopped()
+        // The control bar goes with the engine, and a drag whose bar is gone never ends.
+        isScrubbing = false
+        endedWhileScrubbing = false
         awaitedPlace = nil
         engine = nil
         engineKind = nil
@@ -1166,6 +1188,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// A pick from the menus or keys: applied and remembered with the file.
     func selectAudioTrack(_ id: String?) {
         userPickedAudio = true
+        launchSession?.soundWanted = id != nil
         setAudioTrack(id, announce: true)
         rememberPick(audio: true, id: id)
     }
@@ -1260,13 +1283,14 @@ final class PlayerModel: PlaybackEngineDelegate {
                 let cands = candidates(audio: true)
                 if carriedAudioChoice == nil, rememberedForFile?.audio == nil, let previous = seriesCarry?.audio, let match = SeriesMatching.audio(previous, in: cands) {
                     // Nothing of this file's own: the best equivalent of what the viewer chose on the last episode.
-                    if match.id != selectedAudioTrackID { setAudioTrack(match.id, announce: false); refreshTracks() }
+                    if match.id != selectedAudioTrackID { setAudioTrack(match.id, announce: false); refreshTracks() } else { pinShownTrack(audio: true) }
                     seriesCarried.audio = SeriesMatching.audioText(match)
                 } else {
-                    let decision = TrackMatching.decideAudio(remembered: carriedAudioChoice ?? rememberedForFile?.audio, preferred: preferences.preferredAudioLanguage,
-                                                             candidates: cands, currentID: selectedAudioTrackID)
-                    if case .select(let id) = decision { setAudioTrack(id, announce: false); refreshTracks() }
-                    else if carriedAudioChoice != nil || rememberedForFile?.audio != nil || !preferences.preferredAudioLanguage.isEmpty { pinShownTrack(audio: true) }
+                    let decide = { [self] (current: String?) in
+                        TrackMatching.decideAudio(remembered: carriedAudioChoice ?? rememberedForFile?.audio, preferred: preferences.preferredAudioLanguage, candidates: cands, currentID: current)
+                    }
+                    if case .select(let id) = decide(selectedAudioTrackID) { setAudioTrack(id, announce: false); refreshTracks() }
+                    else if TrackMatching.isPick(selectedAudioTrackID, by: decide) { pinShownTrack(audio: true) }
                 }
             }
         }
@@ -1276,21 +1300,27 @@ final class PlayerModel: PlaybackEngineDelegate {
                 // taken from the last episode
             } else if !userPickedSubtitle || carriedSubtitleChoice != nil {
                 let forcedPick = forcedSubtitlePick()
-                let decision = TrackMatching.decideSubtitle(
-                    remembered: resolvingSyncedCopy(carriedSubtitleChoice ?? rememberedForFile?.subtitle), preferred: preferences.preferredSubtitleLanguage,
-                    candidates: candidates(audio: false), currentID: selectedEmbeddedSubtitleID, forced: forcedPick,
-                    externalAvailable: { [generated, translated] wanted in
-                        if wanted == GeneratedSubtitlesState.trackID { return generated.hasTrack }
-                        if wanted.hasPrefix(TranslatedSubtitlesState.idPrefix) { return translated.tracks.contains { $0.id == wanted } }
-                        return FileManager.default.fileExists(atPath: URL(string: wanted)?.path ?? "")
-                    })
-                switch decision {
+                let remembered = resolvingSyncedCopy(carriedSubtitleChoice ?? rememberedForFile?.subtitle), cands = candidates(audio: false)
+                // A remembered file is asked about once, before the rule, which may run twice.
+                var fileLook: DriveAnswer<Bool>?
+                if remembered?.kind == .external, let id = remembered?.id, let file = URL(string: id), file.isFileURL { fileLook = subtitleFileAnswer(file) }
+                let fileThere = fileLook?.now()
+                let decide = { [self] (current: String?) in
+                    TrackMatching.decideSubtitle(
+                        remembered: remembered, preferred: preferences.preferredSubtitleLanguage, candidates: cands, currentID: current, forced: forcedPick,
+                        externalAvailable: { [generated, translated] wanted in
+                            if wanted == GeneratedSubtitlesState.trackID { return generated.hasTrack }
+                            if wanted.hasPrefix(TranslatedSubtitlesState.idPrefix) { return translated.tracks.contains { $0.id == wanted } }
+                            // (A drive that owes its answer: taken as there, and waited for below.)
+                            return fileLook != nil && (fileThere ?? true)
+                        })
+                }
+                switch decide(selectedEmbeddedSubtitleID) {
                 case .keep:
                     // The engine already showed the forced track the rule would pick: say why it is there.
                     if let forcedPick, forcedPick.trackID == selectedEmbeddedSubtitleID, carriedSubtitleChoice == nil, rememberedForFile?.subtitle == nil { noteSubtitleWhy(forcedPick.trackID, forced: forcedPick) }
                     // Nothing is showing and the choice is Off: pin it so a late automatic selection by the engine cannot turn one on.
-                    let wanted = preferences.preferredSubtitleLanguage
-                    if (carriedSubtitleChoice ?? rememberedForFile?.subtitle) != nil || forcedPick != nil || !(wanted.isEmpty || wanted == "off") { pinShownTrack(audio: false) }
+                    if TrackMatching.isPick(selectedEmbeddedSubtitleID, by: decide) { pinShownTrack(audio: false) }
                     let wantsOff = (carriedSubtitleChoice ?? rememberedForFile?.subtitle).map { $0.kind == .off } ?? (preferences.preferredSubtitleLanguage == "off")
                     if wantsOff, selectedEmbeddedSubtitleID == nil { engine?.selectSubtitleTrack(nil) }
                 case .select(let id):
@@ -1307,7 +1337,10 @@ final class PlayerModel: PlaybackEngineDelegate {
                         if generated.hasTrack { setSubtitleTrack(GeneratedSubtitlesState.trackMenuID, announce: false) }
                     } else if fileURL.hasPrefix(TranslatedSubtitlesState.idPrefix) {
                         if translated.tracks.contains(where: { $0.id == fileURL }) { setSubtitleTrack("ext:" + fileURL, announce: false) }
-                    } else if let url = URL(string: fileURL) { loadSubtitleFile(url, activate: true, source: .restored) }
+                    } else if let url = URL(string: fileURL) {
+                        if fileThere == nil, let fileLook { restoreSubtitle(url, when: fileLook) }
+                        else { loadSubtitleFile(url, activate: true, source: .restored) }
+                    }
                 }
             }
         }
@@ -1368,7 +1401,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             }
         case .select(let track):
             subtitleChosenByPreference = true
-            if track.id != selectedEmbeddedSubtitleID { setSubtitleTrack(track.id, announce: false); refreshTracks() }
+            if track.id != selectedEmbeddedSubtitleID { setSubtitleTrack(track.id, announce: false); refreshTracks() } else { pinShownTrack(audio: false) }
             seriesCarried.subtitle = SeriesMatching.subtitleText(track)
         }
         return true
@@ -1462,7 +1495,34 @@ final class PlayerModel: PlaybackEngineDelegate {
     var hasOwnSubtitleChoice: Bool {
         guard let own = rememberedForFile?.subtitle else { return false }
         guard own.kind == .external, let id = own.id, let file = URL(string: id), file.isFileURL else { return true }
-        return FileManager.default.fileExists(atPath: file.path)
+        // A drive that takes its time counts as holding the file.
+        return subtitleFileAnswer(file).now() ?? true
+    }
+
+    /// Whether a remembered subtitle file is there, asked away from the main thread: its drive may sleep or be gone.
+    func subtitleFileAnswer(_ file: URL) -> DriveAnswer<Bool> {
+        DriveQuestions.ask(about: file.path) {
+            DriveQuestions.looking(at: file)
+            return FileManager.default.fileExists(atPath: file.path)
+        }
+    }
+
+    /// Brings back a remembered subtitle file whose drive owes its answer; nothing picked meanwhile is overruled.
+    func restoreSubtitle(_ file: URL, when answer: DriveAnswer<Bool>, activate: Bool = true) {
+        let generation = loadGeneration, picks = subtitlePickCount
+        Task { [weak self] in
+            let there = await answer.later(within: DriveQuestions.limit) == true
+            guard let self, self.loadGeneration == generation, !activate || self.subtitlePickCount == picks else { return }
+            if there { self.loadSubtitleFile(file, activate: activate, source: .restored) }
+            else if activate {
+                self.flash(symbol: "exclamationmark.triangle", text: "The subtitle file is not there", duration: 4)
+                // What would have been shown without it: the forced or preferred track, or the file beside the video.
+                self.rememberedForFile?.subtitle = nil
+                self.subtitleChoicesApplied = false
+                self.applyTrackChoices(final: true)
+                if self.activeExternalSubtitleID == nil, let beside = self.sidecarOrder.first.flatMap(URL.init(string:)) { self.loadSubtitleFile(beside, source: .sidecar) }
+            }
+        }
     }
 
     private func refreshTracks() {
@@ -1595,6 +1655,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             currentTime = start
         }
         pendingSeek = nil
+        let placeKept = fallbackSeek != nil
         if let position = fallbackSeek {
             fallbackSeek = nil
             let target = duration > 0 ? min(position, max(0, duration - 0.1)) : position
@@ -1607,7 +1668,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         }
         announceSeriesCarry()
         NowPlayingController.shared.update(for: self)
-        launchSession?.mediaReady(self)
+        launchSession?.mediaReady(self, placeKept: placeKept)
     }
 
     /// Dolby Vision that is on screen without being processed: say so, for longer than a usual message.
@@ -1775,7 +1836,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             triedExtendedFallback = true
             let wasPlaying = pendingPlay || isPlaying || (error as NSError).userInfo[NativeEngine.playWantedKey] as? Bool == true
             // A jump that was still on its way counts: the player's clock reads the old place until it lands.
-            let position = (engine as? NativeEngine)?.wantedTime ?? engine.currentTime
+            // (A knob still held on the timeline says where the viewer is going.)
+            let position = isScrubbing ? scrubTime : (engine as? NativeEngine)?.wantedTime ?? engine.currentTime
             carryTrackPicksToNextEngine()
             shutdownEngine(savePosition: false)
             pendingPlay = wasPlaying
@@ -1789,6 +1851,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         // The place is kept: a drive that went away comes back, and closing a failed window saves nothing.
         saveResumePoint()
         status = .failed(error.localizedDescription)
+        if live != nil { streamState.sourceFailed(error.localizedDescription) }
         isPlaying = false
         controlsVisible = true
         // A file that never got going is skipped like one that could not be probed; one that failed while playing keeps its card.

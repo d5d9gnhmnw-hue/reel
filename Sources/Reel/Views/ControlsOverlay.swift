@@ -70,9 +70,10 @@ struct ControlsOverlay: View {
     private func control(_ item: ControlBarLayout.Item) -> some View {
         switch item {
         case .previous:
+            let can = model.canOpenPrevious
             BarButton(symbol: "backward.end.fill", help: "Previous", iconSize: 13, action: { model.openPrevious() })
-                .disabled(!model.canOpenPrevious)
-                .opacity(model.canOpenPrevious ? 1 : 0.35)
+                .disabled(!can)
+                .opacity(can ? 1 : 0.35)
         case .skipBack:
             BarButton(symbol: "gobackward.\(Int(Preferences.shared.skipInterval))", help: "Skip back", iconSize: 17,
                       hint: "Goes back \(Int(Preferences.shared.skipInterval)) seconds", action: model.skipBackward)
@@ -87,9 +88,10 @@ struct ControlsOverlay: View {
                 .disabled(model.isLive)
                 .opacity(model.isLive ? 0.35 : 1)
         case .next:
+            let can = model.canOpenNext
             BarButton(symbol: "forward.end.fill", help: "Next", iconSize: 13, action: { model.openNext() })
-                .disabled(!model.canOpenNext)
-                .opacity(model.canOpenNext ? 1 : 0.35)
+                .disabled(!can)
+                .opacity(can ? 1 : 0.35)
         case .mute:
             BarButton(symbol: volumeSymbol, help: model.isMuted ? "Unmute" : "Mute", iconSize: 15, action: model.toggleMute)
         case .volumeSlider:

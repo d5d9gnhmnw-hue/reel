@@ -71,7 +71,7 @@ final class SystemSubtitleTranslator: SubtitleTranslating, @unchecked Sendable {
         return made
     }
 
-    private func dropSession() { session = nil; sessionKey = "" }
+    private func dropSession() { reset() }
 
     /// Hands the answer back at once when the task is cancelled, even if the framework is slow to wake its own waiter after `cancel()`.
     private static func cancellable(session: TranslationSession, requests: [TranslationSession.Request]) async throws -> [TranslationSession.Response] {

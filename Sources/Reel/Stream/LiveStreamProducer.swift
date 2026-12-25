@@ -25,6 +25,37 @@ final class LiveStreamProducer: LiveFrameSink, @unchecked Sendable {
     private var waitingSince: Date?
     private var audioBuffers = 0
     private var frameNumber: Int64 = 0
+
+    /// A screen or a window: it sends a picture only when something on it changed, so the newest one is encoded again while nothing changes.
+    /// Set before the first picture.
+    var sourceStandsStill = false
+    private var newest: StillPicture?
+    /// The time of the last picture given to the encoder, in thousandths (producer's queue only, as `repeating` is).
+    private var lastPicture: Int64 = -1
+    private var repeating = false
+
+    /// The picture on screen when the stream starts: a screen that stands still sends no other.
+    func handOver(_ picture: StillPicture) {
+        guard sourceStandsStill, lock.withLock({ newest == nil }), let sample = picture.now() else { return }
+        liveSource(didOutputVideo: sample)
+    }
+
+    private func repeatStill() {
+        // Looked at more often than a picture is due (four a second): a late look must not leave half a second without one.
+        queue.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self else { return }
+            let (still, waiting, over) = lock.withLock { (self.newest, self.busy, self.stopped || self.abandoned || self._stats.failure != nil) }
+            guard !over else { return }
+            // A picture that waits for the queue is newer than this one.
+            if !waiting, let sample = still?.now(), let pixels = CMSampleBufferGetImageBuffer(sample) {
+                let at = relative(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
+                if lastPicture < 0 || Int64((at * 1000).rounded()) - lastPicture >= 240 {
+                    do { try encode(pixels, at: at) } catch { lock.withLock { self._stats.failure = error.localizedDescription } }
+                }
+            }
+            repeatStill()
+        }
+    }
     private var busy = false
     private var stopped = false
     /// Stop gave up waiting for the queue: what is still queued is not done.
@@ -92,6 +123,8 @@ final class LiveStreamProducer: LiveFrameSink, @unchecked Sendable {
         guard let pixels = CMSampleBufferGetImageBuffer(buffer) else { return }
         let time = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
         let at = relative(time)
+        // Kept also when this picture is dropped: it is what the screen shows.
+        if sourceStandsStill { let kept = StillPicture(buffer); lock.withLock { newest = kept } }
         // A slow encoder drops pictures instead of queueing them.
         let admitted = lock.withLock { () -> Bool in if busy || stopped { dropped += 1; return false }; busy = true; return true }
         guard admitted else { return }
@@ -99,6 +132,7 @@ final class LiveStreamProducer: LiveFrameSink, @unchecked Sendable {
             defer { lock.withLock { busy = false } }
             guard !lock.withLock({ abandoned }) else { return }
             do { try encode(pixels, at: at) } catch { lock.withLock { _stats.failure = error.localizedDescription } }
+            if sourceStandsStill, !repeating { repeating = true; repeatStill() }
         }
     }
 
@@ -206,7 +240,14 @@ final class LiveStreamProducer: LiveFrameSink, @unchecked Sendable {
             let count = min(sourceStride, destStride, Int(frame.pointee.width))
             for row in 0..<rows { memcpy(dest + row * destStride, source + row * sourceStride, count) }
         }
-        frame.pointee.pts = Int64((seconds * 1000).rounded())
+        var time = Int64((seconds * 1000).rounded())
+        // A picture captured just before a repeat was made comes after it: the encoder takes rising times only.
+        if sourceStandsStill, time <= lastPicture {
+            guard lastPicture - time < 1000 else { return }
+            time = lastPicture + 1
+        }
+        lastPicture = time
+        frame.pointee.pts = time
         frame.pointee.duration = 33
         frame.pointee.pict_type = frameNumber == 0 || writer.cutDue ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE
         frameNumber += 1

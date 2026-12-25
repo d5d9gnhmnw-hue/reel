@@ -14,6 +14,26 @@ final class ForcedSubtitleRuleTests: XCTestCase {
 
     // MARK: The decision
 
+    /// Only a track the rule itself would choose is held on to; one that merely shows is left to the system, which may still change to the Mac's language.
+    func testATrackThatOnlyShowsIsNotThePick() {
+        let french = track("a:1", "Français", "fr"), english = track("a:2", "English", "en")
+        func audio(_ preferred: String, _ shows: String?) -> Bool {
+            TrackMatching.isPick(shows) { TrackMatching.decideAudio(remembered: nil, preferred: preferred, candidates: [french, english], currentID: $0) }
+        }
+        XCTAssertTrue(audio("fr", "a:1"))
+        XCTAssertFalse(audio("ja", "a:1"), "the film has no Japanese")
+        XCTAssertFalse(audio("", "a:1"), "no preference")
+        XCTAssertFalse(audio("fr", nil))
+        let full = track("s:2", "English", "en"), forced = track("s:3", "English", "en", forced: true), rule = pick(audio: "en", [full, forced])
+        func subtitle(_ preferred: String, _ shows: String?, _ rule: ForcedSubtitleRule.Pick?) -> Bool {
+            TrackMatching.isPick(shows) { TrackMatching.decideSubtitle(remembered: nil, preferred: preferred, candidates: [full, forced], currentID: $0, forced: rule) }
+        }
+        XCTAssertTrue(subtitle("", "s:3", rule))
+        XCTAssertFalse(subtitle("", "s:3", nil))
+        XCTAssertFalse(subtitle("off", "s:3", nil), "a forced track that stays under Off was the system's choice")
+        XCTAssertFalse(subtitle("de", "s:2", nil))
+    }
+
     func testFlagOrNameMakesATrackForcedAndLanguageHasToMatch() {
         let full = track("s:2", "English", "en"), flagged = track("s:3", "English", "en", forced: true), named = track("s:4", "English [Forced]", "en")
         XCTAssertEqual(pick(audio: "en", [full, flagged])?.trackID, "s:3")

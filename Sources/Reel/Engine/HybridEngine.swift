@@ -318,7 +318,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
     }
 
     /// `--no-video`: no video stream is decoded or read while this is set; the sound plays as it would for a sound file.
-    private var videoOff = false
+    private(set) var videoOff = false
     func setVideoOff(_ off: Bool) {
         guard off != videoOff else { return }
         videoOff = off
@@ -577,9 +577,11 @@ final class HybridEngine: NSObject, PlaybackEngine {
         ending = nil
         if let timeObserver { synchronizer.removeTimeObserver(timeObserver) }
         timeObserver = nil
-        audioPort?.flush()
-        detach(audioPort)
-        audioPort = nil
+        if let port = audioPort {
+            audioPort = nil
+            // Detached: a plain task would run on the main actor, and the flush would hold it one turn later.
+            Task.detached { [synchronizer = UncheckedSendable(synchronizer)] in await port.close(from: synchronizer.value) }
+        }
         releaseDisplayLayer()
     }
 

@@ -91,7 +91,7 @@ struct WelcomeView: View {
                         .padding(.leading, 6)
                         .accessibilityAddTraits(.isHeader)
                     ForEach(recents.existingURLs.prefix(recentCount), id: \.self) { url in
-                        Button { model.open(url) } label: {
+                        Button { model.openFromStartScreen(url) } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: MediaTypes.audio.contains(url.pathExtension.lowercased()) ? "waveform" : "play.rectangle").hdrSymbol()
                                     .foregroundStyle(.hdrSecondary)

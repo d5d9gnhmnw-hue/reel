@@ -65,7 +65,7 @@ struct ContinueWatchingSection: View {
 
     private func card(_ item: ContinueWatchingItem) -> some View {
         let lit = hovered == item.id || focused == item.id
-        return Button { model.open(item.url) } label: {
+        return Button { model.openFromStartScreen(item.url) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 picture(item)
                     .frame(width: Self.cardWidth, height: Self.pictureHeight)
@@ -137,7 +137,7 @@ struct ContinueWatchingSection: View {
 
     private func startOver(_ item: ContinueWatchingItem) {
         store.forgetPosition(of: item)
-        model.open(item.url)
+        model.openFromStartScreen(item.url)
     }
 
     private func move(from item: ContinueWatchingItem, by step: Int) -> KeyPress.Result {

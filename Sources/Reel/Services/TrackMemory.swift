@@ -151,6 +151,12 @@ enum TrackMatching {
         return found.id == currentID ? .keep : .select(found.id)
     }
 
+    /// Whether the track that shows is one the rule itself would pick, and not only kept because the rule found nothing better.
+    static func isPick(_ currentID: String?, by decide: (String?) -> Decision) -> Bool {
+        guard let currentID else { return false }
+        return decide(nil) == .select(currentID)
+    }
+
     /// `preferred` is "" for System default and "off" for Off. Forced tracks the engine picked stay selected under Off.
     static func decideSubtitle(remembered: TrackChoice?, preferred: String, candidates: [TrackCandidate], currentID: String?,
                                forced: ForcedSubtitleRule.Pick? = nil, externalAvailable: (String) -> Bool = { _ in true }) -> Decision {

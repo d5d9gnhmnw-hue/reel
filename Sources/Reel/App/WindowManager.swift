@@ -251,6 +251,7 @@ final class WindowManager {
                 return
             }
             let target = (model.flatMap { $0.hasMedia ? nil : $0 }) ?? windowForOpening()
+            target.launchSession = nil
             target.open(video)
             matching.forEach { target.loadSubtitleFile($0) }
         case .explain(let title, let message):
@@ -339,6 +340,7 @@ final class WindowManager {
         }
         // What plays is not given up for something that may turn out to be no video.
         let shown = urls.first { model.hasMedia ? MediaTypes.isMedia($0) : !MediaTypes.isSubtitle($0) }
+        if shown != nil { model.launchSession = nil }   // before the wait, which may already open it
         let again: @MainActor (PlayerModel) -> Void = { model in
             if !self.drop(urls, on: model) { model.flash(symbol: "exclamationmark.triangle", text: "There is nothing to play in what was dropped", duration: 3) }
         }
@@ -350,6 +352,8 @@ final class WindowManager {
     }
 
     private func carryOut(_ look: DropLook, _ urls: [URL], on model: PlayerModel) -> Bool {
+        // Something new to watch ends a launch's options; a subtitle file alone does not.
+        if look.list != nil || !look.media.isEmpty { model.launchSession = nil }
         if let list = look.list {
             model.openPlaylistFile(list, droppedWith: urls.filter { $0 != list && !MediaTypes.isSubtitle($0) })
             return true
@@ -426,6 +430,7 @@ final class WindowManager {
     func windowForOpening() -> PlayerModel {
         guard let model = reusableModel() else { return newWindow().model }
         model.windowController?.window?.makeKeyAndOrderFront(nil)
+        model.launchSession = nil   // what comes now is not part of a command line's launch
         current = model
         return model
     }

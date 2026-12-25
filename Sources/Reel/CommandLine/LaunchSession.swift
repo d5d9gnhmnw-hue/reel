@@ -15,6 +15,13 @@ final class LaunchSession {
     var exitHandler: () -> Void = { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
     private(set) var appliedWindowOptions = false
     private var stopFiredForThisFile = false
+    /// The open (`loadGeneration`) the tracks and plain values were applied to; a new engine for the same film keeps what was picked since.
+    private var appliedGeneration: Int?
+    private var mutedOnce = false
+    /// The tracks the options chose, by the ids of the engine that was there then: a new engine counts them anew, unless the viewer has picked another since.
+    private var chosenAudio: String?, chosenSubtitle: String?
+    /// The viewer switched the sound on after `--no-audio`. What the engine happens to play is no sign of that.
+    var soundWanted = false
     /// What the session did for the file just opened, in words (statistics and tests): "start 0:30", "audio track 2" …
     private(set) var notes: [String] = []
 
@@ -31,24 +38,40 @@ final class LaunchSession {
 
     // MARK: Ready
 
-    func mediaReady(_ model: PlayerModel) {
-        stopFiredForThisFile = false
+    /// Runs whenever an engine of the window is ready: after an open, and again when the engine changes or a stream reconnects.
+    /// `placeKept`: the film goes on from where it was, so the start time has had its turn.
+    func mediaReady(_ model: PlayerModel, placeKept: Bool = false) {
+        if !placeKept { stopFiredForThisFile = false }
         notes = []
-        if let start = options.startTime {
+        if let start = options.startTime, !placeKept {
             let limit = model.duration > 0 ? max(0, model.duration - 0.1) : start
             let target = min(start, limit)
             if target > 0 { model.seek(to: target) }
             notes.append("start \(TimeFormatting.clock(target))")
         }
-        applyLaunchValues(to: model)
-        if let pick = options.audioTrack { applyAudio(pick, to: model) }
-        if let pick = options.subtitleTrack { applySubtitle(pick, to: model) }
+        if appliedGeneration != model.loadGeneration {
+            appliedGeneration = model.loadGeneration
+            chosenAudio = nil
+            chosenSubtitle = nil
+            soundWanted = false
+            applyLaunchValues(to: model)
+            if let pick = options.audioTrack { applyAudio(pick, to: model) }
+            if let pick = options.subtitleTrack { applySubtitle(pick, to: model) }
+        } else {
+            // Picture and sound switched off are states of the engine: the new one has to be told again.
+            var engineOnly = LaunchOptions()
+            engineOnly.noVideo = options.noVideo
+            engineOnly.noAudio = options.noAudio && !soundWanted
+            model.applyLaunchVideoOptions(engineOnly, notes: &notes)
+            if let pick = options.audioTrack, model.carriedAudioChoice?.id == chosenAudio { applyAudio(pick, to: model) }
+            if let pick = options.subtitleTrack, let chosenSubtitle, model.carriedSubtitleChoice?.id == chosenSubtitle { applySubtitle(pick, to: model) }
+        }
         applyWindowOptionsOnce(to: model)
     }
 
     /// The settings that are plain values: mute, delays, picture shape. For this launch only where the player does not remember them.
     private func applyLaunchValues(to model: PlayerModel) {
-        if options.muted { model.isMuted = true; notes.append("muted") }
+        if options.muted, !mutedOnce { mutedOnce = true; model.isMuted = true; notes.append("muted") }
         if let aspect = options.aspect, let value = Framing.Aspect(rawValue: aspect) { model.setAspectOverride(value); notes.append("aspect \(value.title)") }
         if let seconds = options.subtitleDelay { model.setSubtitleDelay(seconds); notes.append("subtitle delay \(seconds)") }
         if let seconds = options.audioDelay { model.setAudioDelay(seconds); notes.append("audio delay \(seconds)") }
@@ -61,6 +84,7 @@ final class LaunchSession {
             ReelLog.warning("Launch", "--audio-track: no audio track matches \(Self.describe(pick))")
             return
         }
+        chosenAudio = id
         model.userPickedAudio = true
         model.setAudioTrack(id, announce: false)
         notes.append("audio \(Self.describe(pick))")
@@ -78,6 +102,7 @@ final class LaunchSession {
             ReelLog.warning("Launch", "--subtitle-track: no subtitle track matches \(Self.describe(pick))")
             return
         }
+        chosenSubtitle = id
         model.userPickedSubtitle = true
         model.setSubtitleTrack(id, announce: false)
         notes.append("subtitles \(Self.describe(pick))")
@@ -138,6 +163,12 @@ final class LaunchSession {
 }
 
 extension PlayerModel {
+    /// A film clicked on the start screen is the viewer's own.
+    func openFromStartScreen(_ url: URL) {
+        launchSession = nil
+        open(url)
+    }
+
     /// `--stop-time` was reached: a loop starts over, anything else ends here like the end of the file (the playlist moves on, or
     /// playback stops, or Reel quits with `--play-and-exit`).
     func stopTimeReached(start: Double) {

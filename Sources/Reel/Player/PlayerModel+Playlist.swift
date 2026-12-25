@@ -229,6 +229,7 @@ extension PlayerModel {
         var queue = false
         // While a sleeping drive is waited for, Next and Previous go on through the folder that is known.
         folderWalk = driveWait != nil && folderWalk.contains(url) ? folderWalk : []
+        placeInFolderWalk(of: url)
         if listPanel.stopAfter != url { listPanel.stopAfter = nil }   // the mark belongs to one video
         if let given {
             next = given

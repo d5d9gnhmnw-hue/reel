@@ -407,6 +407,8 @@ final class MediaConverter: @unchecked Sendable {
         stageHook?(.headerWritten)
         let backlog = queued
         queued.removeAll()
+        // The muxer takes the data; the packets themselves are freed here, also the ones left when a write fails.
+        defer { for item in backlog { var p: UnsafeMutablePointer<AVPacket>? = item.packet; av_packet_free(&p) } }
         for item in backlog { try write(item.packet, base: item.base, track: item.track) }
     }
 
@@ -427,11 +429,7 @@ final class MediaConverter: @unchecked Sendable {
     }
 
     private func write(_ packet: UnsafeMutablePointer<AVPacket>, base: AVRational, track: OutTrack) throws {
-        if interrupt.isCancelled {
-            var p: UnsafeMutablePointer<AVPacket>? = packet
-            if queued.contains(where: { $0.packet == packet }) { av_packet_free(&p) }
-            throw ConvertError.cancelled
-        }
+        if interrupt.isCancelled { throw ConvertError.cancelled }
         guard let oc else { throw ConvertError.cancelled }
         packet.pointee.stream_index = track.stream.pointee.index
         av_packet_rescale_ts(packet, base, track.stream.pointee.time_base)

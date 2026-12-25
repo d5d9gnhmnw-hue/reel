@@ -676,6 +676,13 @@ final class AudioPort: SampleSink, WatchedRenderer, @unchecked Sendable {
         stalls.stop()
         _ = await synchronizer.removeReceiver(receiver, at: .invalid)
     }
+
+    /// The end of a port. The flush waits for the output (a sleeping speaker for seconds), so this is never called on the main thread.
+    func close(from synchronizer: AVSampleBufferRenderSynchronizer) async {
+        if synchronizer.rate != 0 { synchronizer.rate = 0 }   // still running only when the last run has not ended in time
+        flush()
+        await detach(from: synchronizer)
+    }
 }
 
 /// Carries a non-Sendable reference into a detached task whose only use of it is the one thing it was made for.

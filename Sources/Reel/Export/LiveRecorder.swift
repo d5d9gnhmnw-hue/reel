@@ -628,6 +628,8 @@ final class LiveRecorder: @unchecked Sendable {
         var lastRaw: [Int: Int64] = [:]
         var endedAt: Date?
         var endTries = 0
+        /// Since when reads of a live source have been failing (uptime), with no packet in between.
+        var brokenAt: TimeInterval?
         /// Tracks that have not yet sent anything later than what was recorded since the address was opened again, and when that was.
         var behind = Set<Int>()
         var reopenedAt = Date()
@@ -636,8 +638,10 @@ final class LiveRecorder: @unchecked Sendable {
         let inPieces = formatName.contains("hls")
         /// Internet radio counts from zero on every connection, so its times say nothing about what was sent before.
         let station = ["icy-name", "icy-br", "icy-genre"].contains { FFmpeg.dictionaryValue(ic.pointee.metadata, $0) != nil }
+        // So does an RTSP camera.
+        let countsFromZero = station || formatName == "rtsp"
         func openedAgain() {
-            guard !station else { return }
+            guard !countsFromZero else { return }
             behind = Set(lastRaw.keys)
             reopenedAt = Date()
         }
@@ -778,10 +782,16 @@ final class LiveRecorder: @unchecked Sendable {
             }
             if r < 0 {
                 if stopping { break }
-                // A dropped connection: reopen the same address and carry on, a few times.
+                // A dropped connection: reopen the same address and carry on. A live source is given as long as one that "ended", a file a few tries.
                 failures += 1
-                if failures > maximumReconnects { throw ConvertError.failed("The stream stopped (\(FFmpeg.message(for: r))). What arrived before is saved.") }
-                Thread.sleep(forTimeInterval: min(2, 0.4 * Double(failures)))
+                let now = ProcessInfo.processInfo.systemUptime
+                let since = brokenAt ?? now
+                brokenAt = since
+                if maximumReconnects == 0 || (endless ? now - since >= endRetrySeconds : failures > maximumReconnects) {
+                    throw ConvertError.failed("The stream stopped (\(FFmpeg.message(for: r))). What arrived before is saved.")
+                }
+                let wait = now + (endless ? min(8, 0.5 * pow(2, Double(min(failures - 1, 5)))) : min(2, 0.4 * Double(failures)))
+                while ProcessInfo.processInfo.systemUptime < wait, !stopping { Thread.sleep(forTimeInterval: 0.02) }
                 if stopping { break }
                 guard let again = try? openSource() else { continue }
                 // The new connection must carry the same tracks.
@@ -799,7 +809,13 @@ final class LiveRecorder: @unchecked Sendable {
                 state.markDiscontinuity()
                 continue
             }
-            failures = 0
+            if failures > 0 {
+                // The trouble is over, also for an outage that began as an "end": the next one gets all its time.
+                failures = 0
+                brokenAt = nil
+                endedAt = nil
+                endTries = 0
+            }
             // A file (not a broadcast) that does not say when its pictures are shown would be recorded with them out of order.
             if times.cannotTime, !endless {
                 refused = true

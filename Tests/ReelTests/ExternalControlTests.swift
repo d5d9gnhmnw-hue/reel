@@ -14,6 +14,9 @@ class ExternalControlTestCase: XCTestCase {
 
     override func setUp() async throws {
         control = ExternalControl()
+        // A refused link says why in the front window: one of the test's own, so that no real window is opened for it.
+        let front = PlayerModel(preferences: Preferences(defaults: MemoryDefaults()))
+        control.frontModel = { front }
         // The intents use the shared instance; point it at test windows and put it back afterwards.
         savedFront = ExternalControl.shared.frontModel
         savedOpen = ExternalControl.shared.openTargets

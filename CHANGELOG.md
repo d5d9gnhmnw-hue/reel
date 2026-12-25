@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 1.0.14 — 2026-12-25
+
+- Fixed: A web server that comes back for a moment and fails again while you jump in a film no longer counts as the end of the film.
+- Fixed: When the connection to a web server breaks at a bad moment, a recording in the TS format no longer starts over from its beginning.
+- Fixed: A film started with options such as a start time no longer jumps back there after a picture adjustment or a reconnect, and the options no longer carry over to something you open yourself.
+- Fixed: A remembered subtitle file on a sleeping or unreachable drive no longer freezes the window.
+- Fixed: Closing a film no longer waits for a slow Bluetooth or AirPlay speaker.
+- Fixed: A Reel link or Handoff that cannot be opened now says why.
+- Fixed: The timeline no longer stops updating when playback changes over while you drag it.
+- Fixed: The welcome screen no longer flashes up over a film when you first adjust its picture.
+- Fixed: Previous and Next use much less processor time in very large folders.
+- Fixed: A link with a start time no longer says it resumed somewhere else first.
+- Fixed: A camera opened after a film no longer shows that film's subtitles or rotation, and subtitle work stops when you remove the last film from the playlist.
+- Fixed: Sound you turn on after starting a film from the command line without sound stays on when you adjust the picture.
+- Fixed: Recording a network stream now waits up to two minutes for a server, camera or router that is restarting, instead of giving up after a few seconds.
+- Fixed: A recording of an IP camera now goes on when the camera restarts.
+- Fixed: Streaming or casting a film whose drive is disconnected now says so, instead of ending as if the film were over, and one damaged spot no longer ends the stream.
+- Fixed: A film streamed from this Mac no longer skips ahead after the Mac has been asleep.
+- Fixed: Streaming or casting a screen or window now works also while nothing on it changes, and stops when sharing is ended.
+
 ## 1.0.13 — 2026-12-24
 
 - Changed: Reel now comes with its own build of FFmpeg, version 9.0.3, and with OpenSSL 4. FFmpeg 9.0.3 brings many corrections for damaged and unusual files.

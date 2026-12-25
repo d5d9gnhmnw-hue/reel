@@ -269,7 +269,10 @@ extension PlayerModel {
             if externalSubtitles.contains(where: { $0.id == id }) { applySecondSubtitle("ext:" + id, announce: false); return true }
             guard let fileURL = URL(string: id), fileURL.isFileURL, !second.requestedFiles.contains(id) else { return true }
             second.requestedFiles.insert(id)
-            loadSubtitleFile(fileURL, activate: false, source: .restored)   // the track arrives later and `secondSubtitleSourcesChanged` is called again
+            // The track arrives later and `secondSubtitleSourcesChanged` is called again. A drive that owes its answer is not read from until it gives it.
+            let look = subtitleFileAnswer(fileURL)
+            if look.now() == nil { restoreSubtitle(fileURL, when: look, activate: false) }
+            else { loadSubtitleFile(fileURL, activate: false, source: .restored) }
             return false
         case .track:
             guard !embeddedSubtitleTracks.isEmpty else { return false }

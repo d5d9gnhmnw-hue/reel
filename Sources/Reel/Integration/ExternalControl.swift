@@ -62,7 +62,8 @@ final class ExternalControl {
         let manager = WindowManager.shared
         let model = manager.windowForOpening()
         model.openAddress(url)
-        // Open cleared the resume point; this is the start asked for, held to the file's length once it is known.
+        // The saved place is not gone to first; this is the start asked for, held to the file's length once it is known.
+        model.startAtTheBeginning()
         model.fallbackSeek = seconds
     }
     /// Opens a station playlist a link names, at a time if there is one. Replaced in tests.
@@ -141,14 +142,25 @@ final class ExternalControl {
             case .success(let found): return record(command, via: channel, go(found))
             }
         }
-        guard let file else { return finish(check()) }
+        // Nobody hands a link's sentence back, so the window says it; a script or a shortcut gets it as its answer.
+        func shown(_ outcome: ControlOutcome) -> ControlOutcome {
+            if !outcome.succeeded, channel == .link { tell(outcome.message) }
+            return outcome
+        }
+        guard let file else { return shown(finish(check())) }
         let answer = DriveQuestions.ask(about: file, check)
-        if let result = answer.now() { return finish(result) }
+        if let result = answer.now() { return shown(finish(result)) }
         Task {
             let outcome = finish(await answer.later(within: DriveQuestions.limit) ?? .failure(.init(reason: ResilienceWording.driveSilent)))
-            if !outcome.succeeded { (self.frontModel() ?? WindowManager.shared.newWindow().model).flash(symbol: "exclamationmark.triangle", text: outcome.message, duration: 4) }
+            if !outcome.succeeded { self.tell(outcome.message) }
         }
         return .done("Waiting for the drive, then opening in Reel.")
+    }
+
+    private func tell(_ message: String) {
+        let model = frontModel() ?? WindowManager.shared.newWindow().model
+        model.windowController?.window?.makeKeyAndOrderFront(nil)   // it may be in the Dock or behind
+        model.flash(symbol: "exclamationmark.triangle", text: message, duration: 4)
     }
 
     func open(file url: URL, via channel: Channel) -> ControlOutcome {

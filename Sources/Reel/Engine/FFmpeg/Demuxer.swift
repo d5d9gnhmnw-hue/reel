@@ -471,7 +471,11 @@ final class Demuxer {
             switch judge(r, packet) {
             case .stands: break
             case .lost: return .failure(Self.connectionGaveUp)
-            case .again: r = av_read_frame(context, packet.pointer); if r == 0 { serverCheck.noteRead(nil) }
+            case .again:
+                r = network.settled(breakable { av_read_frame(context, packet.pointer) })
+                // The server may have failed once more in between, so it is asked once more; the jump is not made a third time.
+                serverCheck.asked = false
+                if serverCheck.lost || judge(r, packet) == .lost { return .failure(Self.connectionGaveUp) }
             }
         }
         // The disc's synthetic one-byte packets (see DiscStreamBuilder) only exist to make FFmpeg list a stream.
@@ -514,6 +518,8 @@ final class Demuxer {
         var newest = -Double.infinity
         /// The reads since the last packet failed, and the server was asked about it.
         var brokeOff = false, asked = false
+        /// A read since the jump met an error, although packets came after it: FFmpeg has forgotten the film's length by then and calls its own trouble "end of file".
+        var hadError = false
         var questions = 0
         mutating func noteRead(_ time: Double?) { hasRead = true; brokeOff = false; asked = false; if let time { newest = max(newest, time) } }
     }
@@ -545,6 +551,8 @@ final class Demuxer {
         if result == 0 {
             let stamp = packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts
             serverCheck.noteRead(stamp != REEL_AV_NOPTS_VALUE ? FFmpeg.seconds(stamp, timeBase(packet.streamIndex)) : nil)
+            // An error that passed inside a read which went through must not make the film's real end a lost connection, but it is remembered for an end before that.
+            if let pb = filmFromServer, pb.pointee.eof_reached == 0, pb.pointee.error != 0 { pb.pointee.error = 0; serverCheck.hadError = true }
             return .stands
         }
         guard result != REEL_AVERROR_EAGAIN, let pb = filmFromServer, !interrupt.isCancelled else { return .stands }
@@ -563,10 +571,16 @@ final class Demuxer {
             return .lost
         }
         // It answers again. What was missed while it did not is fetched by the player, which opens the film once more at its place.
-        if ended, serverCheck.brokeOff { serverCheck.lost = true; return .lost }
+        if ended, serverCheck.brokeOff || serverCheck.hadError { serverCheck.lost = true; return .lost }
         guard !serverCheck.hasRead, let target = serverCheck.target else { return .stands }
         serverCheck.target = nil
-        return (try? seekAt(target)) != nil && (try? landOnKeyframe(target)) != nil ? .again : .stands
+        do { try seekAt(target) } catch {
+            guard !interrupt.isCancelled else { return .stands }
+            // The same jump had gone through a moment ago, so it is the server and not the film.
+            serverCheck.lost = true
+            return .lost
+        }
+        return (try? landOnKeyframe(target)) != nil ? .again : .stands
     }
 
     /// The jump of before failed: makes it once more when the server answers; false when it does not.
@@ -588,8 +602,8 @@ final class Demuxer {
         guard avio_seek(pb, place > size / 2 ? 0 : size - 1, SEEK_SET) >= 0 else { return false }
         _ = breakable { avio_r8(pb) }
         guard !serverCheck.lost, pb.pointee.error == 0, pb.pointee.eof_reached == 0 else { return false }
-        _ = avio_seek(pb, place, SEEK_SET)
-        return true
+        // Without the way back the film would go on from the byte that was asked for: from its beginning. A place behind the end of a film that was cut short needs none.
+        return avio_seek(pb, place, SEEK_SET) >= 0 || place >= size
     }
 
     // MARK: Ogg seek labels

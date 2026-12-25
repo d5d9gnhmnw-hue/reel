@@ -158,7 +158,11 @@ final class StreamWindowState {
             case .live:
                 let info = model.liveEngine?.startInfo
                 new = try await StreamSession.startLive(host: selectedAddress, hasAudio: info?.hasAudio ?? false, hasVideo: info?.hasVideo ?? true)
-                if let producer = new.liveProducer { model.liveEngine?.addSink(producer) }
+                if let producer = new.liveProducer {
+                    producer.sourceStandsStill = info?.kind == .screen
+                    model.liveEngine?.addSink(producer)
+                    if let picture = model.liveEngine?.currentPicture { producer.handOver(picture) }
+                }
             default:
                 phase = .off
                 return
@@ -258,6 +262,13 @@ final class StreamWindowState {
                 }
             }
         }
+    }
+
+    /// The live source ended by itself (sharing stopped, a camera unplugged): nothing of it is sent any more, and the sheet says why.
+    func sourceFailed(_ why: String) {
+        guard phase != .off else { return }
+        stopSession()
+        failure = why
     }
 
     /// Turns the stream off now: the port closes, the encoder stops, the segments are dropped.
