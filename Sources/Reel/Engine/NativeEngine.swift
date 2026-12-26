@@ -353,8 +353,15 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private func loadMetadata() async {
         defer { heardFromAsset(nil) }
         do {
+            try await Self.assetHoldForTests?()
             let (duration, audible, legible) = try await (asset.load(.duration), asset.loadMediaSelectionGroup(for: .audible), asset.loadMediaSelectionGroup(for: .legible))
             loadedDuration = duration.isNumeric ? duration.seconds : 0
+            // Before "ready", which is when the tracks are chosen.
+            audibleGroup = audible
+            legibleGroup = legible
+            tracksAreKnown = true
+            // The film can be ready, and its sound switched off, before the lists are here.
+            takesBackWhatIsOff()
             if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info, everyLanguage: !alwaysNative) {
                 heardFromAsset(missing)
                 return
@@ -365,10 +372,6 @@ final class NativeEngine: NSObject, PlaybackEngine {
                let descriptions = try? await track.load(.formatDescriptions), let description = descriptions.first {
                 trackColor = HDRMetadata.from(formatDescription: description)
             }
-            audibleGroup = audible
-            legibleGroup = legible
-            // The film can be ready, and its sound switched off, before the lists are here.
-            takesBackWhatIsOff()
             if chapters.isEmpty {
                 let groups = try await asset.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages)
                 var loaded: [ChapterInfo] = []
@@ -385,7 +388,9 @@ final class NativeEngine: NSObject, PlaybackEngine {
             }
             delegate?.engineTracksDidChange(self)
         } catch {
-            // Metadata is optional; playback status reports real failures.
+            // Metadata is optional; playback status reports real failures. Nothing more will be known of the tracks.
+            tracksAreKnown = true
+            delegate?.engineTracksDidChange(self)
         }
     }
 
@@ -430,7 +435,11 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     /// How long "ready" waits for the asset's answer. The answer takes milliseconds; the tracks are loaded by then.
     nonisolated(unsafe) static var assetAnswerLimit: TimeInterval = 1
+    /// Tests: holds the asset's answer back (a slow drive), or lets it fail.
+    nonisolated(unsafe) static var assetHoldForTests: (@Sendable () async throws -> Void)?
     private var assetHasAnswered = false
+    /// The lists of sound and subtitles are in (or will not come). A slow file can be ready before that.
+    private(set) var tracksAreKnown = false
     /// The item is ready and the asset has not answered yet.
     private var waitsForAsset = false
     /// The asset said that something of the file would be missing here; the extended engine takes it.

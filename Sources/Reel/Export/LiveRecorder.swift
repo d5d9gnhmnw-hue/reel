@@ -84,6 +84,9 @@ final class LiveRecorder: @unchecked Sendable {
     var holdReloads: Int64 = 60
     static let onlyOneReader = "This stream can be read only once on this Mac. Close its window, then use Record in Background."
     static let lostMessage = "The stream ended, or the connection to it was lost."
+    static let missingMessage = "Parts of the stream could not be loaded."
+    /// What a message about an early end says about the file: a recorder that only listened has written none.
+    private var whatIsKept: String { packetsWritten > 0 ? "What arrived before is saved." : "Nothing was recorded." }
     /// How far behind the last recorded packet something sent again can be, and how long it is waited out.
     static let replayWindowMicro: Int64 = 120_000_000
     static let replayPatience: TimeInterval = 30
@@ -474,7 +477,7 @@ final class LiveRecorder: @unchecked Sendable {
         let w = av_interleaved_write_frame(oc, p)
         if w < 0 {
             let why = MediaConverter.plainMessage(w)
-            throw ConvertError.failed("Could not write the recording: \(why)\(why.hasSuffix(".") ? "" : ".") What arrived before is saved.")
+            throw ConvertError.failed("Could not write the recording: \(why)\(why.hasSuffix(".") ? "" : ".") \(whatIsKept)")
         }
         packetsWritten += 1
         // Limits set before the recording started: the time written so far (the stream's own clock), and the bytes written to every part.
@@ -742,6 +745,8 @@ final class LiveRecorder: @unchecked Sendable {
                 guard let packet = Packet() else { return nil }
                 var code = av_read_frame(demuxer.context, packet.pointer)
                 if let network = demuxer.network { code = network.settled(code) }
+                // (The picture still comes when only the sound's pieces are missing.)
+                if code >= 0, !endless, demuxer.pieces?.hasStopped == true { av_packet_unref(packet.pointer); code = Demuxer.connectionGaveUp }
                 if code >= 0, let stream = demuxer.context.pointee.streams[packet.streamIndex] {
                     if Demuxer.dropImpossibleTimes(packet.pointer, stream.pointee.time_base) { droppedTimes = true }
                     // Out of place, the pictures of the whole rest would be recorded in the wrong order. One without any time is left out later.
@@ -757,13 +762,18 @@ final class LiveRecorder: @unchecked Sendable {
             let quickReconnects = ReconnectLog.take()
             if quickReconnects > 0 {
                 demuxer.network?.noteReconnects(quickReconnects)
-                switch connectionGovernor.note(reconnects: quickReconnects) {
+                switch inPieces ? .proceed : connectionGovernor.note(reconnects: quickReconnects) {   // (pieces bring their own waits)
                 case .proceed: break
-                case .giveUp: throw ConvertError.failed("The connection kept dropping. What arrived before is saved.")
+                case .giveUp: throw ConvertError.failed("The connection kept dropping. \(whatIsKept)")
                 case .wait(let seconds):
                     let end = Date().addingTimeInterval(seconds)
                     while Date() < end, !stopping { Thread.sleep(forTimeInterval: 0.02) }
                 }
+            }
+            // A film in pieces whose server is gone has ended for libavformat. It is not opened again: that would record it from its beginning.
+            if r < 0, !endless, !stopping, let pieces = demuxer.pieces, pieces.isLost || r == REEL_AVERROR_EOF && pieces.holes > 0 {
+                stoppedBecause = pieces.isLost ? Self.lostMessage : Self.missingMessage
+                break
             }
             if r == REEL_AVERROR_EOF {
                 guard endless, !stopping else { break }
@@ -799,7 +809,7 @@ final class LiveRecorder: @unchecked Sendable {
                 let since = brokenAt ?? now
                 brokenAt = since
                 if maximumReconnects == 0 || (endless ? now - since >= endRetrySeconds : failures > maximumReconnects) {
-                    throw ConvertError.failed("The stream stopped (\(FFmpeg.message(for: r))). What arrived before is saved.")
+                    throw ConvertError.failed("The stream stopped (\(FFmpeg.message(for: r))). \(whatIsKept)")
                 }
                 let wait = now + (endless ? min(8, 0.5 * pow(2, Double(min(failures - 1, 5)))) : min(2, 0.4 * Double(failures)))
                 while ProcessInfo.processInfo.systemUptime < wait, !stopping { Thread.sleep(forTimeInterval: 0.02) }
@@ -809,14 +819,14 @@ final class LiveRecorder: @unchecked Sendable {
                 let ac = again.context
                 let found = findAgain(in: again)
                 let sameShape = found ?? (inputs != startingInputs || Self.tracksMatch(demuxer.context, ac, inputs: inputs))
-                if !sameShape { throw ConvertError.failed("The stream changed its tracks after reconnecting. What arrived before is saved.") }
+                if !sameShape { throw ConvertError.failed("The stream changed its tracks after reconnecting. \(whatIsKept)") }
                 if found == nil, inputs == startingInputs, chosenNumber == nil { again.setActiveStreams(Set(inputs)) } else { leaveOutOthers(again) }
                 demuxer = again
                 times.restartClock()
                 decodeTimes = [:]
                 if inPieces, endless { openedAgain() }
                 reconnects += 1
-                if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. What arrived before is saved.") }
+                if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. \(whatIsKept)") }
                 state.markDiscontinuity()
                 continue
             }
@@ -852,7 +862,7 @@ final class LiveRecorder: @unchecked Sendable {
                 endedAt = nil
                 endTries = 0
                 reconnects += 1
-                if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. What arrived before is saved.") }
+                if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. \(whatIsKept)") }
                 state.markDiscontinuity()
             }
             if let micro {
@@ -889,7 +899,7 @@ final class LiveRecorder: @unchecked Sendable {
         if changes > 0 { stoppedBecause = [Self.formatChanged, stoppedBecause].compactMap { $0 }.joined(separator: " ") }
         wroteTrailer = true
         pre.clear()
-        if !opened { throw ConvertError.cancelled }
+        if !opened { throw stoppedBecause?.contains(Self.lostMessage) == true ? ConvertError.failed("The stream was lost. \(whatIsKept)") : ConvertError.cancelled }
         try closeOutput()
         return parts.first ?? outputURL!
     }

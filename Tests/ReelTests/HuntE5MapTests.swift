@@ -100,6 +100,75 @@ final class HuntE5MapTests: XCTestCase {
         for url in files { XCTAssertEqual(try E5.parts(url).count, 1, url.lastPathComponent) }
     }
 
+    /// A busy Mac's FFmpeg writes several pictures after the pause and only then the sound of the pause (54 of 920 films made for the test above, Dec 26 2026).
+    func testSoundThatComesAfterThePicturesOfAPauseIsNotAJoin() throws {
+        let x264 = ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "1", "-fps_mode", "passthrough", "-c:a", "aac"]
+        let whole = try E5Order(Data(contentsOf: Fixtures.make("e5-late.ts", ["-vf", "select='eq(n,0)+eq(n,600)+eq(n,750)+eq(n,900)+eq(n,1500)+eq(n,1650)+gte(n,1790)'"] + x264, seconds: 60)))
+        for end in [1.41, 1.7, 2.4, 3.3, 9.0, 17.0] {
+            for pictures in [22.0, 27.0, 32.0] {
+                let url = try written("e5-late-\(end)-\(pictures).ts", whole.holdingSound(from: end, untilPicturesUpTo: pictures))
+                let parts = try E5.parts(url)
+                XCTAssertEqual(parts.count, 1, "sound held from \(end) s until the picture at \(pictures) s")
+                XCTAssertEqual(parts.last?.length ?? 0, 60, accuracy: 0.3)
+            }
+        }
+    }
+
+    private func slides(_ name: String, at times: [Double], seconds: Double) throws -> E5Order {
+        let select = times.map { "eq(n,\(Int($0 * 30)))" }.joined(separator: "+")
+        return try E5Order(Data(contentsOf: Fixtures.make(name, ["-vf", "trim=duration=\(seconds),select='\(select)'", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "1", "-fps_mode", "passthrough", "-c:a", "aac"], seconds: seconds)))
+    }
+
+    /// The last picture stands to the end, and all of its sound comes after it: no clock follows that could end the wait. And two pauses before the sound of the first.
+    func testLateSoundBehindTheLastPictureAndTwoPausesAreNoJoin() throws {
+        let last = try written("e5-last.ts", slides("e5-last-made.ts", at: [0, 1, 2, 20, 25], seconds: 90).holdingSound(from: 4, untilPicturesUpTo: 27))
+        var parts = try E5.parts(last)
+        XCTAssertEqual(parts.count, 1, "the last picture stands")
+        XCTAssertEqual(parts.last?.length ?? 0, 90, accuracy: 0.5)
+        let twice = try written("e5-twice.ts", slides("e5-twice-made.ts", at: [0, 1, 2, 13, 16, 27, 30, 34, 38], seconds: 40).holdingSound(from: 4, untilPicturesUpTo: 32))
+        parts = try E5.parts(twice)
+        XCTAssertEqual(parts.count, 1, "two pauses")
+        XCTAssertEqual(parts.last?.length ?? 0, 40, accuracy: 0.5)
+    }
+
+    /// The sound ends for good before the first of two pauses. Whatever that is taken for, the time never runs back.
+    func testTwoPausesAfterTheEndOfTheSoundKeepTheirOrder() throws {
+        let order = try slides("e5-ends-made.ts", at: [0, 1, 2, 17, 22, 37, 42, 47], seconds: 48)
+        let url = try written("e5-ends.ts", order.holdingSound(from: 4, untilPicturesUpTo: .infinity, thenIt: false))
+        let demuxer = try Demuxer(url: url)
+        demuxer.joinTimeline(readingThrough: true)
+        let parts = try XCTUnwrap(demuxer.timeline).all
+        XCTAssertEqual(parts.count, 2)
+        XCTAssertEqual(parts.last?.length ?? 0, 30, accuracy: 0.3, "from the picture at 17 s to the one at 47 s")
+        let picture = try XCTUnwrap(demuxer.info.primaryVideo?.index)
+        var last = -1.0
+        while case .packet(let packet) = demuxer.readPacket() {
+            guard packet.streamIndex == picture, let time = FFmpeg.seconds(packet.pts, demuxer.timeBase(picture)) else { continue }
+            XCTAssertGreaterThan(time, last, "the time runs back")
+            last = time
+        }
+        XCTAssertGreaterThan(last, 25)
+    }
+
+    /// The same order in a file that really is cut stays a join, at the same place and as long as with the sound in time. So does a file whose sound never comes back.
+    func testACutWhoseSoundComesLateIsAJoin() throws {
+        let first = try E1Joined.part("e1-first.ts", E1Joined.h264, offset: 0), later = try E1Joined.part("e5-at16.ts", E1Joined.h264, offset: 16)
+        let plain = try E5.parts(try E1Joined.join("e5-cut-plain.ts", [first, later]))
+        XCTAssertEqual(plain.count, 2)
+        let order = try E5Order(Data(contentsOf: later))
+        for pictures in [17.6, 18.5, 19.5] {
+            let late = try written("e5-later-\(pictures).ts", order.holdingSound(from: 0, untilPicturesUpTo: pictures))
+            let parts = try E5.parts(try E1Joined.join("e5-cut-late-\(pictures).ts", [first, late]))
+            XCTAssertEqual(parts.count, 2, "\(pictures)")
+            XCTAssertEqual(parts.last?.start ?? 0, plain[1].start, accuracy: 0.001)
+            XCTAssertEqual(parts.last?.length ?? 0, plain[1].length, accuracy: 0.05)
+        }
+        let silent = try written("e5-later-silent.ts", order.holdingSound(from: 0, untilPicturesUpTo: .infinity, thenIt: false))
+        let parts = try E5.parts(try E1Joined.join("e5-cut-silent.ts", [first, silent]))
+        XCTAssertEqual(parts.count, 2, "no sound after the cut")
+        XCTAssertEqual(parts.last?.start ?? 0, plain[1].start, accuracy: 0.001)
+    }
+
     /// The other side of it: twelve seconds cut out are a join.
     func testACutOfTwelveSecondsIsAJoin() throws {
         for ext in ["ts", "mpg"] {
@@ -229,7 +298,7 @@ final class HuntE5MapTests: XCTestCase {
     func testWhatIsKeptOfAJoinedRecording() throws {
         let url = try fresh(try E1Joined.forward())
         XCTAssertEqual(try E5.parts(url).count, 2)
-        let kept = try XCTUnwrap(StateIsolation.defaults.data(forKey: "joinedFiles"))
+        let kept = try XCTUnwrap(StateIsolation.defaults.data(forKey: "joinedFiles2"))
         let text = String(decoding: kept, as: UTF8.self)
         XCTAssertFalse(text.contains(url.deletingPathExtension().lastPathComponent))
         XCTAssertFalse(text.contains("e1-forward"))
@@ -237,15 +306,15 @@ final class HuntE5MapTests: XCTestCase {
         try E5.forgetMaps()
         XCTAssertEqual(try E5.parts(url).count, 3, "the file has changed")
         // It was written a moment ago, so it is kept when it is closed.
-        spin(5) { StateIsolation.defaults.data(forKey: "joinedFiles") != kept }
+        spin(5) { StateIsolation.defaults.data(forKey: "joinedFiles2") != kept }
         try E5.forgetMaps()
         let reads = E2.Reads.watch()
         XCTAssertEqual(try E5.parts(url).count, 3)
         XCTAssertEqual(reads.count, 0, "it was read through again")
         // An ordinary recording is not kept.
-        let before = StateIsolation.defaults.data(forKey: "joinedFiles")
+        let before = StateIsolation.defaults.data(forKey: "joinedFiles2")
         XCTAssertEqual(try E5.parts(try fresh(try E1Joined.part("e1-first.ts", E1Joined.h264, offset: 0))).count, 1)
-        XCTAssertEqual(StateIsolation.defaults.data(forKey: "joinedFiles"), before)
+        XCTAssertEqual(StateIsolation.defaults.data(forKey: "joinedFiles2"), before)
     }
 
     /// Before the recording has been read through its length is the container's own, here half of it: that is no reason to forget the place.
@@ -361,5 +430,55 @@ final class HuntE5MapTests: XCTestCase {
         XCTAssertLessThan(worst, 0.1)
         TimelineMap.beforeRead = nil
         while !looker.isFinished { Thread.sleep(forTimeInterval: 0.02) }
+    }
+}
+
+/// The packets of a transport stream of FFmpeg's, put into another order. Each stream keeps its own, so its count runs on.
+struct E5Order {
+    private struct Piece { var pid: Int; var pts: Double?; var bytes: Data }
+    private var pieces: [Piece] = []
+    private let picture = 0x100, sound = 0x101
+
+    init(_ data: Data) throws {
+        let b = [UInt8](data)
+        var times: [Int: Double] = [:]
+        for i in stride(from: 0, to: b.count - 187, by: 188) {
+            guard b[i] == 0x47 else { throw PlainFailure("not a plain transport stream") }
+            let pid = Int(b[i + 1] & 0x1F) << 8 | Int(b[i + 2])
+            let p = i + 4 + (b[i + 3] & 0x20 != 0 ? 1 + Int(b[i + 4]) : 0)
+            if b[i + 1] & 0x40 != 0, p + 14 <= i + 188, b[p] == 0, b[p + 1] == 0, b[p + 2] == 1, b[p + 7] & 0x80 != 0 {
+                let t = UInt64(b[p + 9] >> 1 & 7) << 30 | UInt64(b[p + 10]) << 22 | UInt64(b[p + 11] >> 1) << 15 | UInt64(b[p + 12]) << 7 | UInt64(b[p + 13] >> 1)
+                times[pid] = Double(t) / 90_000
+            }
+            pieces.append(Piece(pid: pid, pts: times[pid], bytes: data.subdata(in: data.startIndex + i..<data.startIndex + i + 188)))
+        }
+        // FFmpeg's own order depends on how busy the Mac is: picture and sound by time, tables where they stood and counted anew.
+        var time = -Double.infinity, keyed: [(time: Double, index: Int)] = []
+        for (index, piece) in pieces.enumerated() {
+            if piece.pid == picture || piece.pid == sound { time = piece.pts ?? time }
+            keyed.append((time, index))
+        }
+        pieces = keyed.sorted { ($0.time, $0.index) < ($1.time, $1.index) }.map { pieces[$0.index] }
+        var counts: [Int: UInt8] = [:]
+        for i in pieces.indices where pieces[i].pid != picture && pieces[i].pid != sound {
+            let pid = pieces[i].pid, at = pieces[i].bytes.startIndex + 3
+            pieces[i].bytes[at] = pieces[i].bytes[at] & 0xF0 | counts[pid, default: 0]
+            counts[pid] = (counts[pid, default: 0] + 1) & 0x0F
+        }
+    }
+
+    /// Sound later than `start` waits until every picture up to `end` is written.
+    func holdingSound(from start: Double, untilPicturesUpTo end: Double, thenIt comes: Bool = true) -> Data {
+        var out = Data(), held: [Data] = []
+        let last = pieces.lastIndex { $0.pid == picture && ($0.pts ?? 0) <= end } ?? 0
+        // (Pictures that stood behind sound of the pause come forward: everything up to the last of them that is not sound is written first.)
+        for (i, piece) in pieces.enumerated() {
+            if piece.pid == sound, (piece.pts ?? 0) > start, i <= last { held.append(piece.bytes); continue }
+            if i == last + 1 { if comes { held.forEach { out.append($0) } }; held = [] }
+            if piece.pid == sound, !comes, (piece.pts ?? 0) > start { continue }
+            out.append(piece.bytes)
+        }
+        if comes { held.forEach { out.append($0) } }
+        return out
     }
 }

@@ -19,6 +19,8 @@ struct GeneratedSubtitlesState: Equatable {
     var lastError: String?
     /// The version of the newest cue list applied (events can arrive out of order).
     var version = 0
+    /// The code under which this film's lists are saved, as worked out when it opened: for a run that ends while the drive is away.
+    var savedListKey: String?
 
     var hasTrack: Bool { !cues.isEmpty }
     var trackTitle: String { SpeechLocalePicker.trackTitle(language: language) }
@@ -74,7 +76,11 @@ extension PlayerModel {
         let store = generatedStore
         Task.detached(priority: .utility) {
             DiscTitleKeys.moveOldSubtitles(of: url, in: store)
-            guard let key = GeneratedSubtitleStore.key(for: url), let entry = store.load(key: key), !entry.cues.isEmpty else { return }
+            let fileKey = GeneratedSubtitleStore.key(for: url)
+            await MainActor.run { [weak self] in
+                if let self, self.loadGeneration == generation { self.generated.savedListKey = fileKey }
+            }
+            guard let key = fileKey, let entry = store.load(key: key), !entry.cues.isEmpty else { return }
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, !self.generated.isRunning, !self.generated.hasTrack else { return }
                 self.adopt(entry.cues, language: entry.language)
@@ -131,6 +137,7 @@ extension PlayerModel {
         generationPicksAtStart = subtitlePickCount
         let store = generatedStore
         let transcriber = speechTranscriber
+        let knownKey = generated.savedListKey
         let language = locale.identifier(.bcp47)
         generated.isRunning = true
         generated.isComplete = false
@@ -148,7 +155,7 @@ extension PlayerModel {
                 try await Self.checkPermission()
                 let generator = SubtitleGenerator(transcriber: transcriber)
                 let outcome = try await generator.run(request, onEvent: deliver)
-                let saveError = Self.save(outcome.cues, language: language, of: url, in: store)
+                let saveError = Self.save(outcome.cues, language: language, of: url, in: store, knownKey: knownKey)
                 await MainActor.run { [weak self] in self?.finishGenerating(outcome, token: token, saveError: saveError) }
             } catch is CancellationError {
                 await MainActor.run { [weak self] in self?.stoppedGenerating(token: token, error: nil) }
@@ -159,10 +166,14 @@ extension PlayerModel {
     }
 
     /// The saved copy of a finished run; the text of the problem when it could not be written.
-    private nonisolated static func save(_ cues: [GeneratedCue], language: String, of url: URL, in store: GeneratedSubtitleStore) -> String? {
-        guard let key = GeneratedSubtitleStore.key(for: url) else { return nil }
+    private nonisolated static func save(_ cues: [GeneratedCue], language: String, of url: URL, in store: GeneratedSubtitleStore, knownKey: String?) -> String? {
+        // The code of the file as it is now comes first (a file that still grows has another by then). With the drive away, the code from the
+        // opening only takes a first list: an earlier one is not replaced by a run whose file cannot be looked at anymore.
+        guard let key = GeneratedSubtitleStore.key(for: url) ?? knownKey.flatMap({ store.load(key: $0) == nil ? $0 : nil }) else { return url.isFileURL ? Self.driveNotConnected : nil }
         do { try store.save(cues, language: language, key: key); return nil } catch { return error.localizedDescription }
     }
+
+    nonisolated static let driveNotConnected = "This file is no longer where it was, or its drive is not connected."
 
     @MainActor
     private func apply(_ event: SubtitleGenerator.Event, token: Int) {
@@ -251,6 +262,7 @@ extension PlayerModel {
     /// A failure in a sentence a person can act on.
     nonisolated static func plainWords(for error: Error) -> String {
         if let known = error as? SpeechGenerationError { return known.message }
+        if let plain = error as? PlainFailure { return plain.message }
         if let ffmpeg = error as? FFmpegError { return "The sound of this file could not be read (\(ffmpeg.context))." }
         let text = error.localizedDescription
         return text.isEmpty ? "Subtitles could not be generated." : "Subtitles could not be generated: \(text)"
@@ -288,7 +300,9 @@ extension PlayerModel {
         guard canRemoveGeneratedSubtitles else { return }
         if activeExternalSubtitleID == GeneratedSubtitlesState.trackID { setSubtitleTrack(nil, announce: false) }
         externalSubtitles.removeAll { $0.id == GeneratedSubtitlesState.trackID }
+        let savedListKey = generated.savedListKey
         generated = GeneratedSubtitlesState()
+        generated.savedListKey = savedListKey
         refreshCues(at: displayTime)
         if let url, url.isFileURL {
             let store = generatedStore

@@ -539,7 +539,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
         let wanted = index ?? info?.primaryVideo?.index
         guard wanted != videoStreamIndex else { return }
         videoStreamIndex = wanted
-        restartWithCurrentSelection()
+        if loaded { restartWithCurrentSelection() }   // (before the first load there is no run to restart)
     }
 
     /// The streams playing now (tests and statistics).
@@ -2007,6 +2007,7 @@ private final class Session: @unchecked Sendable {
     private func readLoop() {
         guard land() else { return }
         var consecutiveErrors = 0
+        var failingSince = Date(), lostDrive = false
         var isFirst = true
         while !isCancelled {
             progress.asks()
@@ -2016,6 +2017,7 @@ private final class Session: @unchecked Sendable {
             case .packet(let packet):
                 progress.answered()
                 consecutiveErrors = 0
+                lostDrive = false
                 if let v = video, packet.streamIndex == v.index {
                     if let t = sourceSeconds(packet, stream: v.index, demuxer: demuxer) { audioCoverage.noteRead(t); progress.note(.picture, at: t) }
                     captions?.handle(packet, offset: demuxer.startOffsetSeconds, timeBase: demuxer.timeBase(v.index), isCancelled: { isCancelled })
@@ -2048,15 +2050,21 @@ private final class Session: @unchecked Sendable {
                 return
             case .failure(let code):
                 if code == REEL_AVERROR_EAGAIN { usleep(5_000); continue }
+                if consecutiveErrors == 0 { failingSince = Date() }
                 consecutiveErrors += 1
                 demuxer.damage.addRead()
+                if ResilienceWording.isDriveGone(code: code) { lostDrive = true }   // (what an MP4 answers after that looks like damage)
                 if consecutiveErrors > 20 {
                     // Garbage in the middle of a file ends what can be read from it, which is the same as the file ending there:
                     // only a drive or share that went away (an I/O error) is a failure worth a message.
-                    if ResilienceWording.isDriveGone(code: code) { setFailure(PlainFailure(ResilienceWording.driveGone)) }
+                    if lostDrive { setFailure(PlainFailure(ResilienceWording.driveGone)) }
+                    // A server that says no has not ended the stream (Demuxer has judged a "not found" that is an end).
+                    else if demuxer.network != nil, NetworkError.isRefusal(code) || code == NetworkError.unauthorized { setFailure(FFmpegError(code, "The server stopped sending")) }
                     finishReading()
                     return
                 }
+                // One failed read may be a share that stumbled. (A drive that takes long to say no each time is not asked twenty times.)
+                if -failingSince.timeIntervalSinceNow < 10 { demuxer.readAgainAfterFailure() }
             }
         }
     }

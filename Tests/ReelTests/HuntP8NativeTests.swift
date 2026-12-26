@@ -23,6 +23,26 @@ enum P8 {
         return model
     }
 
+    final class Moment: @unchecked Sendable {
+        private let lock = NSLock()
+        private var date: Date?
+        var value: Date? { get { lock.withLock { date } } set { lock.withLock { date = newValue } } }
+    }
+
+    /// When the file can no longer be read, asked fifty times a second past every cache.
+    static func momentItGoes(_ url: URL) -> Moment {
+        let moment = Moment(), file = Darwin.open(url.path, O_RDONLY | O_CLOEXEC)
+        _ = fcntl(file, F_NOCACHE, 1)
+        Thread.detachNewThread {
+            var byte: UInt8 = 0
+            let end = Date().addingTimeInterval(60)
+            while pread(file, &byte, 1, 0) == 1, Date() < end { usleep(20_000) }
+            if Date() < end { moment.value = Date() }
+            Darwin.close(file)
+        }
+        return moment
+    }
+
     static func open(_ url: URL, in model: PlayerModel, playlist: Playlist? = nil) async {
         model.open(url, playlist: playlist)
         await wait(15) { model.status == .ready }
@@ -59,7 +79,7 @@ final class HuntP8DriveTests: XCTestCase {
     /// The film stops with the message, its place is kept, and nothing in the list is skipped, although the file was reached by Next.
     func testAPulledDriveStopsAnMP4AndKeepsItsPlace() async throws {
         try reelSkipUnless(Fixtures.available, "Homebrew ffmpeg needed to build fixtures")
-        let local = try Fixtures.make("p8-drive.mp4", P8.film, seconds: 24)
+        let local = try Fixtures.make("p8-drive-60.mp4", P8.film, seconds: 60)   // (long enough that a slow eject does not get it into its last ten seconds)
         let mount = try mount().mount
         let films = ["one", "two", "three"].map { mount.appendingPathComponent("\($0).mp4") }
         for film in films { try FileManager.default.copyItem(at: local, to: film) }
@@ -70,15 +90,19 @@ final class HuntP8DriveTests: XCTestCase {
         await P8.wait(20) { model.url == films[1] && model.status == .ready && model.currentTime > 6 }
         try reelSkipUnless(model.currentTime > 6, "the film did not start")
         XCTAssertEqual(model.engineKind, .native)
+        // The film plays on while this waits for the eject (two seconds, on a busy Mac ten), so the moment the drive really goes is measured.
+        let before = model.engine?.currentTime ?? 0, start = Date(), gone = P8.momentItGoes(films[1])
         volume?.detach()
-        let pulledAt = model.currentTime
+        await P8.wait(5) { gone.value != nil }
+        let pulledAt = before + (try XCTUnwrap(gone.value, "the drive did not go: the test proves nothing")).timeIntervalSince(start)
         await P8.wait(30) { if case .failed = model.status { true } else { model.reachedEnd || model.url != films[1] } }
         let saved = model.preferences.savedPosition(for: films[1])
         XCTAssertEqual(model.status, .failed(ResilienceWording.driveGone))
         XCTAssertFalse(model.reachedEnd, "the film did not finish")
         XCTAssertFalse(model.isPlaying)
         XCTAssertEqual(model.url, films[1], "the list does not move on")
-        XCTAssertEqual(saved ?? -1, pulledAt - 1.5, accuracy: 2.5, "the place is kept, without the seconds over the frozen picture")
+        // (Asked every 2 s and once more 1 s later, Reel knows 1 to 3.2 s after the moment, and goes back 3 s.)
+        XCTAssertEqual(saved ?? -1, pulledAt - 1.1, accuracy: 1.8, "the place is kept, without the seconds over the frozen picture")
         await P8.wait(1) { false }
         XCTAssertEqual(model.url, films[1], "and does not move on a moment later either")
         XCTAssertEqual(model.status, .failed(ResilienceWording.driveGone))

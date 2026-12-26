@@ -30,6 +30,8 @@ struct WelcomeView: View {
         .onAppear { continueWatching.refresh(); recents.verifyRemote() }
         .onDisappear { continueWatching.stop() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in continueWatching.refresh(); recents.verifyRemote() }
+        // A disk that is plugged in while the start screen shows brings its films back.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in continueWatching.refresh(); recents.verifyRemote() }
         .onChange(of: model.preferences.resumePlayback) { _, _ in continueWatching.refresh() }
         .onChange(of: model.preferences.showContinueWatching) { _, _ in continueWatching.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .reelWatchMarksChanged)) { _ in continueWatching.refresh() }

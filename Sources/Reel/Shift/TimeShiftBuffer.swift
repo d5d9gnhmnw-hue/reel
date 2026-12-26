@@ -389,7 +389,7 @@ extension Demuxer {
     static func noteRead(_ session: NetworkSession, context: UnsafeMutablePointer<AVFormatContext>, startOffset: Double, result: Int32, packet: Packet, cancelled: () -> Bool) -> Bool {
         let reconnects = ReconnectLog.take()
         session.noteReconnects(reconnects)
-        let giveUp = session.govern(reconnects: reconnects, cancelled: cancelled)
+        let giveUp = !session.isInPieces && session.govern(reconnects: reconnects, cancelled: cancelled)
         guard result == 0 else { return giveUp }
         var pts: Double?
         let index = packet.streamIndex

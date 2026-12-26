@@ -349,6 +349,7 @@ extension PlayerModel {
         }()
         let playhead = currentTime
         let store = generatedStore
+        let knownKey = generated.savedListKey
         let translator = subtitleTranslator
         let interrupt = IOInterruptToken()
         translationInterrupt = interrupt
@@ -383,7 +384,7 @@ extension PlayerModel {
                 let outcome = try await runner.run(cues: cues, from: sourceLanguage, to: target, playhead: playhead) { deliver($0, trackID) }
                 try Task.checkCancellation()   // a Cancel that lands as the last batch returns must not leave a saved copy behind
                 let saveError: String? = {
-                    guard let fileKey = GeneratedSubtitleStore.key(for: url) else { return nil }
+                    guard let fileKey = GeneratedSubtitleStore.key(for: url) ?? knownKey else { return url.isFileURL ? Self.driveNotConnected : nil }
                     let header = TranslatedSubtitleKeys.Header(target: target, source: sourceLanguage, fingerprint: fingerprint, sourceKind: source.kindName, sourceName: sourceName)
                     do { try store.saveText(TranslatedSubtitleKeys.webVTT(outcome.cues, header: header), key: TranslatedSubtitleKeys.key(fileKey: fileKey, sourceFingerprint: fingerprint, target: target)); return nil } catch { return error.localizedDescription }
                 }()
@@ -489,6 +490,7 @@ extension PlayerModel {
 
     nonisolated static func translationWords(for error: Error) -> String {
         if let known = error as? SubtitleTranslationError { return known.message }
+        if let plain = error as? PlainFailure { return plain.message }
         if let ffmpeg = error as? FFmpegError { return "The subtitle track could not be read (\(ffmpeg.context))." }
         let text = error.localizedDescription
         return text.isEmpty ? "Subtitles could not be translated." : "Subtitles could not be translated: \(text)"

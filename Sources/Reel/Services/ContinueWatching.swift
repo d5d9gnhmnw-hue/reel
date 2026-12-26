@@ -106,6 +106,9 @@ enum BoundedFileCheck {
         var waiting: [Call] = []
     }
 
+    /// Seconds before each further look while a file has not answered (a disk that is waking up). After the last one it is left alone.
+    static let laterLooks: [Double] = [3, 8, 20]
+
     private static let linesLock = NSLock()
     nonisolated(unsafe) private static var lines: [String: Line] = [:]
 
@@ -294,6 +297,8 @@ final class ContinueWatchingStore {
     /// How long a refresh waits for the file checks (a dead network volume must not hold the welcome screen back).
     @ObservationIgnored private let checkTimeout: TimeInterval
     @ObservationIgnored private var checkTask: Task<Void, Never>?
+    /// The wait for the next look at files that have not answered. Apart from `checkTask`, so that waiting for a look does not wait for this.
+    @ObservationIgnored private var laterTask: Task<Void, Never>?
     @ObservationIgnored private var generation = 0
     /// Files that could not be probed for a length: not tried again while this window shows.
     @ObservationIgnored private var probeFailed = Set<URL>()
@@ -324,8 +329,12 @@ final class ContinueWatchingStore {
     /// Reads the resume points again (the welcome screen appeared, or the app came forward) and starts what is missing: lengths of older
     /// points, then pictures. The main thread never touches the files: which of them still exist is found on other threads, and the cards
     /// follow when that is known (a moment later at most `checkTimeout` seconds).
-    func refresh() {
+    func refresh() { look(0) }
+
+    /// `round` counts the further looks already made at files that did not answer.
+    private func look(_ round: Int) {
         generation += 1
+        laterTask?.cancel()
         guard isEnabled else {
             checkTask?.cancel()
             if !items.isEmpty { items = [] }
@@ -346,6 +355,13 @@ final class ContinueWatchingStore {
             self.apply(candidates, answer: answer)
             self.probeMissingDurations(in: points)
             self.loadPictures()
+            guard answer.answered.count < candidates.count, round < BoundedFileCheck.laterLooks.count else { return }
+            self.laterTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(BoundedFileCheck.laterLooks[round]))
+                guard let self, !Task.isCancelled, ticket == self.generation else { return }
+                // Read anew: a card removed meanwhile stays removed.
+                self.look(round + 1)
+            }
         }
     }
 
@@ -429,6 +445,8 @@ final class ContinueWatchingStore {
     }
 
     func stop() {
+        checkTask?.cancel()
+        laterTask?.cancel()
         pictureTask?.cancel()
         probeTask?.cancel()
     }

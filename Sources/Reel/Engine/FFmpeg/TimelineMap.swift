@@ -78,6 +78,13 @@ final class TimelineMap: @unchecked Sendable {
     private var brokeSinceClock = false
     /// The latest presentation time of sound in the last stretch.
     private var soundEnd: Double?
+    /// Parts after a forward jump that are not judged yet, in order. Every packet follows, but the sound has said nothing since: a muxer may write several
+    /// pictures after a pause before the sound of the pause.
+    private var waiting: [Stretch] = []
+    /// What the sound after such a jump says: true when it goes on where it was, false when it jumped as well, nil when none has come.
+    private var soundGoesOn: Bool?
+    /// How far the clock runs on while the sound is waited for. (FFmpeg holds a stream back for 10 seconds.)
+    private static let soundWait = 30.0
     /// When the size of a file read through was looked at last (a recording grows).
     private var lookedAt = 0.0
     private var owners = 0
@@ -149,7 +156,8 @@ final class TimelineMap: @unchecked Sendable {
         var packetSize: Int
         var parts: [Stretch]
     }
-    private static let keptKey = "joinedFiles"
+    /// (The files kept under "joinedFiles" up to 1.1.0 are read once more: some with long pauses were taken for joined ones.)
+    private static let keptKey = "joinedFiles2"
     private static let keptLock = NSLock()
     /// The map as it stands is in the store.
     private var isKept = false
@@ -261,7 +269,7 @@ final class TimelineMap: @unchecked Sendable {
         scanned = at + Int64(used)
         isKept = false
         var done: [@Sendable () -> Void] = []
-        if at + Int64(bytes.count) >= length { finished = true; readThrough = true; done = handlers; handlers = [] }
+        if at + Int64(bytes.count) >= length { judge(); finished = true; readThrough = true; done = handlers; handlers = [] }
         let moved = used > 0 || finished
         let joined = finished && stretches.count > 1
         lock.unlock()
@@ -359,7 +367,20 @@ final class TimelineMap: @unchecked Sendable {
     private func note(pts: Double, sound: Bool = false) {
         func near(_ clock: Double) -> Bool { (-1.0...10.0).contains(Self.near(pts - clock)) }
         if let r = rival, near(r.lastRaw) { rival?.note(pts: pts); return }
-        if let s = suspect, near(s.lastRaw) { suspect?.note(pts: pts); return }
+        func within(_ s: Stretch) -> Bool { (-1.0...10.0 + max(0, Self.near(s.lastRaw - s.raw))).contains(Self.near(pts - s.raw)) }
+        let jumped = suspect.map(within) ?? false, part = jumped ? nil : waiting.lastIndex(where: within)
+        if sound, suspect != nil || !waiting.isEmpty {
+            if let end = soundEnd, (-1.0...Self.backwardLimit).contains(Self.near(pts - end)) {
+                if soundGoesOn == nil { soundGoesOn = true }
+                soundEnd = pts
+                // The last picture may stand for minutes: all of its sound belongs to it.
+                if soundGoesOn == true, !jumped, part == nil, let last = waiting.last, Self.near(pts - last.raw) > 0 { waiting[waiting.count - 1].note(pts: pts); return }
+            } else if jumped || part != nil {
+                soundGoesOn = false
+            }
+        }
+        if jumped { suspect?.note(pts: pts); return }
+        if let part { waiting[part].note(pts: pts); return }
         guard let current = stretches.last else { return }
         let follows = current.endPTS.map { (-1.0...Self.backwardLimit).contains(Self.near(pts - $0)) } ?? false
         guard near(current.lastRaw) || follows else { return }
@@ -389,7 +410,9 @@ final class TimelineMap: @unchecked Sendable {
         } else {
             rival = Stretch(byte: byte, raw: raw, lastRaw: raw, lastByte: byte, start: 0, clocks: [pid])
         }
-        guard byte - clockByte > 4 << 20, var next = rival, let current = stretches.last else { return }
+        guard byte - clockByte > 4 << 20, var next = rival else { return }
+        judge()
+        guard let current = stretches.last else { return }
         clockPID = next.clocks[0]
         clockByte = byte
         rival = nil
@@ -422,35 +445,79 @@ final class TimelineMap: @unchecked Sendable {
             stretches = [Stretch(byte: 0, raw: raw, lastRaw: raw, lastByte: byte, start: 0, clocks: [clockPID])]
             return
         }
-        let step = Self.near(raw - current.lastRaw)
+        let step = Self.near(raw - (waiting.last ?? current).lastRaw)
         let runsOn = step >= -Self.backwardLimit && step <= Self.forwardLimit
         if runsOn {
             suspect = nil
+            if let first = waiting.first {
+                if step > 0 { waiting[waiting.count - 1].lastRaw = raw; waiting[waiting.count - 1].lastByte = byte }
+                let heard = soundGoesOn != nil || brokeSinceClock
+                if heard ? soundGoesOn == false || brokeSinceClock || Self.near(raw - first.raw) >= 1 : Self.near(raw - first.raw) >= Self.soundWait { judge() }
+                return
+            }
+            soundGoesOn = nil
             brokeSinceClock = false
             if step > 0 { stretches[stretches.count - 1].lastRaw = raw; stretches[stretches.count - 1].lastByte = byte }
             return
         }
         guard var s = suspect, (0...Self.forwardLimit).contains(Self.near(raw - s.lastRaw)) else {
             suspect = Stretch(byte: byte, raw: raw, lastRaw: raw, lastByte: byte, start: 0, clocks: [clockPID])
+            if waiting.isEmpty { soundGoesOn = nil }
             return
         }
         suspect = nil
         s.lastRaw = raw
         s.lastByte = byte
+        if let first = waiting.first {
+            // One pause after another, and still no sound.
+            if step > 0, soundGoesOn == nil, !brokeSinceClock, Self.near(raw - first.raw) < Self.soundWait { waiting.append(s); return }
+            // The break may be the one of this jump: the parts before it are judged by what was heard, this one by the packets.
+            let broke = brokeSinceClock
+            brokeSinceClock = false
+            judge()
+            brokeSinceClock = broke
+        }
+        judge(s, at: raw)
+    }
+
+    /// A part whose clock has jumped, seen twice.
+    private func judge(_ s: Stretch, at raw: Double) {
+        guard let current = stretches.last else { return }
         // A pause of the picture (slides, a camera that waits): the clock is written with the pictures only, so it steps forward by the length of the pause.
         // The sound that ran on up to there says so. Sound that was there up to the jump and has nothing for the time between says that a piece is missing. Without
         // sound the packets decide, which are counted without a break in a pause. After a cut the count of one stream goes on by chance once in sixteen times,
         // so every stream that comes within a second is heard first.
-        let soundRanOn = current.endPTS.map { (-Self.backwardLimit...10).contains(Self.near($0 - s.raw)) } ?? false
+        let soundRanOn = ranOn(to: s)
         let isForward = Self.near(s.raw - current.lastRaw) > 0
-        let soundStopped = soundEnd.map { (-1.0...Self.backwardLimit).contains(Self.near($0 - current.lastRaw)) } ?? false
+        let soundStopped = soundGoesOn != true && (soundEnd.map { (-1.0...Self.backwardLimit).contains(Self.near($0 - current.lastRaw)) } ?? false)
         let countRanOn = kind == .transport && !soundStopped && !brokeSinceClock
         if isForward, !soundRanOn, countRanOn, Self.near(raw - s.raw) < 1 { suspect = s; return }
+        // Pictures alone since the jump, and nothing is broken: the sound that comes next decides.
+        if isForward, !soundRanOn, kind == .transport, soundStopped, !brokeSinceClock, soundGoesOn == nil { waiting = [s]; return }
         let paused = isForward && (soundRanOn || countRanOn)
         brokeSinceClock = false
-        if paused { goOn(to: s); return }
-        s.start = current.start + current.length
-        stretches.append(s)
+        soundGoesOn = nil
+        if paused { goOn(to: s) } else { join(s) }
+    }
+
+    private func ranOn(to s: Stretch) -> Bool { stretches.last?.endPTS.map { (-Self.backwardLimit...10).contains(Self.near($0 - s.raw)) } ?? false }
+
+    /// The parts that waited for the sound: it went on (pauses), it jumped as well, or it has not come (a piece is missing at the first jump).
+    private func judge() {
+        guard let first = waiting.first else { return }
+        let paused = ranOn(to: first) || (soundGoesOn == true && !brokeSinceClock), parts = waiting
+        waiting = []
+        brokeSinceClock = false
+        soundGoesOn = nil
+        if paused { goOn(to: first) } else { join(first) }
+        parts.dropFirst().forEach { goOn(to: $0) }
+    }
+
+    private func join(_ part: Stretch) {
+        guard let current = stretches.last else { return }
+        var next = part
+        next.start = current.start + current.length
+        stretches.append(next)
         soundEnd = nil
     }
 

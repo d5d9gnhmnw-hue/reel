@@ -198,6 +198,7 @@ enum DiscGuard {
         process.executableURL = helper
         process.arguments = ["--disc-probe", source.root.path]
         let out = Pipe()
+        defer { try? out.fileHandleForReading.close() }   // (Left alone it stays open until the asking thread is done: one more per disc looked at.)
         process.standardOutput = out
         process.standardError = FileHandle.nullDevice
         do { try process.run() } catch { throw DiscError.helperFailed(error.localizedDescription) }

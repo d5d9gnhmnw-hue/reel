@@ -117,6 +117,7 @@ enum ConvertCLI {
             if result.hardwareDecode != nil { print("zero-copy decode to encode: \(result.zeroCopy ? "yes" : "no")") }
             var checks = ConvertVerify.verify(plan: plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
             if let changed = ConvertVerify.sourceChangedCheck(before: stampBefore, source: request.source) { checks.append(changed) }
+            if let missing = ConvertVerify.missingPartsCheck(result) { checks.append(missing) }
             let captions = ConvertCaptions.finish(info: info, convertPlan: plan, request: request, output: result.url)
             if let check = captions.check { checks.append(check) }
             if let note = captions.plan.note { print("captions: \(note)") }

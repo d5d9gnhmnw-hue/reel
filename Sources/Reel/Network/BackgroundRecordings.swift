@@ -130,7 +130,7 @@ final class BackgroundRecordings {
             guard recorder != nil else { return }
             RecordingRegistry.shared.lastRecording = summary.url
             // Nobody chose this end: it may have come in the first minutes of a long recording, with nobody looking.
-            if summary.stoppedBecause?.contains(LiveRecorder.lostMessage) == true { tell("The background recording ended", text); return }
+            if [LiveRecorder.lostMessage, LiveRecorder.missingMessage].contains(where: { summary.stoppedBecause?.contains($0) == true }) { tell("The background recording ended", text); return }
             WindowManager.shared.current?.flash(symbol: "record.circle", text: text, duration: 4)
         case .failure(let error):
             if let e = error as? ConvertError, e == .cancelled { message = "The background recording was stopped. Nothing had been saved yet."; return }

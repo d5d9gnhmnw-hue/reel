@@ -27,6 +27,7 @@ extension PlayerModel {
 
     func goToLive() {
         guard canGoToLive, let engine else { return }
+        callOffTheQuestion()
         reachedEnd = false
         pausedByViewer = false   // Go to Live plays
         engine.goToLiveEdge()

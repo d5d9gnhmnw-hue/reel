@@ -16,7 +16,11 @@ struct NetworkPlayback {
     /// Set while a retry is the reason the stream is opening, so the open does not start the count again.
     var isRetrying = false
     /// A try is scheduled and has not opened yet.
-    var isAwaitingRetry = false
+    var isAwaitingRetry = false { didSet { if !isAwaitingRetry { asksWhetherOver = false } } }
+    /// What is awaited is the answer whether an ended broadcast is over. Its engine still stands there, with what is kept of it.
+    var asksWhetherOver = false
+    /// The viewer called that question off by going back: it is asked again at the next end.
+    var wasCalledOff = false
     /// The newest playlist that was asked for and is still being fetched or read (only that one may open).
     var openRequest = 0
     /// How many of these requests were answered and used.
@@ -27,8 +31,18 @@ struct NetworkPlayback {
     var opensBefore: Int?
     /// A playlist file is being read for this window.
     var isAwaitingList = false
-    /// Where the stream stood when it dropped: the reconnect goes on from there, whatever the resume setting says.
+    /// Where the film stood when it broke off (also one from a drive): what goes on with it starts there, whatever the resume setting says.
     var resumeAt: Double?
+    /// It has played since the viewer opened it: its address is good, whatever the server says about it now.
+    var hasPlayed = false
+    /// It had no length when it broke off.
+    var isBroadcast = false
+    /// The end that comes now is the real one: nothing is asked again.
+    var isOver = false
+    /// Why FFmpeg could not read what this open got, while the system player has its turn.
+    var openFailure: Error?
+    /// What an ended broadcast's address has just answered, open already.
+    var answer: (demuxer: Demuxer, info: MediaInfo)?
 }
 
 @MainActor
@@ -104,8 +118,13 @@ extension PlayerModel {
         if !retrying {
             networkPlayback.attempts = 0
             networkPlayback.resumeAt = nil
+            networkPlayback.hasPlayed = false
+            networkPlayback.isBroadcast = false
             NetworkRetry.clear(url)
         }
+        networkPlayback.isOver = false
+        networkPlayback.wasCalledOff = false
+        networkPlayback.openFailure = nil
         networkPlayback.stalled = false
         networkPlayback.readySince = nil
         networkPlayback.announcedReconnects = retrying ? (NetworkRegistry.shared.session(for: url)?.snapshot().reconnects ?? 0) : 0
@@ -115,6 +134,7 @@ extension PlayerModel {
 
     /// Called when the engine is ready: the stream is playing.
     func networkDidBecomeReady() {
+        networkPlayback.hasPlayed = true
         guard isNetworkSource else { return }
         networkPlayback.readySince = Date()
         if let url, NetworkRetry.isRetrying(url), networkPlayback.attempts > 0 {
@@ -139,25 +159,161 @@ extension PlayerModel {
             askForLogin(url: url)
             return true
         }
-        if networkPlayback.attempts > 0, scheduleReconnect(code: code, reason: error.localizedDescription) { return true }
+        // An address the viewer chose fails at once; the next one of a list is asked twice more.
+        if networkPlayback.attempts > 0 || openStep != 0 && NetworkError.isRefusal(code), scheduleReconnect(code: code, reason: error.localizedDescription) { return true }
         if let text = Self.plainNetworkFailure(error) {
-            failLoad(text)
+            giveUp(text, code: code)
             return true
         }
+        networkPlayback.openFailure = error
         return false
+    }
+
+    /// The server's answer is final. One reached by Next or by the list moving on is skipped, like a file that does not open. Busy, or a page in place of the
+    /// film, may be all of the server, and the next entry is on the same one: one is skipped, the second in a row keeps its card.
+    private func giveUp(_ text: String, code: Int32) {
+        let mayBeTheServer = [NetworkError.server, NetworkError.tooManyRequests, NetworkError.invalidData, NetworkError.demuxerNotFound].contains(code)
+        if openStep != 0, !mayBeTheServer || skipsInARow == 0 { failedToOpen(text) } else { failLoad(text) }
     }
 
     /// A stream that started and then failed. True when a reconnect was scheduled.
     func networkPlaybackFailed(_ error: Error) -> Bool {
-        guard isNetworkSource else { return false }
+        guard isNetworkSource, let url else { return false }
+        // The server did answer, and neither engine can make anything of it (a sign-in page, an empty file): waiting changes nothing.
+        if !networkPlayback.hasPlayed, let first = networkPlayback.openFailure as? FFmpegError, first.code == NetworkError.invalidData || first.code == NetworkError.demuxerNotFound {
+            giveUp(first.localizedDescription, code: first.code)
+            return true
+        }
         let code = (error as? FFmpegError)?.code ?? -5
-        return scheduleReconnect(code: code, reason: error.localizedDescription)
+        if code == NetworkError.unauthorized { askForLogin(url: url); return true }
+        if scheduleReconnect(code: code, reason: error.localizedDescription) { return true }
+        // (Trying again is switched off, and there was no answer: the list stays here, as it does after the tries.)
+        guard openStep != 0, ReconnectPolicy.isRetryable(code: code) else { return false }
+        failLoad(error.localizedDescription)
+        return true
     }
 
     /// A live source that ended by itself (radio, camera, broadcast): a dropped connection, not the end of a program.
     func networkEndedUnexpectedly() -> Bool {
-        guard let url, !url.isFileURL, let session = networkSession, session.isLive else { return false }
-        return scheduleReconnect(code: -5, reason: "The stream ended")
+        guard let url, !url.isFileURL, let session = networkSession, !networkPlayback.isOver else { return false }
+        if session.isLive { return scheduleReconnect(code: -5, reason: "The stream ended") }
+        // (Both end only when the server says that there is nothing any more.)
+        // (A question that was called off has left a session of its own, which knows neither.)
+        if !networkPlayback.wasCalledOff {
+            guard session.goesOnWhenClosed || session.listFailure != nil else { return false }
+            networkPlayback.isBroadcast = session.hasNoLength
+        }
+        return asksWhetherItIsOver(url)
+    }
+
+    /// The address of a broadcast, or its list, is gone: it is over, or its server is starting again. The address is asked three times while the last picture
+    /// stands. Then the end counts as the end.
+    private func asksWhetherItIsOver(_ url: URL) -> Bool {
+        startCountAnew()
+        networkPlayback.readySince = nil   // (nothing is opened between the questions)
+        let attempt = networkPlayback.attempts + 1, tries = 3
+        guard let engine, NetworkSettings.shared.reconnectAutomatically, attempt <= tries, let delay = ReconnectPolicy.standard.delay(beforeAttempt: attempt) else { return false }
+        networkPlayback.attempts = attempt
+        flash(symbol: "arrow.triangle.2.circlepath", text: "Reconnecting… (try \(attempt) of \(tries))", duration: delay + 4, repeating: true)
+        let token = networkPlayback.token, shift = ShiftPolicy.fromSettings(), interrupt = IOInterruptToken(), hadNoLength = networkPlayback.isBroadcast
+        networkPlayback.isAwaitingRetry = true
+        networkPlayback.asksWhetherOver = true
+        networkPlayback.retryTask?.cancel()
+        networkPlayback.retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self, self.networkPlayback.token == token else { return }
+            self.pendingInterrupt?.cancel()
+            self.pendingInterrupt = interrupt   // closing the window and any other open end the question
+            NetworkRetry.mark(url)
+            let answer = await Task.detached(priority: .userInitiated) { () -> Result<(demuxer: Demuxer, info: MediaInfo)?, Error> in
+                Result {
+                    let opened = try MediaProbe.open(url, interrupt: interrupt, shift: shift)
+                    if interrupt.isCancelled { throw FFmpegError(NetworkError.exit, "Called off") }   // nobody wants it: closed here, not on the main thread
+                    if hadNoLength, opened.info.duration > 0 { return nil }   // it has an end now
+                    opened.demuxer.joinTimeline()
+                    return opened
+                }
+            }.value
+            guard !Task.isCancelled, self.networkPlayback.token == token, self.engine === engine, self.pendingInterrupt === interrupt else { return }
+            guard !self.isPlaying else { self.callOffTheQuestion(); return }
+            self.pendingInterrupt = nil
+            self.networkPlayback.isAwaitingRetry = false
+            self.clearFlash(symbol: "arrow.triangle.2.circlepath")
+            switch answer {
+            case .success(nil): break
+            case .success(let opened?):
+                self.networkPlayback.answer = opened
+                self.goOnWithFilm(at: hadNoLength ? nil : self.currentTime, autoplay: !self.pausedByViewer)
+                self.networkPlayback.token = token
+                return
+            case .failure(let error):
+                let code = (error as? FFmpegError)?.code ?? -5
+                if code == NetworkError.notFound ? self.asksWhetherItIsOver(url) : self.scheduleReconnect(code: code, reason: error.localizedDescription) { return }
+            }
+            self.networkPlayback.isOver = true
+            if !self.pausedByViewer { self.engineDidReachEnd(engine) }
+        }
+        return true
+    }
+
+    /// The viewer goes somewhere else in what is kept of a broadcast while its address is asked about: that counts, and the end is judged anew when it comes
+    /// again. True when the film is to play from there (its engine stands at the end and does not do so by itself).
+    @discardableResult
+    func callOffTheQuestion() -> Bool {
+        guard networkPlayback.asksWhetherOver else { return false }
+        networkPlayback.retryTask?.cancel()
+        pendingInterrupt?.cancel()
+        pendingInterrupt = nil
+        networkPlayback.isAwaitingRetry = false
+        networkPlayback.wasCalledOff = true
+        networkPlayback.attempts = 0
+        clearFlash(symbol: "arrow.triangle.2.circlepath")
+        return !pausedByViewer
+    }
+
+    /// The retry of a broadcast found a list with an end: it is over, and its last minutes are not played again. The engine only shows the last picture.
+    func endsAsOver(_ info: MediaInfo) {
+        guard networkPlayback.isBroadcast, info.duration > 0, networkSession?.isInPieces == true else { return }
+        networkPlayback.isOver = true
+        pendingPlay = false
+        pendingSeek = nil
+        fallbackSeek = info.duration
+    }
+
+    // MARK: The same film goes on
+
+    /// The film of this window goes on in a new engine, from `place` (nil: from where any open starts). A reconnect, a drive that is back and Try Again all
+    /// come through here; what the viewer has set for the film stays.
+    func goOnWithFilm(at place: Double?, autoplay: Bool, word: DriveWord? = nil) {
+        guard let url else { return }
+        networkPlayback.isRetrying = true
+        networkPlayback.resumeAt = place
+        if !url.isFileURL { NetworkRetry.mark(url) }
+        pendingStep = openStep   // one that never opened is still skipped in the end
+        openingByItself { open(url, playlist: playlist.items.contains(url) ? nil : playlist, autoplay: autoplay, word: word) }
+        networkPlayback.isRetrying = false
+        if let place = networkPlayback.resumeAt, place > 1 {
+            pendingSeek = nil
+            fallbackSeek = place
+        }
+    }
+
+    /// The viewer wants a failed address once more: a film that had been playing goes on where it was. False when there is no such place.
+    func goOnAgain(with address: URL, autoplay: Bool = true) -> Bool {
+        guard address == url, let place = networkPlayback.resumeAt, !networkPlayback.isBroadcast else { return false }
+        _ = newOpenRequest()   // an older request that is still being read is no longer wanted
+        networkPlayback.attempts = 0
+        goOnWithFilm(at: place, autoplay: autoplay)
+        return true
+    }
+
+    /// The film broke off at `place`. A live stream has none, a server that cannot resume starts over, and a disc keeps its own.
+    func keepLostPlace(_ place: Double) {
+        guard let url, duration > 0, liveTimeline == nil || liveTimeline?.kind == .growingFile, url.isFileURL ? openedFile != nil : networkSession?.cannotResume != true else {
+            networkPlayback.resumeAt = nil
+            return
+        }
+        networkPlayback.resumeAt = place
     }
 
     nonisolated static func plainNetworkFailure(_ error: Error) -> String? {
@@ -167,38 +323,48 @@ extension PlayerModel {
     }
 
     private func scheduleReconnect(code: Int32, reason: String) -> Bool {
-        guard let url, NetworkSettings.shared.reconnectAutomatically, ReconnectPolicy.isRetryable(code: code) else { return false }
-        // A stream that played for a while before dropping starts a fresh count.
-        if let since = networkPlayback.readySince, Date().timeIntervalSince(since) > 30 { networkPlayback.attempts = 0 }
+        guard let url, NetworkSettings.shared.reconnectAutomatically,
+              ReconnectPolicy.isRetryable(code: code, addressIsGood: networkPlayback.hasPlayed || openStep != 0) else { return false }
+        startCountAnew()
         let policy = ReconnectPolicy.standard
-        let attempt = networkPlayback.attempts + 1
-        guard let delay = policy.delay(beforeAttempt: attempt) else {
+        // The next film of a list does not keep the evening waiting for a server that says no.
+        let refusedNext = openStep != 0 && NetworkError.isRefusal(code)
+        let attempt = networkPlayback.attempts + 1, tries = refusedNext ? 2 : policy.maxAttempts
+        // (Between two engines the place waits for the second one.)
+        let resumeAt = (duration > 0 && networkSession?.cannotResume != true) ? fallbackSeek ?? currentTime : nil
+        // A try that never opened has no length; the place from before it stays.
+        if duration > 0 { networkPlayback.resumeAt = resumeAt }
+        if networkSession?.hasNoLength == true { networkPlayback.isBroadcast = true }   // (a try that failed has a session of its own, which does not know)
+        guard attempt <= tries, let delay = policy.delay(beforeAttempt: attempt) else {
             networkPlayback.attempts = 0
-            failLoad("The connection was lost and \(policy.maxAttempts) tries to reconnect did not work. \(Self.shortReason(reason))")
+            if refusedNext, let plain = NetworkError.plain(code: code == NetworkError.tooManyRequests ? NetworkError.server : code) { giveUp(plain, code: code); return true }
+            let what = networkPlayback.hasPlayed ? "The connection was lost and \(tries) tries to reconnect did not work." : "The server did not answer, and \(tries) more tries did not work."
+            // Not on to the next entry of a list: it is on the same server, or behind the same connection, and a later one would start when that is back.
+            failLoad("\(what) \(Self.shortReason(reason))")
             return true
         }
         networkPlayback.attempts = attempt
-        let resumeAt = (duration > 0 && networkSession?.cannotResume != true) ? currentTime : nil
-        if let engine { _ = engine; saveRetryPosition(resumeAt, url: url) }
-        // A try that never opened has no length; the place from before it stays.
-        if duration > 0 { networkPlayback.resumeAt = resumeAt }
-        flash(symbol: "arrow.triangle.2.circlepath", text: "Reconnecting… (try \(attempt) of \(policy.maxAttempts))", duration: delay + 4, repeating: true)
+        if engine != nil || duration > 0 { saveRetryPosition(resumeAt, url: url) }
+        // (The line that says which entry was left out is not written over at once by the next one's first try.)
+        if attempt > 1 || openStep == 0 || hud?.text?.hasPrefix("Skipped ") != true {
+            flash(symbol: "arrow.triangle.2.circlepath", text: "Reconnecting… (try \(attempt) of \(tries))", duration: delay + 4, repeating: true)
+        }
         let token = networkPlayback.token
         networkPlayback.isAwaitingRetry = true
+        networkPlayback.asksWhetherOver = false
         networkPlayback.retryTask?.cancel()
         networkPlayback.retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, self.networkPlayback.token == token, self.url == url else { return }
-            self.networkPlayback.isRetrying = true
-            NetworkRetry.mark(url)
-            self.openingByItself { self.open(url, autoplay: !self.pausedByViewer) }
-            if let place = self.networkPlayback.resumeAt, place > 1 {
-                self.pendingSeek = nil
-                self.fallbackSeek = place
-            }
+            self.goOnWithFilm(at: self.networkPlayback.resumeAt, autoplay: !self.pausedByViewer)
             self.networkPlayback.token = token   // the open bumped it; the schedule it belongs to goes on
         }
         return true
+    }
+
+    /// A stream that played for a while before dropping starts a fresh count.
+    private func startCountAnew() {
+        if let since = networkPlayback.readySince, Date().timeIntervalSince(since) > 30 { networkPlayback.attempts = 0 }
     }
 
     private func saveRetryPosition(_ position: Double?, url: URL) {
@@ -221,7 +387,7 @@ extension PlayerModel {
             guard let self else { return }
             guard let login else { return }
             Self.logins.store(login, for: url, remember: remember)
-            self.open(url, autoplay: !self.pausedByViewer)
+            if !self.goOnAgain(with: url, autoplay: !self.pausedByViewer) { self.open(url, autoplay: !self.pausedByViewer) }
         }
         _ = result
     }
@@ -254,7 +420,7 @@ extension PlayerModel {
     /// Once a second: is the stream silent while the picture is about to run out of data?
     private func networkMonitorTick() {
         guard isNetworkSource, let session = networkSession else { stopNetworkMonitor(); return }
-        let reconnects = session.snapshot().reconnects
+        let reconnects = session.resumedReconnects
         if reconnects > networkPlayback.announcedReconnects {
             networkPlayback.announcedReconnects = reconnects
             flash(symbol: "arrow.triangle.2.circlepath", text: "Connection dropped and resumed", duration: 2)

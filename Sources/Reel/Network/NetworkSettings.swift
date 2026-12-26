@@ -213,7 +213,9 @@ struct ReconnectPolicy: Equatable {
 
     /// Worth trying again: a lost connection, a timeout, a server that hiccupped. Not a missing file, a refused
     /// login, a protocol that is not supported or a request the owner stopped.
-    static func isRetryable(code: Int32) -> Bool {
+    /// `addressIsGood`: it has played before, or it is the next one of a list. "Not found" and "forbidden" are then mostly a server that is starting again.
+    static func isRetryable(code: Int32, addressIsGood: Bool = false) -> Bool {
+        if addressIsGood, code == NetworkError.forbidden || code == NetworkError.notFound { return true }
         if code == NetworkError.unauthorized || code == NetworkError.forbidden || code == NetworkError.notFound || code == NetworkError.badRequest || code == NetworkError.otherClient { return false }
         if code == NetworkError.protocolNotFound || code == NetworkError.invalidData || code == NetworkError.demuxerNotFound || code == NetworkError.exit { return false }
         return true
@@ -229,12 +231,17 @@ enum NetworkError {
     static let unauthorized = tag(0xF8, 0x34, 0x30, 0x31)
     static let forbidden = tag(0xF8, 0x34, 0x30, 0x33)
     static let notFound = tag(0xF8, 0x34, 0x30, 0x34)
+    static let tooManyRequests = tag(0xF8, 0x34, 0x32, 0x39)
     static let otherClient = tag(0xF8, 0x34, 0x58, 0x58)
     static let server = tag(0xF8, 0x35, 0x58, 0x58)
     static let protocolNotFound = tag(0xF8, 0x50, 0x52, 0x4F)
     static let invalidData = tag(0x49, 0x4E, 0x44, 0x41)
     static let demuxerNotFound = tag(0xF8, 0x44, 0x45, 0x4D)
     static let exit = tag(0x45, 0x58, 0x49, 0x54)
+
+    /// The server answered, and said no: busy, not allowed, not there. Not the other codes from 400 on: some servers answer so when asked for more of a
+    /// program that has ended.
+    static func isRefusal(_ code: Int32) -> Bool { [server, tooManyRequests, forbidden, notFound].contains(code) }
 
     /// Plain words for the failure card.
     static func plain(code: Int32) -> String? {

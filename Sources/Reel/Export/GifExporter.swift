@@ -69,7 +69,9 @@ final class GifExporter {
     private var leftOutPictures = false
     private var framesWritten = 0
     /// The hidden file the GIF is written to; it replaces the destination in one step when it is whole.
-    private var writePath: String { partialURL.path }
+    private var writePath: String { (folder?.file(partialURL) ?? partialURL).path }
+    /// The folder it goes into, which may get a new name while the work goes on.
+    private var folder: TargetFolder?
     private lazy var partialURL: URL = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).reel-partial-\(UUID().uuidString.prefix(8))")
     private var burner: BurnInSource?
     /// What the picture stage did, for the sheet and the command line ("" when it had nothing to do).
@@ -94,8 +96,14 @@ final class GifExporter {
         try ExportTarget.refuseFolder(destination)
         let started = Date()
         let original = SourceGuard(url)
+        PartialFiles.sweepLeft(in: destination.deletingLastPathComponent())
+        let target = TargetFolder(destination.deletingLastPathComponent())
+        folder = target
+        // Only the file that is there now, which the save panel asked about, may be replaced.
+        let replaceable = Replaceable.now(destination)
         PartialFiles.add(partialURL)
-        defer { PartialFiles.remove(partialURL) }
+        defer { PartialFiles.remove(partialURL, now: target.file(partialURL)) }
+        let saved: URL
         do {
             try turnLikeTheWindow()
             burner = try loadBurner()
@@ -103,18 +111,13 @@ final class GifExporter {
             try writePass(palette: palette)
             if interrupt.isCancelled { throw ConvertError.cancelled }
             if !original.isStillWhole { throw ConvertError.failed(SourceGuard.message) }
-            try ExportTarget.refuseFolder(destination)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: partialURL, backupItemName: nil, options: [])
-            } else {
-                try FileManager.default.moveItem(at: partialURL, to: destination)
-            }
+            saved = try target.moveIntoPlace(partialURL, as: destination, replaceable: replaceable)
         } catch {
-            try? FileManager.default.removeItem(at: partialURL)
+            try? FileManager.default.removeItem(at: target.file(partialURL))
             throw error
         }
-        let bytes = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        return Result(url: destination, bytes: bytes, frames: framesWritten, width: outWidth, height: outHeight, mediaSeconds: options.seconds,
+        let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        return Result(url: saved, bytes: bytes, frames: framesWritten, width: outWidth, height: outHeight, mediaSeconds: options.seconds,
                       elapsed: Date().timeIntervalSince(started), hardwareDecode: hardwareDecode, leftOutPictures: leftOutPictures)
     }
 

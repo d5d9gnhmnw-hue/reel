@@ -14,8 +14,14 @@ protocol SleepTimerTarget: AnyObject {
     /// 0...1: how much of the viewer's volume is audible right now (1 = all of it).
     func sleepSetFade(_ factor: Double)
     func sleepPause()
+    /// Told in place of the pause when nothing plays: what would begin by itself later (a film whose drive comes back) must not.
+    func sleepStaysPaused()
     func sleepShow(symbol: String, text: String, duration: TimeInterval)
     func sleepSetOffer(_ visible: Bool)
+}
+
+extension SleepTimerTarget {
+    func sleepStaysPaused() {}
 }
 
 /// The sleep timer (Playback ▸ Sleep Timer): after 15 to 90 minutes, or at the end of the current video, every window fades out over 10 seconds,
@@ -230,7 +236,8 @@ final class SleepTimer {
     func videoStandsStill(in window: any SleepTimerTarget) {
         guard waitsForEnd(of: window) else { return }
         standsStill = true
-        for other in targets() where other !== window && other.sleepIsPlaying {
+        for other in targets() where other !== window {
+            guard other.sleepIsPlaying else { other.sleepStaysPaused(); continue }
             other.sleepPause()
             other.sleepShow(symbol: "moon.zzz", text: "Sleep timer: paused", duration: 4)
         }
@@ -261,7 +268,7 @@ final class SleepTimer {
         cancelQuietly(restore: false)
         for window in targets() {
             let wasPlaying = window.sleepIsPlaying
-            if wasPlaying { window.sleepPause() }
+            if wasPlaying { window.sleepPause() } else { window.sleepStaysPaused() }
             window.sleepSetFade(1)       // the volume setting is back before anyone presses play again
             window.sleepSetOffer(false)
             if wasPlaying { window.sleepShow(symbol: "moon.zzz", text: wasEndMode ? "Sleep timer: stopped after this video" : "Sleep timer: paused", duration: 4) }

@@ -195,6 +195,8 @@ extension PlayerModel {
                 let saved: URL = try await Self.withTimeout(seconds: 60) {
                     try await client.login(username: user, password: pass)
                     let file = try await client.download(fileID: result.fileID)
+                    // A page of the site ("Checking your browser") or an empty file: nothing is saved, and an earlier download stays.
+                    guard Self.hasLines(file.data) else { throw OnlineSubtitleError.unsupportedFile }
                     return try store.save(file.data, videoName: videoName, language: result.language, fileID: result.fileID)
                 }
                 guard let self, env.token == token else { return }
@@ -208,6 +210,14 @@ extension PlayerModel {
                 self.online.message = (error as? OnlineSubtitleError)?.errorDescription ?? "The subtitle could not be saved."
             }
         }
+    }
+
+    /// Whether what was downloaded can be read as a subtitle, by the reader that will show it.
+    nonisolated static func hasLines(_ data: Data) -> Bool {
+        let look = FileManager.default.temporaryDirectory.appendingPathComponent("reel-sub-look-\(UUID().uuidString).srt")
+        defer { try? FileManager.default.removeItem(at: look) }
+        do { try data.write(to: look) } catch { return true }   // (No room to look: saving says so.)
+        return (try? SubtitleFile.load(look))?.isEmpty == false
     }
 
     /// Every wait on the network has a limit of its own, on top of the session's timeouts.

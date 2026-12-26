@@ -15,7 +15,7 @@ final class LaunchSession {
     var exitHandler: () -> Void = { RunLoop.main.perform { MainActor.assumeIsolated { NSApp.terminate(nil) } } }
     private(set) var appliedWindowOptions = false
     private var stopFiredForThisFile = false
-    /// The open (`loadGeneration`) the tracks and plain values were applied to; a new engine for the same film keeps what was picked since.
+    /// The film (`loadGeneration`) the tracks and plain values were applied to; a new engine for the same film keeps what was picked since.
     private var appliedGeneration: Int?
     private var mutedOnce = false
     /// The tracks the options chose, by the ids of the engine that was there then: a new engine counts them anew, unless the viewer has picked another since.
@@ -178,6 +178,8 @@ extension PlayerModel {
             return
         }
         engine.pause()
+        networkPlayback.isOver = true   // a channel ends here too: its connection was not lost
         engineDidReachEnd(engine)
+        networkPlayback.isOver = false
     }
 }

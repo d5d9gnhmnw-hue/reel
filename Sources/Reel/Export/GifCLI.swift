@@ -24,13 +24,13 @@ enum GifCLI {
                 if let why = GifExporter.refusal(info: info, rangeStart: options.start, rangeEnd: options.end) { print("refused: \(why)"); exit(1) }
                 let exporter = GifExporter(source: source, destination: out, options: options)
                 let result = try exporter.run()
-                print("gif: \(out.path)")
+                print("gif: \(result.url.path)")
                 print("size: \(result.bytes) bytes · \(result.frames) frames · \(result.width)x\(result.height)")
                 if result.leftOutPictures { print("note: Damaged pictures were left out.") }
                 print("speed: \(String(format: "%.1f", result.speed))x real time · decode: \(result.hardwareDecode ? "VideoToolbox (hardware)" : "software") · encode: software (GIF)")
                 print("encoder: \(EncoderReport.video(encoder: "gif"))")
                 if !exporter.pictureSummary.isEmpty { print("picture: \(exporter.pictureSummary)") }
-                if let check = GifCheck.read(out) { print("reopened: \(check.frames) frames · loops \(check.loops ? "forever" : "once") · \(check.width)x\(check.height) · \(String(format: "%.2f", check.seconds)) s") }
+                if let check = GifCheck.read(result.url) { print("reopened: \(check.frames) frames · loops \(check.loops ? "forever" : "once") · \(check.width)x\(check.height) · \(String(format: "%.2f", check.seconds)) s") }
                 exit(0)
             } catch {
                 print("failed: \(error.localizedDescription)")

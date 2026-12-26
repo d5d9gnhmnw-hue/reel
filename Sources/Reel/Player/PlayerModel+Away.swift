@@ -30,15 +30,18 @@ extension PlayerModel {
 
     /// The screen locked or went to sleep, or another user took over the Mac.
     func screenWentAway() {
-        guard preferences.pauseWhenScreenLocks, live == nil, playIsWanted, !isWithoutPicture, !isBusyElsewhere,
+        guard preferences.pauseWhenScreenLocks, live == nil, !isWithoutPicture, !isBusyElsewhere,
               audioStage.currentDevice?.transport != "AirPlay" else { return }   // an MKV's AirPlay is its sound on that speaker
-        pause()
+        keepLostFilmStanding()
+        if playIsWanted { pause() }
     }
 
     /// The headphones that were playing are gone and the sound has moved to the Mac's own speakers.
     func headphonesLost() {
+        guard !playsElsewhere else { return }
+        keepLostFilmStanding()
         // (AVPlayer may have stopped by itself a moment before: the line still says why.)
-        guard !playsElsewhere, playIsWanted || engine?.willPlayAfterWake == true || Date().timeIntervalSince(stoppedByItselfAt) < HeadphoneWatch.window else { return }
+        guard playIsWanted || engine?.willPlayAfterWake == true || Date().timeIntervalSince(stoppedByItselfAt) < HeadphoneWatch.window else { return }
         stoppedByItselfAt = .distantPast
         pause()
         flash(symbol: "headphones", text: "Paused: headphones disconnected", duration: 3)

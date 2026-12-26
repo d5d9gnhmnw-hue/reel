@@ -58,6 +58,10 @@ final class Demuxer {
 
     /// Telemetry of a network source (Network/NetworkTelemetry.swift); nil for local files.
     let network: NetworkSession?
+    /// Fetches the pieces of an HLS stream and knows which of them are missing; nil for everything that is not read from a web server.
+    private(set) var pieces: PieceOpener?
+    /// The player opened this address again because its connection was lost.
+    private var isRetry = false
 
     /// True when `url` is not a local file that can be read from start to end without waiting on anyone: a named pipe,
     /// socket or device file in a folder (a "Movie.srt" or "Episode 2.mkv" that is a pipe nobody writes to) would block
@@ -121,12 +125,19 @@ final class Demuxer {
         var options: OpaquePointer? = nil
         if let networkEntry {
             NetworkOptions.apply(to: &options, url: url, entry: networkEntry)
-            network = NetworkRegistry.shared.begin(url: url, protocolLabel: networkEntry.id == "web" ? NetworkSource.scheme(of: url).uppercased() : networkEntry.label,
-                                                   mode: NetworkSettings.shared.cacheMode, keepCounts: NetworkRetry.isRetrying(url), registered: registered)
+            let again = NetworkRetry.isRetrying(url)
+            let session = NetworkRegistry.shared.begin(url: url, protocolLabel: networkEntry.id == "web" ? NetworkSource.scheme(of: url).uppercased() : networkEntry.label,
+                                                       mode: NetworkSettings.shared.cacheMode, keepCounts: again, registered: registered)
+            network = session
+            isRetry = again && registered
+            if networkEntry.id == "web" { pieces = PieceOpener(allocated, session: session, mode: session.cacheMode, isPlayer: registered, isRetry: again && registered) }
         } else {
             network = nil
             av_dict_set(&options, "protocol_whitelist", isSDP ? Self.sdpProtocols : Self.localProtocols, 0)
         }
+        // The connection calls it to its last moment, also when the opening fails.
+        let opener = pieces
+        defer { withExtendedLifetime(opener) {} }
         // An AVI whose index points at the wrong bytes is opened as if it ended where the index starts (see AVIIndexCheck).
         var repairedIO: UnsafeMutablePointer<AVIOContext>?
         var repairedHandle: OpaquePointer?
@@ -143,14 +154,17 @@ final class Demuxer {
         av_dict_free(&options)
         _ = ReconnectLog.take()
         if openResult < 0 { releaseRepair() }
+        if openResult < 0, opener?.hasStopped == true { throw FFmpegError(Self.connectionGaveUp, "Could not open \(url.lastPathComponent)") }
         try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
         guard let opened = ctx else { releaseRepair(); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
         let infoResult = avformat_find_stream_info(opened, nil)
-        if infoResult < 0 {
+        // (Also when it opened: without its first pieces, or without its sound.)
+        let isGone = opener?.hasStopped == true
+        if infoResult < 0 || isGone {
             var c: UnsafeMutablePointer<AVFormatContext>? = opened
             avformat_close_input(&c)
             releaseRepair()
-            throw FFmpegError(infoResult, "Could not read stream information")
+            throw FFmpegError(isGone ? Self.connectionGaveUp : infoResult, isGone ? "Could not open \(url.lastPathComponent)" : "Could not read stream information")
         }
         self.repairedIO = repairedIO
         self.repairedHandle = repairedHandle
@@ -160,16 +174,21 @@ final class Demuxer {
         Self.limitReconnectForFiniteUnseekable(opened, session: network)
         Self.readStationHeaders(opened, into: network)
         Self.keepBroadcastConnected(opened, session: network)
+        opener?.noteOpened(isFilm: opened.pointee.duration > 0)
+        if opener != nil, opened.pointee.iformat?.pointee.name.map({ String(cString: $0) }) == "hls" { network?.markInPieces(hasLength: opened.pointee.duration > 0) }
         if network != nil, let pb = opened.pointee.pb { serverFilmSize = avio_size(pb) }
         info = MediaProbe.info(from: opened, url: url)
         activeStreams = Set(0..<Int(opened.pointee.nb_streams))
         startOffsetSeconds = Self.startOffset(of: opened, local: url.isFileURL)
+        opener?.isKnownGap = { [weak self] in self?.isMissingAgain() ?? false }
         if let gate, let policy, let session = network, Self.isShiftCandidate(opened, session: session) {
             gate.releaseOpener()
             shiftGate = gate
             let offset = startOffsetSeconds
             let buffer = TimeShiftBuffer(context: opened, startOffset: offset, policy: policy, gate: gate) { result, packet in
+                // (The list that does not come any more is no end, whatever libavformat calls it.)
                 Self.noteRead(session, context: opened, startOffset: offset, result: result, packet: packet, cancelled: { [gate] in gate.pumpCancelled })
+                    || result < 0 && result != REEL_AVERROR_EAGAIN && opener?.isLost == true
             }
             shift = buffer
             buffer.start()
@@ -365,10 +384,10 @@ final class Demuxer {
         shift?.stop()
         timeline?.release()
         // The rewind buffer's thread may still be inside a read of this connection: then it closes it, when it is back.
-        let connection = context, gate = shiftGate
+        let connection = context, gate = shiftGate, opener = pieces
         let close = {
             var c: UnsafeMutablePointer<AVFormatContext>? = connection
-            withExtendedLifetime(gate) { avformat_close_input(&c) }
+            withExtendedLifetime((gate, opener)) { avformat_close_input(&c) }
         }
         if let shift { shift.whenPumpEnded(close) } else { close() }
         growth?.releaseAVIO()
@@ -449,6 +468,8 @@ final class Demuxer {
 
     /// Tests only: called before every read (a drive that does not answer is stood in for here).
     nonisolated(unsafe) static var beforeRead: (@Sendable () -> Void)?
+    /// Tests only: the same, with the demuxer that reads (for one that its reader keeps to itself).
+    nonisolated(unsafe) static var beforeReadOf: ((Demuxer) -> Void)?
     /// Tests only: called before every jump, on the thread that makes it.
     nonisolated(unsafe) static var beforeSeek: (@Sendable () -> Void)?
     /// The jump in hand and the run after it stay on the file's own clock, although its true length became known since: the place was asked for by that clock.
@@ -457,6 +478,7 @@ final class Demuxer {
     private func readRaw() -> ReadResult {
         guard let packet = Packet() else { return .failure(-1) }
         Self.beforeRead?()
+        Self.beforeReadOf?(self)
         if serverCheck.lost || (serverCheck.jumpFailed && !jumpsAgain()) { return .failure(Self.connectionGaveUp) }
         var r = breakable { av_read_frame(context, packet.pointer) }
         if serverCheck.lost { network?.noteReconnects(ReconnectLog.take()); return .failure(Self.connectionGaveUp) }
@@ -468,6 +490,7 @@ final class Demuxer {
         if let network {
             r = network.settled(r)
             if noteNetworkRead(network, result: r, packet: packet) { serverCheck.lost = isFilmFromServer; return .failure(Self.connectionGaveUp) }
+            if isLostInPieces(r) { serverCheck.lost = true; return .failure(Self.connectionGaveUp) }
             switch judge(r, packet) {
             case .stands: break
             case .lost: return .failure(Self.connectionGaveUp)
@@ -488,7 +511,7 @@ final class Demuxer {
         if url.isFileURL, disc == nil, let pb = context.pointee.pb, pb.pointee.error != 0 {
             if r != 0, r != REEL_AVERROR_EAGAIN, ResilienceWording.isDriveGone(code: pb.pointee.error) { return .failure(pb.pointee.error) }
             // A read that went through again (after a seek) clears an earlier, passing error.
-            if r == 0, pb.pointee.eof_reached == 0 { pb.pointee.error = 0 }
+            if r == 0, pb.pointee.eof_reached == 0 { passedOverRead = passedOverRead || ResilienceWording.isDriveGone(code: pb.pointee.error); pb.pointee.error = 0 }
         }
         if r == 0 {
             if Self.dropImpossibleTimes(packet.pointer, timeBase(packet.streamIndex), ogg: isOggFile) { droppedTimes = true }
@@ -542,6 +565,22 @@ final class Demuxer {
         let result = ReconnectLog.breakingOff(interrupt, body)
         if interrupt.takeBreak() { serverCheck.lost = true }
         return result
+    }
+
+    /// A stream in pieces (HLS) also ends for libavformat when what comes next could not be loaded. That is a lost connection, and the player opens the film again at
+    /// its place. Its last pieces can be missing for good, though: when they are missing at the same place again after that, it is the end. (Pieces in its middle: `isKnownGap`.)
+    private func isLostInPieces(_ result: Int32) -> Bool {
+        guard let pieces, !interrupt.isCancelled else { return false }
+        if pieces.hasStopped { return true }
+        guard result != 0, result != REEL_AVERROR_EAGAIN else { return false }
+        if pieces.isLost { return true }
+        return result == REEL_AVERROR_EOF && pieces.missesTheLast && !isMissingAgain()
+    }
+
+    /// Pieces are missing behind what was read last, and the player opened the film again because they were: they are not there. Else the place is noted.
+    private func isMissingAgain() -> Bool {
+        let place = serverCheck.newest > -.infinity ? serverCheck.newest : jumpedTo ?? startOffsetSeconds
+        return NetworkRegistry.shared.isLossAgain(of: url, at: place) && isRetry
     }
 
     /// libavformat says "end of file" or "damaged" when a jump could not be made because the server hung up or answered with an error, and keeps no trace of it.
@@ -867,6 +906,7 @@ final class Demuxer {
         jumpedTo = startOffsetSeconds
         serverCheck = ServerCheck()
         if let shift { _ = shift.seek(to: -.infinity); return }
+        pieces?.jumped()
         clearStickyReadError()
         if let disc { try seekDisc { disc.restart() }; return }
         if isChainedAudioOgg { try reopenForChain(); return }
@@ -897,6 +937,7 @@ final class Demuxer {
             guard shift.seek(to: seconds) else { throw FFmpegError(-1, "Nothing is buffered yet") }
             return
         }
+        pieces?.jumped()
         clearStickyReadError()
         growth?.source.looksAhead = true
         defer { growth?.source.looksAhead = false }
@@ -939,6 +980,16 @@ final class Demuxer {
         guard !interrupt.isCancelled, let pb = context.pointee.pb else { return }
         pb.pointee.error = 0
         pb.pointee.eof_reached = 0
+    }
+
+    /// A read failed and what follows it came all the same: something is missing in between (Matroska goes on with its next cluster and says nothing).
+    private(set) var passedOverRead = false
+
+    /// After a failed read: the next one asks the drive again. libavformat's readers of MPEG-TS, MP4 and bare AAC otherwise repeat the old error without asking.
+    /// Not for the others: Matroska's reader has given up by then and would call that the end of the film.
+    func readAgainAfterFailure() {
+        guard url.isFileURL, disc == nil, let name = context.pointee.iformat?.pointee.name, ["mpegts", "mov,mp4,m4a,3gp,3g2,mj2", "aac"].contains(String(cString: name)) else { return }
+        clearStickyReadError()
     }
 
     private func seekAt(_ target: Int64) throws {

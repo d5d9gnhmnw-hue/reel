@@ -15,6 +15,8 @@ struct ConvertResult: Sendable {
     var zeroCopy = false
     /// Pictures that could not be decoded are missing from the new file.
     var leftOutPictures = false
+    /// Parts of a film from a web server could not be loaded and are missing from the new file.
+    var missesParts = false
     var pathDescription = ""
     var cpuPercent: Double?
     var speed: Double { wallSeconds > 0 ? mediaSeconds / wallSeconds : 0 }
@@ -114,6 +116,7 @@ final class MediaConverter: @unchecked Sendable {
     /// does not count it (it becomes the start of the picture's edit), so the length that was really written is the last packet's end minus this.
     private var videoReorderDelay: Double?
     private var leftOutPictures = false
+    private var missesParts = false
     /// Seconds of the source timeline (absolute stream time) where the output begins.
     private(set) var cutStart = 0.0
     private var cutEnd: Double?
@@ -166,6 +169,8 @@ final class MediaConverter: @unchecked Sendable {
         guard FileManager.default.isWritableFile(atPath: folder.path) else {
             throw ConvertError.failed("Reel cannot save into \(folder.lastPathComponent). Choose another folder.")
         }
+        // A hidden file an earlier job could not take away here (its drive was pulled): the disk answers again, and the room is wanted.
+        PartialFiles.sweepLeft(in: folder)
         // Only a copy's size is known well enough to refuse before the start; an encode that grows past the limit says so when it gets there.
         // (A disk that states 0 states no limit.)
         if plan.isPureCopy, let limit = largestFileOverride ?? (try? folder.resourceValues(forKeys: [.volumeMaximumFileSizeKey]))?.volumeMaximumFileSize.map(Int64.init),
@@ -180,6 +185,8 @@ final class MediaConverter: @unchecked Sendable {
                 throw ConvertError.failed("There is not enough free space on the disk (\(ConvertEstimate.describe(bytes: free)) free, about \(ConvertEstimate.describe(bytes: plan.estimatedBytes)) needed).")
             }
         }
+        // Held from here on: the folder may get a new name while the work goes on.
+        let target = TargetFolder(folder)
         awake = KeepAwake.shared.hold()
         defer { awake?.release(); awake = nil }
         started = Date()
@@ -187,7 +194,7 @@ final class MediaConverter: @unchecked Sendable {
         tempURL = temp
         // Listed while it exists, so that the next start can remove it if this process never gets to.
         PartialFiles.add(temp)
-        defer { PartialFiles.remove(temp) }
+        defer { PartialFiles.remove(temp, now: target.file(temp)) }
         // Only the file that was there when the job was agreed to may be replaced.
         let replaceable = request.replaceable ?? .now(dest)
         let original = SourceGuard(request.source)
@@ -195,41 +202,19 @@ final class MediaConverter: @unchecked Sendable {
         do {
             try execute(to: temp)
             if !original.isStillWhole { throw ConvertError.failed(SourceGuard.message) }
-            saved = try finalize(temp: temp, destination: dest, replaceable: replaceable)
+            if interrupt.isCancelled { throw ConvertError.cancelled }
+            saved = try target.moveIntoPlace(temp, as: dest, replaceable: replaceable)
         } catch {
             teardown()
-            try? FileManager.default.removeItem(at: temp)
+            try? FileManager.default.removeItem(at: target.file(temp))
             if interrupt.isCancelled { throw ConvertError.cancelled }
             throw error
         }
         teardown()
         let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         return ConvertResult(url: saved, wallSeconds: Date().timeIntervalSince(started), mediaSeconds: max(0, processedSeconds - (videoReorderDelay ?? 0)), bytes: bytes,
-                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures,
+                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures, missesParts: missesParts,
                              pathDescription: pathDescription + (adjustmentSummary.isEmpty ? "" : " · " + adjustmentSummary))
-    }
-
-    /// Moves the finished file into place and says where it went. An existing file at the destination is replaced only because the save panel
-    /// (or the caller) already agreed to it; any other file found there is left alone and the new one gets the next free name.
-    private func finalize(temp: URL, destination: URL, replaceable: Replaceable) throws -> URL {
-        if interrupt.isCancelled { throw ConvertError.cancelled }
-        let folder = destination.deletingLastPathComponent()
-        var isDirectory: ObjCBool = false
-        if !FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory) || !isDirectory.boolValue {
-            throw ConvertError.failed("The folder \(folder.lastPathComponent) is gone, so the new file could not be saved.")
-        }
-        // A link that leads nowhere holds the name too, and is not a file anybody agreed to replace.
-        if ConvertNaming.isTaken(destination) {
-            if replaceable != .nothing, replaceable == .now(destination), FileManager.default.fileExists(atPath: destination.path) {
-                _ = try FileManager.default.replaceItemAt(destination, withItemAt: temp, backupItemName: nil, options: [])
-                return destination
-            }
-            let free = ConvertNaming.uniqueURL(in: folder, base: destination.deletingPathExtension().lastPathComponent, ext: destination.pathExtension)
-            try FileManager.default.moveItem(at: temp, to: free)
-            return free
-        }
-        try FileManager.default.moveItem(at: temp, to: destination)
-        return destination
     }
 
     private func teardown() {
@@ -298,6 +283,7 @@ final class MediaConverter: @unchecked Sendable {
         if !needsEncoderFirst { try writeHeader() }
 
         try mainLoop(ic: ic)
+        missesParts = (demuxer.pieces?.holes ?? 0) > 0
         if interrupt.isCancelled { throw ConvertError.cancelled }
         for t in order { try t.pipe?.send(nil) }
         for t in order { try t.pipe?.finish() }
@@ -591,6 +577,11 @@ final class MediaConverter: @unchecked Sendable {
             }
             if interrupt.isCancelled { throw ConvertError.cancelled }
             guard let (pkt, r) = times.next({ readSource(ic) }) else { throw ConvertError.failed("Out of memory.") }
+            // libavformat also says "end" when the server of a film in pieces is gone.
+            if r < 0, demuxer.pieces?.isLost == true {
+                if interrupt.isCancelled { throw ConvertError.cancelled }
+                throw ConvertError.failed("The original could not be read any more. The connection to the server was lost.")
+            }
             if r == REEL_AVERROR_EOF { break }
             count += 1
             if let fail = simulatedReadFailureAfter, count > fail { throw ConvertError.failed("The original could not be read any more. Is its disk still connected?") }
@@ -684,7 +675,9 @@ final class MediaConverter: @unchecked Sendable {
             }
         }
         guard let packet = Packet() else { return nil }
-        let code = av_read_frame(ic, packet.pointer)
+        var code = av_read_frame(ic, packet.pointer)
+        // (The picture still comes when only the sound's pieces are missing.)
+        if code >= 0, demuxer.pieces?.hasStopped == true { av_packet_unref(packet.pointer); code = Demuxer.connectionGaveUp }
         // Here, not later: with the clock jumps gone, the times worked out from the packets that follow are right across a join too.
         if code >= 0 {
             Demuxer.limitTimes(packet.pointer, demuxer.timeBase(packet.streamIndex))

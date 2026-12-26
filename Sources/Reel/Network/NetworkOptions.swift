@@ -45,7 +45,8 @@ extension Demuxer {
     func noteNetworkRead(_ session: NetworkSession, result: Int32, packet: Packet) -> Bool {
         let reconnects = ReconnectLog.take()
         session.noteReconnects(reconnects)
-        let giveUp = session.govern(reconnects: reconnects, cancelled: { [interrupt] in interrupt.isCancelled })
+        // (Pieces bring their own waits, and never start again from their beginning.)
+        let giveUp = !session.isInPieces && session.govern(reconnects: reconnects, cancelled: { [interrupt] in interrupt.isCancelled })
         guard result == 0 else { return giveUp }
         var pts: Double?
         if packet.pts != REEL_AV_NOPTS_VALUE || packet.dts != REEL_AV_NOPTS_VALUE {
@@ -62,8 +63,10 @@ extension Demuxer {
     /// A file of known length from a server that cannot resume (no Range support): FFmpeg's in-place reconnect would
     /// start the file again from byte 0 in the middle of playback and repeat what was already played. Live streams
     /// (no known length) keep it. Without it a drop ends the read, and the player's own retry decides what to do.
+    /// Not for a film in pieces (HLS): this connection is that of its list, which says nothing about the pieces, and such a film can always go on at its place.
     static func limitReconnectForFiniteUnseekable(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?) {
-        guard session != nil, let pb = context.pointee.pb, pb.pointee.seekable & AVIO_SEEKABLE_NORMAL == 0, context.pointee.duration > 0 else { return }
+        guard session != nil, let pb = context.pointee.pb, pb.pointee.seekable & AVIO_SEEKABLE_NORMAL == 0, context.pointee.duration > 0,
+              context.pointee.iformat?.pointee.name.map({ String(cString: $0) }) != "hls" else { return }
         av_opt_set_int(pb, "reconnect_streamed", 0, AV_OPT_SEARCH_CHILDREN)
         av_opt_set_int(pb, "reconnect", 0, AV_OPT_SEARCH_CHILDREN)
         session?.markCannotResume()

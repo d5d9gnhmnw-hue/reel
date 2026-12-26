@@ -48,6 +48,13 @@ final class ConversionJob: Identifiable {
 
     /// Where the new file is: the chosen name, or the next free one when a file turned up there while the job waited.
     var outputURL: URL { result?.url ?? request.destination }
+    /// "Saved as Movie 2.mp4" when the new file did not get the name asked for (the old file stayed): without it the old one passes for the new.
+    var savedAs: String? {
+        let name = outputURL.lastPathComponent
+        guard name != request.destination.lastPathComponent else { return nil }
+        // The end tells the two files apart, and a failed check needs the row's second line.
+        return "Saved as " + (name.count > 40 ? name.prefix(24) + "…" + name.suffix(12) : name)
+    }
     var failedChecks: [ConvertVerify.Check] { checks.filter { !$0.passed } }
 
     fileprivate func set(state: State) { self.state = state }
@@ -314,6 +321,7 @@ final class ConversionQueue {
                 returned.set()
                 job.written.set()
                 var checks = ConvertVerify.verify(plan: plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
+                if let missing = ConvertVerify.missingPartsCheck(result) { checks.append(missing) }
                 // Closed captions inside the picture: checked when they stay, saved beside the file as a .srt when this conversion cannot keep them.
                 if let changed = ConvertVerify.sourceChangedCheck(before: stampBefore, source: request.source) { checks.append(changed) }
                 if let captions = ConvertCaptions.finish(info: info, convertPlan: plan, request: request, output: result.url, interrupt: interrupt).check { checks.append(captions) }
@@ -397,7 +405,7 @@ final class ConversionQueue {
         switch job.state {
         case .finished:
             content.title = "Conversion finished"
-            content.body = job.title
+            content.body = job.savedAs ?? job.title
         case .failed(let why):
             content.title = "Conversion failed"
             content.body = "\(job.title): \(why)"

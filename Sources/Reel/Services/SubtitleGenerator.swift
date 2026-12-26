@@ -15,6 +15,8 @@ final class SpeechAudioPump: SpeechChunkSource, @unchecked Sendable {
     var producedSeconds: Double { lock.lock(); defer { lock.unlock() }; return produced }
     /// Where on the file's timeline the last chunk handed out ends.
     var reachedSeconds: Double { lock.lock(); defer { lock.unlock() }; return lastEnd }
+    /// Set when this pass stopped because the file could no longer be read.
+    var failure: PlainFailure? { queue.sync { reader.failure } }
 
     func begin(at start: Double, until end: Double?) throws {
         try queue.sync { try reader.begin(at: start, until: end) }
@@ -157,6 +159,7 @@ final class SubtitleGenerator: @unchecked Sendable {
                 state.withLock { $0.first += words }
                 publish(pass: 1, force: false)
             }
+            if let failure = pump.failure { throw failure }
             state.withLock { $0.finishedSeconds += pump.producedSeconds; $0.audioEnd = pump.reachedSeconds }
             try Task.checkCancellation()
             // Pass 2: the part before it.
@@ -167,6 +170,7 @@ final class SubtitleGenerator: @unchecked Sendable {
                     state.withLock { $0.second += words }
                     publish(pass: 2, force: false)
                 }
+                if let failure = pump.failure { throw failure }
                 state.withLock { $0.finishedSeconds += pump.producedSeconds }
             }
         } onCancel: {

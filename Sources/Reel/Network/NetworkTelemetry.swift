@@ -47,6 +47,7 @@ final class NetworkSession: @unchecked Sendable {
         self.protocolLabel = protocolLabel
         self.cacheMode = cacheMode
         reconnects = previous?.snapshot().reconnects ?? 0
+        lackedAtStart = previous?.missingAtStart
     }
 
     /// The server cannot resume a download (no Range support) and the file has a known length.
@@ -56,12 +57,33 @@ final class NetworkSession: @unchecked Sendable {
     /// FFmpeg asks for a new connection when this source closes its connection (Demuxer.keepBroadcastConnected).
     private var goesOnAfterClose = false
     func markGoesOnAfterClose() { lock.lock(); goesOnAfterClose = true; lock.unlock() }
+    var goesOnWhenClosed: Bool { lock.lock(); defer { lock.unlock() }; return goesOnAfterClose }
     /// What a read came to: a broadcast that closed its connection and whose address is gone since (404) has ended, it did not fail.
     func settled(_ result: Int32) -> Int32 {
         guard result == NetworkError.notFound else { return result }
         lock.lock(); defer { lock.unlock() }
         return goesOnAfterClose ? REEL_AVERROR_EOF : result
     }
+
+    /// The stream comes as a list of pieces (HLS), which are waited for and asked for again one by one (PieceOpener).
+    var isInPieces: Bool { lock.lock(); defer { lock.unlock() }; return inPieces }
+    /// Such a list without a length: a broadcast. It is not `isLive`, because it can end, with an end mark in its list.
+    /// (A broadcast that keeps all its pieces in the list, "EVENT", has a length for FFmpeg and counts as a film here.)
+    var isBroadcastInPieces: Bool { lock.lock(); defer { lock.unlock() }; return inPieces && !hasLength }
+    private var inPieces = false, hasLength = false
+    func markInPieces(hasLength: Bool) { lock.lock(); inPieces = true; self.hasLength = hasLength; lock.unlock() }
+    /// Whatever comes without a length: stations, channels, broadcasts.
+    var hasNoLength: Bool { isLive || goesOnWhenClosed || isBroadcastInPieces }
+    /// Why the list could not be loaded again (FFmpeg's code, such as `NetworkError.notFound`), after all the waits. When such a stream ends and this is nil, the
+    /// end is its own.
+    var listFailure: Int32? { lock.lock(); defer { lock.unlock() }; return failedList }
+    private var failedList: Int32?
+    func noteList(failure: Int32?) { lock.lock(); failedList = failure; lock.unlock() }
+    /// How many first pieces the film lacked when it was opened the first time; the tries to go on with it are measured by that (PieceOpener).
+    /// nil: FFmpeg never opened it (the system player plays it, or it is a broadcast), so there is nothing to measure by.
+    var missingAtStart: Int? { lock.lock(); defer { lock.unlock() }; return lackedAtStart }
+    private var lackedAtStart: Int?
+    func noteMissingAtStart(_ n: Int) { lock.lock(); lackedAtStart = n; lock.unlock() }
 
     /// Radio, cameras and broadcasts: a source that ending means the connection dropped, not that a program finished.
     var isLive: Bool {
@@ -74,7 +96,13 @@ final class NetworkSession: @unchecked Sendable {
 
     let reconnectGovernor = ReconnectGovernor()
 
-    func noteReconnects(_ n: Int) { guard n > 0 else { return }; lock.lock(); reconnects += n; lock.unlock() }
+    func noteReconnects(_ n: Int) { guard n > 0 else { return }; lock.lock(); reconnects += n; arrivedAtReconnect = nil; reconnectNoticed = Date(); lock.unlock() }
+    /// The reconnects after which something came again.
+    var resumedReconnects: Int { lock.lock(); defer { lock.unlock() }; return resumed }
+    private var resumed = 0
+    /// What had arrived when the newest reconnect was noticed. The read that made it can still bring a packet from before the break, although no try worked.
+    private var arrivedAtReconnect: Int64?
+    private var reconnectNoticed = Date.distantPast
 
     func setStation(name: String?, genre: String?, kbps: Int?) {
         lock.lock(); station = name; self.genre = genre; advertisedKbps = kbps; lock.unlock()
@@ -99,9 +127,15 @@ final class NetworkSession: @unchecked Sendable {
         let now = Date()
         lock.lock()
         payloadBytes += Int64(max(0, payload))
+        // (A list's own connection only counts the list, and some protocols count nothing: there the packets tell.)
+        let arrived = inPieces || bytesRead <= 0 ? payloadBytes : bytesRead
         let bytesRead = max(bytesRead, payloadBytes)
         bytes = bytesRead
         lastData = now
+        if resumed != reconnects {
+            // (A piece that broke off for good hands out the last it held, a packet or two, before its list is asked again.)
+            if let before = arrivedAtReconnect { if arrived > before, !inPieces || now.timeIntervalSince(reconnectNoticed) > 1 { resumed = reconnects } } else { arrivedAtReconnect = arrived }
+        }
         if let pts { lastPTS = pts }
         let t = now.timeIntervalSinceReferenceDate
         if samples.last.map({ t - $0.time >= 0.5 }) ?? true {
@@ -159,6 +193,18 @@ final class NetworkRegistry: @unchecked Sendable {
     static let shared = NetworkRegistry()
     private let lock = NSLock()
     private var sessions: [String: NetworkSession] = [:]
+    /// Where pieces of a film were missing, by address (see Demuxer.isMissingAgain).
+    private var losses: [String: Double] = [:]
+
+    /// The pieces of a film are missing behind `place` (seconds). True when they were the last time, too.
+    func isLossAgain(of url: URL, at place: Double) -> Bool {
+        let key = NetworkSource.storageKey(url)
+        lock.lock(); defer { lock.unlock() }
+        if let before = losses[key], abs(before - place) < 2 { return true }
+        if losses.count > 16 { losses = [:] }
+        losses[key] = place
+        return false
+    }
 
     /// `registered: false` is for a second reader of an address that is already playing (Record, Convert): it counts its own reconnects in its own
     /// session and never replaces the one the player window, the statistics panel and the stall watcher read.

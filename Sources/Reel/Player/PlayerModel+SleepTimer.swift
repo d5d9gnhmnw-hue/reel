@@ -14,6 +14,7 @@ extension PlayerModel: SleepTimerTarget {
     var sleepVideoToken: Int { loadGeneration }
     func sleepSetFade(_ factor: Double) { sleepFade = min(1, max(0, factor.isFinite ? factor : 1)) }
     func sleepPause() { pauseForSleep() }
+    func sleepStaysPaused() { keepLostFilmStanding() }
     func sleepShow(symbol: String, text: String, duration: TimeInterval) {
         guard hasMedia else { return }
         flash(symbol: symbol, text: text, duration: duration)

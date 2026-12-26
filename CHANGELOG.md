@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+## 1.1.1 — 2026-12-26
+
+- Fixed: When a drive or USB stick drops off for a moment, the film goes on by itself where it was once the drive is back. If that takes longer than a minute, or the headphones are unplugged or the sleep timer runs out meanwhile, it waits there without sound until you press Play.
+- Fixed: TV channels and live broadcasts no longer end when their server is busy or missing for a few seconds. Reel tries again and goes on.
+- Fixed: Try Again goes on where the film stopped, also when resuming is switched off, and keeps its loop and subtitles.
+- Fixed: The next film in a playlist gets a few more seconds when its server is busy. If only that film cannot be opened, it is skipped and the list goes on. If the server does not answer at all, the list stays at that film and Play goes on with it.
+- Fixed: A web page or an empty file opened as a video is recognized at once, not after half a minute with a message about a lost connection.
+- Fixed: Stations and streams that were playing are tried again when their server says for a moment that they are not there.
+- Fixed: One failed read from a drive or network share no longer ends the playback of TS recordings and some MP4 files.
+- Fixed: The message that a connection dropped and resumed only appears once the stream really goes on.
+- Fixed: When a web server stumbles and Reel reconnects, your A-B loop, translated subtitles, subtitle file, chosen tracks, picture quality, picture shape and subtitle delay now stay.
+- Fixed: An episode from a web server is no longer skipped when the server drops out in the middle; Reel reconnects and goes on at your place.
+- Fixed: A video that breaks off while it plays keeps its place and says why, instead of being skipped for the next one in the list.
+- Fixed: Options given on the command line no longer undo what you changed since when a film reconnects.
+- Fixed: Your preferred or remembered subtitles now also show when a slow drive or server answers late.
+- Fixed: Translating or syncing the subtitles inside a web film now says so when the connection is lost, instead of stopping early as if it were complete.
+- Fixed: A film from a streaming address (HLS) is no longer taken for finished when its server is away for a moment; Reel waits, reconnects and keeps your place.
+- Fixed: A live HLS broadcast goes on after its server was busy or away for some seconds.
+- Fixed: Convert waits for a web server that is briefly away, and says so when parts of the film could not be loaded instead of just "Done".
+- Fixed: Recording a film from a streaming address waits out short outages, and says when the connection was lost or parts are missing.
+- Fixed: When a stream is lost before anything was recorded, Reel now says so and no longer claims that something was saved.
+- Fixed: When a drive or network share fails for a moment, generated, translated, synced and second subtitles are no longer cut off there and kept as if they were complete.
+- Fixed: A translation that finishes while the drive with the film is disconnected is now kept for the next time you open the film.
+- Fixed: Films on a disk or network drive that is slow to wake now show up in Continue Watching and Recent once it answers.
+- Fixed: Films on a disk plugged in while the start screen is showing now appear there.
+- Fixed: A Library folder whose disk comes back is read again, so its films are no longer left marked missing.
+- Fixed: Play in the Library no longer calls a film missing when its disk is connected again.
+- Fixed: A disk disconnected while the Library is reading it no longer drops films from the list.
+- Fixed: Pausing a Library scan and then disconnecting its disk no longer leaves the next scan stuck on "Looking".
+- Fixed: Renaming or moving the folder while a conversion or GIF is being saved into it no longer loses the finished file or leaves a hidden file behind.
+- Fixed: A drive that is unplugged during a conversion no longer keeps a hidden unfinished file for good; Reel removes it the next time it writes there or starts.
+- Fixed: When the file to be replaced is locked, the new file is saved under the next free name instead of being thrown away, and the Conversions window says which.
+- Fixed: Saving a GIF no longer replaces a file that appeared under the same name while the GIF was being made.
+- Fixed: A subtitle download that turns out to be a web page or an empty file is no longer saved and called done.
+- Fixed: Opening many discs one after the other no longer leaves connections to Reel's disc check open.
+- Fixed: Recordings of slides and lectures in the TS format, where the picture stands still for a long time, are no longer taken for two recordings joined together and shown too short.
+- Fixed: Recordings that were taken for joined ones by mistake are measured once more, so their length is right after the update.
+
 ## 1.1.0 — 2026-12-26
 
 - Added: The Sync Subtitles to Sound window can download the language it needs.

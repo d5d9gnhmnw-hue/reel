@@ -72,6 +72,12 @@ final class SpeechAudioReader {
     private var rangeEnd = Double.infinity
     private var sentAllPackets = false
     private var finished = false
+    /// Failed reads in a row since the last packet.
+    private var failures = 0
+    /// One of them said that the drive is gone (MP4 calls the ones after it damage).
+    private var lostDrive = false
+    /// Why the listening stopped before the end, when the drive or share with the file went away: what was heard is not the whole range.
+    private(set) var failure: PlainFailure?
     /// Audio seconds produced since `begin` (for progress and speed).
     private(set) var producedSeconds = 0.0
 
@@ -130,6 +136,9 @@ final class SpeechAudioReader {
         pending = []; pendingStart = nil; ready = []
         sentAllPackets = false
         finished = false
+        failures = 0
+        lostDrive = false
+        failure = nil
         producedSeconds = 0
         avcodec_flush_buffers(context)
         swr_free(&resampler)
@@ -157,12 +166,26 @@ final class SpeechAudioReader {
         }
         switch demuxer.readPacket() {
         case .packet(let packet):
+            failures = 0; lostDrive = false
             guard packet.streamIndex == streamIndex else { return }
             if avcodec_send_packet(context, packet.pointer) >= 0 { receiveFrames() }
-        case .endOfStream, .failure:
-            _ = avcodec_send_packet(context, nil)
-            sentAllPackets = true
+        case .failure(REEL_AVERROR_EAGAIN):
+            Thread.sleep(forTimeInterval: 0.005)
+        case .failure(let code):
+            // By the player's own rule: a failed read is passed over, twenty in a row are not.
+            failures += 1
+            if ResilienceWording.isDriveGone(code: code) { lostDrive = true }
+            if failures <= 20 { demuxer.readAgainAfterFailure(); return }
+            if lostDrive { failure = PlainFailure(ResilienceWording.driveGone) }
+            sendLastPacket()
+        case .endOfStream:
+            sendLastPacket()
         }
+    }
+
+    private func sendLastPacket() {
+        _ = avcodec_send_packet(context, nil)
+        sentAllPackets = true
     }
 
     private func drainDecoder() { receiveFrames() }

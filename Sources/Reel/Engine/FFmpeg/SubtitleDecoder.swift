@@ -392,7 +392,7 @@ enum SubtitleFile {
 
     /// Every text cue of one subtitle stream of a video, read on a demuxer of its own (the playing session is not touched). Bitmap streams give
     /// nothing. `interrupt` stops a slow read.
-    static func loadEmbedded(of url: URL, streamIndex: Int, interrupt: IOInterruptToken? = nil) throws -> [SubtitleCue] {
+    static func loadEmbedded(of url: URL, streamIndex: Int, interrupt: IOInterruptToken? = nil, isSecondLook: Bool = false) throws -> [SubtitleCue] {
         let demuxer = try Demuxer(url: url, interrupt: interrupt)
         demuxer.joinTimeline(readingThrough: true)
         guard let stream = demuxer.info.subtitleStreams.first(where: { $0.index == streamIndex }) else {
@@ -402,19 +402,39 @@ enum SubtitleFile {
         let decoder = try SubtitleDecoder(parameters: demuxer.codecParameters(stream.index), timeBase: demuxer.timeBase(stream.index), startOffsetSeconds: demuxer.startOffsetSeconds)
         demuxer.setActiveStreams([stream.index])
         let track = SubtitleTrack()
-        var packets = 0
+        var packets = 0, failures = 0, lostDrive = false, missed = false
         loop: while packets < 2_000_000 {
             if interrupt?.isCancelled == true { throw CancellationError() }
-            switch demuxer.readPacket() {
+            let read = demuxer.readPacket()
+            // A server that is gone is not the end of the track: the lines read so far must not pass for all of them.
+            if !url.isFileURL, interrupt?.isCancelled != true, case .failure(let code) = read, ResilienceWording.isDriveGone(code: code) {
+                throw PlainFailure("The connection was lost before the whole subtitle track was read.")
+            }
+            switch read {
             case .packet(let packet):
                 packets += 1
+                failures = 0; lostDrive = false
                 if packet.streamIndex == stream.index { track.add(decoder.decode(packet)) }
-            case .endOfStream, .failure:
+            case .failure(REEL_AVERROR_EAGAIN):
+                Thread.sleep(forTimeInterval: 0.005)
+            case .failure(let code):
+                // By the player's own rule: a failed read is passed over; a drive that is gone is not the end of the track.
+                failures += 1
+                if ResilienceWording.isDriveGone(code: code) { lostDrive = true; missed = true }
+                if failures <= 20 { demuxer.readAgainAfterFailure(); continue loop }
+                if lostDrive { throw PlainFailure(ResilienceWording.driveGone) }
+                break loop
+            case .endOfStream:
                 break loop
             }
         }
         // A read that was ended early looks like the end of the file: what it had by then is not the track.
         if interrupt?.isCancelled == true { throw CancellationError() }
+        // A read that failed on the way left a hole: once more from the top. A place that can never be read has one then too.
+        // The same for a track that comes in pieces of its own: one that is missing for good is a hole, but without its last pieces it is not the whole track.
+        let lacksPieces = (demuxer.pieces?.holes ?? 0) > 0
+        if isSecondLook, demuxer.pieces?.missesTheLastText == true { throw PlainFailure("The connection was lost before the whole subtitle track was read.") }
+        if missed || lacksPieces || demuxer.passedOverRead, !isSecondLook { return try loadEmbedded(of: url, streamIndex: streamIndex, interrupt: interrupt, isSecondLook: true) }
         return track.all.filter { !($0.text ?? "").isEmpty }
     }
 

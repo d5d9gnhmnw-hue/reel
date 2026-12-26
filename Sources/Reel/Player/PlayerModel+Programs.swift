@@ -64,8 +64,12 @@ extension PlayerModel {
         }
     }
 
-    /// Before an engine loads: this file's remembered program and video track (a program that is not in the file any more is ignored).
+    /// Before an engine loads: this file's remembered program and video track (a program that is not in the file any more is ignored), and the
+    /// picture quality chosen before a reconnect.
     func applyRememberedStreams(to engine: PlaybackEngine) {
+        if let choice = videoVariantChoice {
+            if videoVariants.contains(where: { $0.index == choice }) { (engine as? HybridEngine)?.selectVideoVariant(choice) } else { videoVariantChoice = nil }
+        }
         guard let remembered = rememberedForFile else { return }
         if let number = remembered.program, let engine = engine as? ProgramSelecting, engine.programs.contains(where: { $0.number == number }) {
             engine.selectProgram(number)

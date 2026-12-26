@@ -876,6 +876,8 @@ final class Stress {
         if let st { print("stress: end state: dropped=\(st.droppedFrames.map(String.init) ?? "-") late=\(st.lateFrames.map(String.init) ?? "-") video path=\(st.hdr.dynamic.pathSummary) · engine=\(model.engineKind?.rawValue ?? "-")") }
         print("stress: threads per sample (all / without decoder workers / file kind): " + samples.map { "\($0.threads)/\($0.threads - $0.workers)/\($0.mix)" }.joined(separator: " "))
         print("stress: decoder workers per sample (workers/contexts expected): " + samples.map { "\($0.workers)/\($0.contexts)" }.joined(separator: " "))
+        print("stress: descriptors per sample (without system caches): " + samples.map { "\($0.fds)" }.joined(separator: " "))
+        if fdTrend > DescriptorAccounting.trendLimit { print("stress: descriptors now: " + DescriptorAccounting.grouped(DescriptorAccounting.snapshot()).joined(separator: " | ")) }
         if thrTrend > 8 || workerExcess > 0 { print("stress: threads now, by owner and name: " + StressRun.threadCensus()) }
         failures.append(contentsOf: leakNotes)
         // A request to start a run on a closed engine is refused and counted (HybridEngine.lateStartTotal); a soak that opens and closes

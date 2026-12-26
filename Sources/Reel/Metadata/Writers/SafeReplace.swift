@@ -39,12 +39,7 @@ enum SafeReplace {
 
     /// Removes a hidden copy, also one that was given the original's lock or an access list that forbids deleting.
     static func remove(_ copy: URL) {
-        _ = chflags(copy.path, 0)
-        if unlink(copy.path) == 0 || errno == ENOENT { return }
-        if let empty = acl_init(0) {
-            _ = acl_set_file(copy.path, ACL_TYPE_EXTENDED, empty)
-            acl_free(UnsafeMutableRawPointer(empty))
-        }
+        PartialFiles.unlock(copy)
         _ = unlink(copy.path)
     }
 

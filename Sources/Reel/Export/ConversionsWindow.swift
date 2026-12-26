@@ -157,14 +157,15 @@ struct ConversionRow: View {
             if let left = p.secondsLeft { text += " · " + ConversionRow.timeLeft(left) + " left" }
             return text
         case .finished:
-            var text = "Done"
+            var text = job.savedAs ?? "Done"
             if let r = job.result { text += " · \(ConvertEstimate.describe(bytes: r.bytes)) · \(String(format: "%.1f", r.speed))× real time" + (r.leftOutPictures ? " · damaged pictures left out" : "") }   // two lines show, and a failed check takes the second
-            if !job.failedChecks.isEmpty { text += "\nChecked the new file: " + job.failedChecks.map(\.name).joined(separator: ", ") + " did not match" }
+            if let missing = job.failedChecks.first(where: { $0.name == ConvertVerify.partsLoaded }) { text += "\n" + missing.detail }
+            else if !job.failedChecks.isEmpty { text += "\nChecked the new file: " + job.failedChecks.map(\.name).joined(separator: ", ") + " did not match" }
             // A sidecar written for captions the conversion could not keep is good news the owner should see.
             if let captions = job.checks.first(where: { $0.name == "Closed captions" && $0.passed && $0.detail.hasPrefix("saved beside") }) { text += "\nClosed captions " + captions.detail }
             return text
         case .failed(let why): return why
-        case .cancelled: return "Canceled. The partial file was deleted."
+        case .cancelled: return "Canceled."
         }
     }
 

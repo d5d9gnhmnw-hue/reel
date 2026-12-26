@@ -39,6 +39,12 @@ enum ConvertVerify {
         return Check(name: "Original unchanged", passed: false, detail: "The original file changed while it was being converted (\(after.size < before.size ? "it got shorter" : "it was rewritten")), so the new file may be incomplete.")
     }
 
+    static let partsLoaded = "Parts loaded"
+    /// A failed check when parts of a film from a web server are missing (nil otherwise).
+    static func missingPartsCheck(_ result: ConvertResult) -> Check? {
+        result.missesParts ? Check(name: partsLoaded, passed: false, detail: "Parts of the original could not be loaded.") : nil
+    }
+
     static func verify(plan: ConvertPlan, source: MediaInfo, request: ConvertRequest, output: URL, measuredSeconds: Double? = nil) -> [Check] {
         var checks: [Check] = []
         guard let out = try? MediaProbe.probe(output) else {

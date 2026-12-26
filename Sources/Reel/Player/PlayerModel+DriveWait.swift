@@ -89,7 +89,10 @@ extension PlayerModel {
             }
             PlaylistMetadata.shared.clearMissing(wait.requested)
         }
-        if look.isPlain(url) {
+        // The same film was to go on (Try Again), and the drive that is there now has another one under its name: nothing of the last one is for it.
+        let isAnother = openedFile.flatMap { film in look.identity.map { !$0.isSameFile(as: film) } } ?? false
+        if isAnother { fallbackSeek = nil }
+        if look.isPlain(url), !isAnother {
             adoptLateIdentity(look, fromItsStart: wait.fromItsStart)
             wait.work.forEach { $0() }
             windowController?.updateTitle()

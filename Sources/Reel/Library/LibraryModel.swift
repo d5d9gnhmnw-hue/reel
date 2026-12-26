@@ -149,6 +149,8 @@ final class LibraryModel {
     @ObservationIgnored private var progressTask: Task<Void, Never>?
     @ObservationIgnored private var deriveToken = 0
     @ObservationIgnored private var isOpen = false
+    /// Listening for disks that come and go, while the window is open.
+    @ObservationIgnored private var diskObservers: [any NSObjectProtocol] = []
     @ObservationIgnored private var pendingChanges: [UUID: Set<String>] = [:]
     /// Paths that changed while their folder was being scanned: looked at again when the scan's list is in place.
     @ObservationIgnored private var changedWhileScanning: [UUID: Set<String>] = [:]
@@ -196,13 +198,44 @@ final class LibraryModel {
         scanControl.reset()
         for folder in folders { scan(folder) }
         startWatching()
+        listenForDisks()
         scheduleDerive()
+    }
+
+    /// The file events say nothing when a disk comes, and nothing about a folder below the top of a disk that goes.
+    private func listenForDisks() {
+        for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            diskObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let disk = (note.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL)?.path
+                let mounted = name == NSWorkspace.didMountNotification
+                MainActor.assumeIsolated { self?.diskChanged(disk, mounted: mounted) }
+            })
+        }
+    }
+
+    private func diskChanged(_ disk: String?, mounted: Bool) {
+        // At a mount every folder that is not reachable is tried too: the disk may have another name than before.
+        // (Its bookmark is not let go for this: following it anew could mount a share that was just ejected.)
+        let chosen = folders.filter { folder in
+            if let disk, folder.path == disk || folder.path.hasPrefix(disk + "/") { return true }
+            return mounted && offlineFolderIDs.contains(folder.id)
+        }
+        scanAgain(chosen)
+    }
+
+    private func scanAgain(_ chosen: [LibraryFolder]) {
+        guard isOpen, !chosen.isEmpty else { return }
+        // Nothing is being read: the count of folders that could not be read starts over.
+        if !isScanning { scanControl.reset() }
+        for folder in chosen { scan(folder) }
     }
 
     /// The window closed: nothing keeps running (no listener, no scan, no picture work).
     func close() {
         guard isOpen else { return }
         isOpen = false
+        diskObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        diskObservers = []
         watchers.values.forEach { $0.watcher.stop() }
         watchers = [:]
         deriveTask?.cancel()
@@ -362,7 +395,7 @@ final class LibraryModel {
             }
             if let reached { self?.note(reached) }
             let current = reached?.folder ?? folder
-            let online = reached?.online ?? false
+            var online = reached?.online ?? false
             var files = online ? await LibraryScanner.scanCancellable(current, control: control) : []
             control.finish(id)
             // What changed while the walk was under way may be missing from its list, or still be in it.
@@ -374,6 +407,8 @@ final class LibraryModel {
                 if Task.isCancelled { return }
                 files = LibraryScanner.apply(changes, to: files)
             }
+            // A disk that went during the walk leaves a part of the list, or none, not always with an error: asked once more.
+            if online, !Task.isCancelled, let after = await self?.reach(current, late: { _ in }), !after.online { online = false }
             guard let self, !Task.isCancelled, self.folders.contains(where: { $0.id == id }) else { return }
             if online {
                 self.offlineFolderIDs.remove(id)
@@ -393,7 +428,8 @@ final class LibraryModel {
             // Still arriving after the last round: looked at now that the list is in place.
             if online, let waiting { self.noteChanges(Array(waiting)) }
             self.isScanning = !self.scanTasks.isEmpty
-            if !self.isScanning { self.isScanPaused = false; self.scanFound = 0; self.unreadableFolders = control.unreadable }
+            // A pause ends with the scans it held (a pulled disk ends them), or it would hold the next one without being shown.
+            if !self.isScanning { self.isScanPaused = false; self.scanFound = 0; self.unreadableFolders = control.unreadable; self.scanControl.resume() }
             self.scheduleDerive()
             if self.sort == .duration { self.fillDurations() }
             self.fillFactsIfNeeded()
@@ -686,18 +722,19 @@ final class LibraryModel {
     /// and marked in the list; the rest go on. Returns the ones that exist. The disk is asked off the main thread, with a long limit (a sleeping
     /// disk takes a while to wake): a file that does not answer is skipped but not marked, since no answer is not the same as deleted.
     func existing(_ ids: [String]) async -> [String] {
-        // A folder that is only slow to answer is not known to be gone: its files are asked themselves.
-        let offline = Set(ids.filter { id in folders.first { id.hasPrefix($0.path + "/") }.map { offlineFolderIDs.contains($0.id) && asking[$0.id] == nil } ?? false })
+        // A folder that was not reachable may be back: its files are asked too, after the others, so that a dead share cannot cut those off.
+        let doubtful = Set(ids.filter { id in folders.first { id.hasPrefix($0.path + "/") }.map { offlineFolderIDs.contains($0.id) } ?? false })
+        let order = ids.filter { !doubtful.contains($0) } + ids.filter { doubtful.contains($0) }
         let after = probe.waitNotice
         let notice = Task { [weak self] in
             try? await Task.sleep(for: .seconds(after))
             guard !Task.isCancelled else { return }
             self?.statusMessage = "Waiting for the disk…"
         }
-        let answers = await LibraryFileQuestions.ask(ids.filter { !offline.contains($0) }, limit: probe.fileLimit, exists: probe.fileExists)
+        let answers = await LibraryFileQuestions.ask(order, limit: probe.fileLimit, exists: probe.fileExists)
         notice.cancel()
         let present = ids.filter { answers[$0] == true }
-        let gone = ids.filter { offline.contains($0) || answers[$0] == false }
+        let gone = ids.filter { answers[$0] == false }
         let silent = ids.count - present.count - gone.count
         let marked = missingPaths
         missingPaths.formUnion(ids.filter { answers[$0] == false })
@@ -708,6 +745,8 @@ final class LibraryModel {
             statusMessage = gone.count == 1 ? "1 file is missing and was skipped." : "\(gone.count) files are missing and were skipped."
         } else if !statusMessage.isEmpty { statusMessage = "" }
         if missingPaths != marked { scheduleDerive() }
+        // A file of a folder shown as not reachable is there: the folder is read again. (One still being asked comes back by itself.)
+        scanAgain(folders.filter { folder in offlineFolderIDs.contains(folder.id) && asking[folder.id] == nil && present.contains { $0.hasPrefix(folder.path + "/") } })
         return present
     }
 

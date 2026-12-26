@@ -51,6 +51,7 @@ final class SubtitleSyncRunner: @unchecked Sendable {
                     try pump.begin(at: range.lowerBound, until: range.upperBound)
                     try await transcriber.transcribe(locale: request.locale, source: pump) { batch in heard.add(batch) }
                     try Task.checkCancellation()
+                    if let failure = pump.failure { throw failure }
                     listened += pump.producedSeconds
                     windows.append(SyncWindow(start: range.lowerBound, end: range.upperBound, words: heard.all))
                     onProgress(windows.count, total)

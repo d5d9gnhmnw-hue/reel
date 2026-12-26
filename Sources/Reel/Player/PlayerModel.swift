@@ -154,6 +154,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     @ObservationIgnored var skipClock: () -> Date = Date.init
     /// The engine's reason Night Mode / Dialogue Boost cannot change this video's sound (nil when they can).
     private(set) var enhancementEngineNote: String?
+    /// Counts the films. An open that goes on with the same one (a reconnect) keeps the number, and with it what belongs to the film.
     private(set) var loadGeneration = 0 { didSet { stopSubtitleReads() } }
     /// The reads of a whole subtitle track that are under way, one per use, so that each can be stopped.
     @ObservationIgnored var subtitleReads: [String: IOInterruptToken] = [:]
@@ -317,7 +318,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// A file reached that way which cannot be opened is skipped (`failedToOpen`).
     private(set) var openStep = 0
     var pendingStep = 0
-    private var skipsInARow = 0
+    private(set) var skipsInARow = 0
     /// The engine that is fading out under a crossfade: the window's next shutdown leaves it playing (Music/PlayerModel+MusicQueue.swift).
     @ObservationIgnored var crossfadeOut: (any PlaybackEngine)?
     /// Tests: holds an open back before it takes effect (a slow share), and looks at an engine the moment a hand-over adopts it.
@@ -334,7 +335,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     private(set) var liveSeekCount = 0
     private var lastNowPlayingUpdate = -Double.infinity
     /// Aborts a connect or probe still in flight when the user moves on.
-    private var pendingInterrupt: IOInterruptToken?
+    var pendingInterrupt: IOInterruptToken?
 
     init(preferences: Preferences? = nil) {
         let prefs = preferences ?? Preferences.shared
@@ -354,6 +355,9 @@ final class PlayerModel: PlaybackEngineDelegate {
     @ObservationIgnored private var awayListener: UUID?
     /// What the drive said the open file is (FileIdentity).
     @ObservationIgnored var openedFile: FileIdentity?
+    /// While the card of a film stands whose drive went away: what brings it back (`PlayerModel+LostDrive.swift`), and when that last happened.
+    @ObservationIgnored var lostDrive: LostDrive?
+    @ObservationIgnored var returnedAt = Date.distantPast
     /// When playback last stopped without the viewer asking for it.
     @ObservationIgnored var stoppedByItselfAt = Date.distantPast
     isolated deinit {
@@ -501,10 +505,17 @@ final class PlayerModel: PlaybackEngineDelegate {
         // A login typed into a network address moves into the vault; nothing that is kept or shown carries it (Network/).
         var url = NetworkLogin.adopt(look?.url ?? requested)
         let listBefore = self.playlist, asNext = openedAsNext
-        let preparedOpen = takePreparedOpen(for: url)
+        let preparedOpen = takePreparedOpen(for: url) ?? networkPlayback.answer
+        networkPlayback.answer = nil
         openStep = pendingStep
         pendingStep = 0
         if openStep == 0 { skipsInARow = 0 }
+        // Another file under the same name is another film.
+        if let openedFile, let now = look?.identity, !now.isSameFile(as: openedFile) { networkPlayback.isRetrying = false }
+        // The same film goes on (`goOnWithFilm`): only what the engine had is new.
+        let goesOn = networkPlayback.isRetrying
+        let keepsLoop = goesOn && networkPlayback.resumeAt != nil && liveTimeline == nil   // (the clock of a live stream starts anew)
+        if goesOn { carryTrackPicksToNextEngine() }
         shutdownEngine(savePosition: true)
         if let question {
             driveWait = DriveWait(question: question, requested: requested, given: playlist != nil, before: listBefore, asNext: asNext)
@@ -516,11 +527,12 @@ final class PlayerModel: PlaybackEngineDelegate {
         }
         discMenu = DVDMenuState()
         playingDiscStream = nil
-        loadGeneration += 1
+        if !goesOn { loadGeneration += 1 }
         enhancementEngineNote = nil
         SleepTimer.shared.videoDidLoad(in: self)
         self.url = url
-        openedFile = look?.url == url ? look?.identity : nil
+        let sameFile = goesOn ? openedFile : nil   // (its drive may still be away)
+        openedFile = (look?.url == url ? look?.identity : nil) ?? sameFile
         if let openedFile { preferences.noteFile(openedFile, for: url) }   // before anything kept for this address is read
         hasShutDown = false
         RecordingRegistry.shared.playerLeft(self)
@@ -534,42 +546,21 @@ final class PlayerModel: PlaybackEngineDelegate {
         chapters = []
         audioTracks = []
         embeddedSubtitleTracks = []
-        externalSubtitles = []
-        sidecarOrder = []
-        sidecarsByPreference = []
-        carriedSidecarID = nil
-        sidecarLanguages = [:]
-        activeExternalSubtitleID = nil
         activeCues = []
-        resetSecondSubtitle()
-        resetGeneratedSubtitles()
-        resetTranslatedSubtitles()
-        resetSubtitleSync()
-        dropOnlineSearch()
         EndOfPlaylistAction.shared.windowMovedOn(self)
-        loadBookmarks()
         resetMusic(for: url)
-        abLoop.clear()
+        if !keepsLoop { abLoop.clear() }
         resetSkipMarkers()
         triedExtendedFallback = false
         cancelVideoWork()
         reachedEnd = false
-        userPickedAudio = false
-        userPickedSubtitle = false
         audioChoicesApplied = false
         subtitleChoicesApplied = false
-        subtitleChosenByPreference = false
-        subtitleWhy = nil
-        carriedAudioChoice = nil
-        carriedSubtitleChoice = nil
-        rememberedForFile = preferences.rememberTracks ? preferences.rememberedTracks(for: url) : nil
-        loadSeriesCarry(for: url)
-        loadRememberedTiming(rememberedForFile)
-        loadRememberedDownmix(rememberedForFile)
-        videoVariantChoice = nil
-        loadRememberedFraming(rememberedForFile)
-        loadRememberedVideo(rememberedForFile)
-        loadSeriesSpeed()
+        if goesOn {
+            if activeExternalSubtitleID != nil { userPickedSubtitle = true }   // what is shown stays, also when nobody picked it
+        } else {
+            startFilmAnew(url)
+        }
         // A scrub still in progress belongs to the previous file; it must not seek this one.
         isScrubbing = false
         endedWhileScrubbing = false
@@ -586,6 +577,37 @@ final class PlayerModel: PlaybackEngineDelegate {
         driveWait?.items = self.playlist.items
         windowController?.updateTitle()
         if question == nil { readFile(url, prepared: preparedOpen) } else if let own { waitForDrive(own) }
+    }
+
+    /// Another film: nothing of the last one stays, and what is remembered for this one comes back.
+    private func startFilmAnew(_ url: URL) {
+        externalSubtitles = []
+        sidecarOrder = []
+        sidecarsByPreference = []
+        carriedSidecarID = nil
+        sidecarLanguages = [:]
+        activeExternalSubtitleID = nil
+        resetSecondSubtitle()
+        resetGeneratedSubtitles()
+        resetTranslatedSubtitles()
+        resetSubtitleSync()
+        dropOnlineSearch()
+        loadBookmarks()
+        userPickedAudio = false
+        userPickedSubtitle = false
+        subtitleChosenByPreference = false
+        subtitleWhy = nil
+        carriedAudioChoice = nil
+        carriedSubtitleChoice = nil
+        rememberedForFile = preferences.rememberTracks ? preferences.rememberedTracks(for: url) : nil
+        loadSeriesCarry(for: url)
+        loadRememberedTiming(rememberedForFile)
+        loadRememberedDownmix(rememberedForFile)
+        videoVariantChoice = nil
+        loadRememberedFraming(rememberedForFile)
+        loadRememberedVideo(rememberedForFile)
+        loadSeriesSpeed()
+        returnedAt = .distantPast
     }
 
     /// The drive took its time: what was kept for this film under another name is taken over now, before the engine is made.
@@ -630,10 +652,11 @@ final class PlayerModel: PlaybackEngineDelegate {
             let probe = preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy); o.demuxer.joinTimeline(); return o }
             let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
             await MainActor.run { [weak self] in
-                guard let self, self.loadGeneration == generation else { return }
+                guard let self, self.loadGeneration == generation, self.pendingInterrupt === interrupt else { return }
                 self.pendingInterrupt = nil
                 switch probe {
                 case .success(let opened):
+                    self.endsAsOver(opened.info)
                     let sidecars = SubtitleSidecars.ordered(found, wanted: wantedSidecar)
                     self.noteSidecars(found, first: sidecars.first)
                     self.start(with: opened.info, demuxer: opened.demuxer)
@@ -822,14 +845,22 @@ final class PlayerModel: PlaybackEngineDelegate {
         Task.detached(priority: .userInitiated) {
             let result = Result { let o = try MediaProbe.open(url, interrupt: interrupt); o.demuxer.joinTimeline(); return o }
             await MainActor.run { [weak self] in
-                guard let self, self.loadGeneration == generation else { return }
+                guard let self, self.loadGeneration == generation, self.pendingInterrupt === interrupt else { return }
                 self.pendingInterrupt = nil
                 switch result {
                 case .success(let opened):
                     if self.info == nil { self.info = opened.info }
                     self.startEngine(kind: .extended, info: info ?? opened.info, demuxer: opened.demuxer)
                 case .failure(let error):
+                    let began = self.status == .ready
+                    if began { self.keepLostPlace(self.fallbackSeek ?? self.currentTime) }
+                    // The film played, or this is a try to go on with it: its server is gone, not the film.
+                    if began || self.networkPlayback.attempts > 0, self.networkPlaybackFailed(error) {
+                        if began, self.networkPlayback.isAwaitingRetry { self.status = .loading }   // no engine: Play and Pause count for the try that comes
+                        return
+                    }
                     self.failedToOpen(error.localizedDescription)
+                    if began, let code = (error as? FFmpegError)?.code, code == -ENOENT || ResilienceWording.isDriveGone(code: code) { self.waitForLostDrive() }
                 }
             }
         }
@@ -838,14 +869,14 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// A file could not be opened. One the viewer chose stays on its card. One reached by Next, Previous or the automatic move is skipped
     /// (as VLC does): the list goes on in the same direction and a line says which file was left out. A list with nothing to play ends on the
     /// last card, never in a loop.
-    private func failedToOpen(_ message: String) {
+    func failedToOpen(_ message: String) {
         status = .failed(message)
+        controlsVisible = true
         let step = openStep
         guard step != 0, let name = url?.lastPathComponent, skipsInARow < max(1, playlist.count) else { return }
         let canGo = step > 0 ? (playlist.hasNext || folderNeighbor(offset: 1) != nil) : (playlist.hasPrevious || folderNeighbor(offset: -1) != nil)
         guard canGo else { return }
         skipsInARow += 1
-        controlsVisible = true
         flash(symbol: "exclamationmark.triangle", text: "Skipped \(name), it could not be opened", duration: 3)
         // A pause (or the sleep timer) given while the broken one opened holds for the entry after it.
         let wanted = pendingPlay
@@ -856,6 +887,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// Ends the load with a plain message (the network code's way to fail a window).
     func failLoad(_ message: String, asked request: FailedRequest? = nil) {
         failedRequest = request
+        lostDrive = nil
         status = .failed(message)
         isPlaying = false
         controlsVisible = true
@@ -972,6 +1004,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         pendingInterrupt = nil
         takeDriveWait()?.question.callOff()
         failedRequest = nil
+        lostDrive = nil
         if let engine {
             windowController?.pictureInPicture.engineWillClose()
             projection.engineClosing()
@@ -1018,7 +1051,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// Not playing yet, but about to by itself: the file is still opening or filling its queues, or a stream is waiting to reconnect.
     var isWaitingToPlay: Bool {
         // Read before anything that cannot be observed, so a pause draws the button again.
-        guard !isPlaying, !pausedByViewer else { return false }
+        guard !isPlaying, !pausedByViewer, !reachedEnd else { return false }
         if status == .loading, pendingPlay { return true }
         if networkPlayback.isAwaitingRetry { return true }
         return engine?.isAboutToPlay == true
@@ -1062,7 +1095,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     func retryFailedOpen() -> Bool {
         guard case .failed = status, live == nil, let address = failedAddress else { return false }
         pausedByViewer = false
-        if let failedRequest { failedRequest.again(self) } else { open(address, playlist: playlist) }
+        if let failedRequest { failedRequest.again(self) } else if !goOnAgain(with: address) { open(address, playlist: playlist) }
         return true
     }
 
@@ -1079,12 +1112,14 @@ final class PlayerModel: PlaybackEngineDelegate {
 
     func seek(to seconds: Double) {
         guard let engine, seconds.isFinite else { return }
+        let playsOn = callOffTheQuestion()
         awaitedPlace = nil
         let target = min(max(liveTimeline?.start ?? 0, seconds), duration > 0 ? duration : seconds)
         currentTime = target
         reachedEnd = false
         projection.wake()
         engine.seek(to: target)
+        if playsOn { engine.play() }
         windowController?.pictureInPicture.playbackJumped()
         refreshCues(at: target)
         refreshSkipMarkers()
@@ -1143,7 +1178,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     // MARK: - Scrubbing
 
     func beginScrub() {
-        endedWhileScrubbing = false
+        endedWhileScrubbing = callOffTheQuestion()   // (asked again when the knob is let go at the end)
         awaitedPlace = nil
         isScrubbing = true
         scrubTime = currentTime
@@ -1193,6 +1228,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     func selectAudioTrack(_ id: String?) {
         userPickedAudio = true
         launchSession?.soundWanted = id != nil
+        // Picked between two engines: the next one is told.
+        if !audioChoicesApplied, id != nil { carriedAudioChoice = TrackMatching.choice(for: id, in: candidates(audio: true)) }
         setAudioTrack(id, announce: true)
         rememberPick(audio: true, id: id)
     }
@@ -1201,6 +1238,9 @@ final class PlayerModel: PlaybackEngineDelegate {
         userPickedSubtitle = true
         subtitleWhy = nil
         subtitlePickCount += 1
+        // A pick takes the place of what is carried; between two engines the next one is told. Before the engine hears of it: it lists its tracks
+        // from inside that call, and captions that were carried would come back on (`applyLateCaptionChoice`).
+        carriedSubtitleChoice = subtitleChoicesApplied || id?.hasPrefix("ext:") == true ? nil : TrackMatching.choice(for: id, in: candidates(audio: false))
         setSubtitleTrack(id, announce: true)
         rememberPick(audio: false, id: id)
     }
@@ -1300,7 +1340,10 @@ final class PlayerModel: PlaybackEngineDelegate {
         }
         if !subtitleChoicesApplied, !embeddedSubtitleTracks.isEmpty || final {
             subtitleChoicesApplied = true
-            if !userPickedSubtitle || carriedSubtitleChoice != nil, applySeriesSubtitle() {
+            if userPickedSubtitle, activeExternalSubtitleID != nil {
+                // A file or a translation is on screen: the engine shows nothing beside it.
+                if engineKind == .native || selectedEmbeddedSubtitleID != nil { engine?.selectSubtitleTrack(nil); refreshTracks() }
+            } else if !userPickedSubtitle || carriedSubtitleChoice != nil, applySeriesSubtitle() {
                 // taken from the last episode
             } else if !userPickedSubtitle || carriedSubtitleChoice != nil {
                 let forcedPick = forcedSubtitlePick()
@@ -1626,6 +1669,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     func engineDidBecomeReady(_ engine: PlaybackEngine) {
         guard engine === self.engine else { return }
         skipsInARow = 0
+        openStep = 0   // it did open: what happens from here on is no reason to skip it
         status = .ready
         networkDidBecomeReady()
         // Open Recent lists what opened; a file that failed would only fail again from there.
@@ -1638,7 +1682,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         refreshTracks()
         loadMusicContext()
         applyBookSpeed()
-        applyTrackChoices(final: true)
+        applyTrackChoices(final: (engine as? NativeEngine)?.tracksAreKnown ?? true)
         audioStage.engineReady()
         windowController?.mediaDidLoad()
         // (What a recording or a download has so far is not all of it: a place close to its end is one to go back to, and one past it is still to come.)
@@ -1675,6 +1719,9 @@ final class PlayerModel: PlaybackEngineDelegate {
         announceSeriesCarry()
         NowPlayingController.shared.update(for: self)
         launchSession?.mediaReady(self, placeKept: placeKept)
+        guard networkPlayback.isOver, !pausedByViewer else { return }
+        // Not from in here: the next film would take the place of an engine that is still being started.
+        Task { [weak self] in if let self, self.engine === engine, !self.reachedEnd { self.engineDidReachEnd(engine) } }
     }
 
     /// Dolby Vision that is on screen without being processed: say so, for longer than a usual message.
@@ -1845,7 +1892,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             // (A knob still held on the timeline says where the viewer is going.)
             let position = isScrubbing ? scrubTime : (engine as? NativeEngine)?.wantedTime ?? engine.currentTime
             carryTrackPicksToNextEngine()
-            shutdownEngine(savePosition: false)
+            if position > 0.05 { currentTime = position }   // the place that is saved is the one the film goes on at
+            shutdownEngine(savePosition: true)   // the other engine may not be able to read it either
             pendingPlay = wasPlaying
             // The replacement picks up where AVFoundation stopped (when that was a real way in).
             if position > 0.05 { fallbackSeek = position }
@@ -1853,6 +1901,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             return
         }
         let neverStarted = status != .ready
+        // (A knob still held on the timeline says where the viewer is going.)
+        if !neverStarted { keepLostPlace(isScrubbing ? scrubTime : currentTime) }
         if networkPlaybackFailed(error) { return }
         // The place is kept: a drive that went away comes back, and closing a failed window saves nothing.
         saveResumePoint()
@@ -1865,13 +1915,23 @@ final class PlayerModel: PlaybackEngineDelegate {
         controlsVisible = true
         // A file that never got going is skipped like one that could not be probed; one that failed while playing keeps its card.
         if neverStarted { failedToOpen(error.localizedDescription) }
+        // (Also after a Try Again that came too early.)
+        if neverStarted ? networkPlayback.resumeAt != nil : ResilienceWording.isDriveGone(error) { waitForLostDrive() }
     }
+
+    /// The captions the viewer chose have not been found again yet: nothing shows, and that is not their pick.
+    private var awaitsCarriedCaptions: Bool { selectedEmbeddedSubtitleID == nil && carriedSubtitleChoice?.id?.hasPrefix("cc:") == true }
 
     /// The new engine starts from its own defaults; what the viewer picked on this one (and what the language preference chose)
     /// is decided again once the new engine lists its tracks.
     private func carryTrackPicksToNextEngine() {
-        if userPickedAudio, let id = selectedAudioTrackID { carriedAudioChoice = TrackMatching.choice(for: id, in: candidates(audio: true)) }
-        if userPickedSubtitle, activeExternalSubtitleID == nil { carriedSubtitleChoice = TrackMatching.choice(for: selectedEmbeddedSubtitleID, in: candidates(audio: false)) }
+        // (One that is still being carried, because the engine in between never got going, stays as it is.)
+        if userPickedAudio, audioChoicesApplied || carriedAudioChoice == nil, let id = selectedAudioTrackID { carriedAudioChoice = TrackMatching.choice(for: id, in: candidates(audio: true)) }
+        if activeExternalSubtitleID != nil {
+            carriedSubtitleChoice = nil
+        } else if userPickedSubtitle, subtitleChoicesApplied || carriedSubtitleChoice == nil, !awaitsCarriedCaptions {
+            carriedSubtitleChoice = TrackMatching.choice(for: selectedEmbeddedSubtitleID, in: candidates(audio: false))
+        }
         audioChoicesApplied = false
         subtitleChoicesApplied = false
     }
@@ -1895,7 +1955,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     func engineTracksDidChange(_ engine: PlaybackEngine) {
         guard engine === self.engine else { return }
         refreshTracks()
-        applyTrackChoices(final: false)
+        applyTrackChoices(final: (engine as? NativeEngine)?.tracksAreKnown ?? false)
         applyLateCaptionChoice()
     }
 

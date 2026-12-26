@@ -9,6 +9,10 @@ struct FileIdentity: Codable, Equatable, Sendable {
 
     static let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .fileIdentifierKey, .volumeUUIDStringKey]
 
+    /// Asked about one address: is this what `earlier` was? (Not by the number on the disk: a USB stick may give new ones each time it is plugged in. But a file
+    /// that kept its number and grew is a recording or a download that went on.)
+    func isSameFile(as earlier: FileIdentity) -> Bool { name == earlier.name && (size == earlier.size || size > earlier.size && disk != nil && disk == earlier.disk) }
+
     static func disk(of values: URLResourceValues) -> String? {
         guard let volume = values.volumeUUIDString, let file = values.fileIdentifier else { return nil }
         return "\(volume)/\(file)"

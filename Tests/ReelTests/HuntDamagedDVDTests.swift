@@ -200,4 +200,23 @@ final class HuntDamagedDVDTests: XCTestCase {
         }
         return data
     }
+
+    /// The soak of Dec 26 2026 ended with 22 open descriptors: every disc looked at left the pipe to its helper open until the thread that had asked was done.
+    func testLookingAtADiscLeavesNoPipeOpen() throws {
+        DiscGuard.helperExecutable = try helper()
+        let disc = try XCTUnwrap(DiscDetector.detect(try XCTUnwrap(["Fixtures/disc/dvd-basic"].map { URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent($0) }.first { FileManager.default.fileExists(atPath: $0.path) })))
+        func pipes() -> Int { DescriptorAccounting.snapshot().values.filter { $0 == "pipe" }.count }
+        let before = pipes()
+        var after = 0, failed = 0
+        let thread = Thread {   // (a thread without a pool of its own, as a queue's are while they are busy)
+            for _ in 0..<10 { if (try? DiscGuard.resolve(disc)) == nil { failed += 1 } }
+            after = pipes()
+        }
+        thread.start()
+        let end = Date().addingTimeInterval(30)
+        while !thread.isFinished, Date() < end { usleep(20_000) }
+        XCTAssertTrue(thread.isFinished)
+        XCTAssertEqual(failed, 0)
+        XCTAssertLessThanOrEqual(after, before + 1, "ten looks at a disc left \(after - before) pipes open")
+    }
 }

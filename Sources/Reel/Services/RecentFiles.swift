@@ -29,6 +29,8 @@ final class RecentFiles {
     /// What the last background check found for files on other volumes (network shares, external disks), by path.
     private(set) var remoteAnswers: [String: Bool] = [:]
     @ObservationIgnored private var verifying = false
+    @ObservationIgnored private var laterLooks = 0
+    @ObservationIgnored private var laterTask: Task<Void, Never>?
 
     /// What the Open Recent menu and the welcome window list: files that moved or were deleted since they were opened are left out.
     /// A file on another volume is looked up in the background (`verifyRemote`): a share that stopped answering would otherwise hold the
@@ -43,7 +45,14 @@ final class RecentFiles {
     static func isOnAnotherVolume(_ url: URL) -> Bool { url.path.hasPrefix("/Volumes/") || url.path.hasPrefix("/net/") }
 
     /// Checks the files on other volumes off the main thread (at most `timeout` seconds; no answer counts as gone) and updates the list.
+    /// While a file does not answer it looks a few more times (`BoundedFileCheck.laterLooks`), for a disk that is waking up.
     func verifyRemote(timeout: TimeInterval = 2.0) {
+        laterLooks = 0
+        laterTask?.cancel()
+        look(timeout)
+    }
+
+    private func look(_ timeout: TimeInterval) {
         let remote = urls.filter(Self.isOnAnotherVolume)
         guard !remote.isEmpty, !verifying else { return }
         verifying = true
@@ -55,6 +64,14 @@ final class RecentFiles {
             var updated = self.remoteAnswers
             for url in remote { updated[url.path] = answer.existing[url] != nil }
             if updated != self.remoteAnswers { self.remoteAnswers = updated }
+            guard remote.contains(where: { !answer.answered.contains($0) }), self.laterLooks < BoundedFileCheck.laterLooks.count else { return }
+            let pause = BoundedFileCheck.laterLooks[self.laterLooks]
+            self.laterLooks += 1
+            self.laterTask = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(pause))
+                guard !Task.isCancelled else { return }
+                self?.look(timeout)
+            }
         }
     }
 
