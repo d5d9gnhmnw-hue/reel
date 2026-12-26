@@ -488,6 +488,16 @@ final class AudioStage {
             return
         }
         if wasBypassed { equalizer.reset(); effects.reset(); meter.reset(); wasBypassed = false }
+        // One sample that is not a number would silence an equalizer channel for good.
+        if !state.passThrough {
+            for c in 0..<count {
+                let channel = table[c]
+                for f in 0..<frames {
+                    let x = channel[f * frameStride]
+                    if !(abs(x) <= 8) { channel[f * frameStride] = x.isFinite ? (x > 0 ? 8 : -8) : 0 }
+                }
+            }
+        }
         // Loudness is measured on what comes in (the file's own level), before the viewer's own stage changes it.
         if state.normalizeOn, !state.passThrough { meter.process(table: table, frameStride: frameStride, frames: frames) }
 

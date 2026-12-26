@@ -37,6 +37,8 @@ final class GifExporter {
         var mediaSeconds: Double
         var elapsed: Double
         var hardwareDecode: Bool
+        /// Pictures that could not be decoded are missing.
+        var leftOutPictures = false
         var speed: Double { elapsed > 0 ? mediaSeconds * 2 / elapsed : 0 }
     }
 
@@ -64,6 +66,7 @@ final class GifExporter {
     var onProgress: (@Sendable (Double) -> Void)?
     /// Whether VideoToolbox decoded the pictures (known from the first picture on).
     private(set) var hardwareDecode = false
+    private var leftOutPictures = false
     private var framesWritten = 0
     /// The hidden file the GIF is written to; it replaces the destination in one step when it is whole.
     private var writePath: String { partialURL.path }
@@ -112,7 +115,7 @@ final class GifExporter {
         }
         let bytes = (try? destination.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         return Result(url: destination, bytes: bytes, frames: framesWritten, width: outWidth, height: outHeight, mediaSeconds: options.seconds,
-                      elapsed: Date().timeIntervalSince(started), hardwareDecode: hardwareDecode)
+                      elapsed: Date().timeIntervalSince(started), hardwareDecode: hardwareDecode, leftOutPictures: leftOutPictures)
     }
 
     private var cancelled: Bool { interrupt.isCancelled }
@@ -159,48 +162,30 @@ final class GifExporter {
         // The times asked for are the player's (a recording whose clock jumps), and the decoder is new where the jump ends.
         demuxer.joinTimeline(readingThrough: true)
         demuxer.dropsLeadingPictures = true
-        if options.start > 0.05 { try demuxer.seek(to: max(0, options.start - 0.5)) }
+        // A bare picture stream has no times: its pictures are counted from the first one.
+        let untimed = ic.pointee.iformat.pointee.flags & AVFMT_NOTIMESTAMPS != 0
+        if options.start > 0.05, !untimed { try demuxer.seek(to: max(0, options.start - 0.5)) }
         let stream = demuxer.stream(index)
-        let par = stream.pointee.codecpar!
-        guard let codec = avcodec_find_decoder(par.pointee.codec_id), let ctx = avcodec_alloc_context3(codec) else { throw ConvertError.failed("Reel cannot decode this video.") }
-        var context: UnsafeMutablePointer<AVCodecContext>? = ctx
-        defer { avcodec_free_context(&context) }
-        try FFmpeg.check(avcodec_parameters_to_context(ctx, par), "Could not set up the video decoder")
-        ctx.pointee.pkt_timebase = stream.pointee.time_base
-        ctx.pointee.thread_count = 0
-        var device: UnsafeMutablePointer<AVBufferRef>?
-        if av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0) >= 0 {
-            ctx.pointee.hw_device_ctx = device
-            ctx.pointee.get_format = reel_get_format_videotoolbox
-        }
-        try FFmpeg.check(avcodec_open2(ctx, codec, nil), "Could not open the video decoder")
-        guard let frame = Frame() else { throw ConvertError.failed("Out of memory.") }
+        guard let codec = avcodec_find_decoder(stream.pointee.codecpar.pointee.codec_id) else { throw ConvertError.failed("Reel cannot decode this video.") }
+        let decoder = try ExportPictureDecoder(codec, stream: stream, interrupt: interrupt)
+        if untimed { decoder.firstTime = 0 }
+        defer { if decoder.leftOut { leftOutPictures = true } }
         let base = stream.pointee.time_base
         let offset = demuxer.startOffsetSeconds
         let endTime = options.start + options.seconds
         var done = false
 
-        func drain() throws {
-            while !done {
-                if cancelled { throw ConvertError.cancelled }
-                let r = avcodec_receive_frame(ctx, frame.pointer)
-                if r == REEL_AVERROR_EAGAIN || r == REEL_AVERROR_EOF { return }
-                if r == REEL_AVERROR_INVALIDDATA { continue }
-                try FFmpeg.check(r, "Could not decode the video")
-                defer { frame.unref() }
-                let ts = reel_frame_timestamp(frame.pointer)
-                guard ts != REEL_AV_NOPTS_VALUE, let seconds = FFmpeg.seconds(ts, base) else { continue }
-                let t = seconds - offset
-                if t > endTime + 0.05 { done = true; return }
-                if frame.pointer.pointee.hw_frames_ctx != nil { hardwareDecode = true }
-                frame.pointer.pointee.pts = ts
-                ColorTags.fill(frame.pointer, from: stream.pointee.codecpar)
-                // Untagged pictures are read the way the player reads them (the filters would otherwise assume BT.601 for every size).
-                if frame.pointer.pointee.colorspace == AVCOL_SPC_UNSPECIFIED, frame.pointer.pointee.format != AV_PIX_FMT_RGB24.rawValue {
-                    frame.pointer.pointee.colorspace = frame.pointer.pointee.height >= 720 || frame.pointer.pointee.width >= 1280 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M
-                }
-                try body(frame.pointer, base, t)
+        func take(_ picture: UnsafeMutablePointer<AVFrame>) throws {
+            guard !done, picture.pointee.pts != REEL_AV_NOPTS_VALUE, let seconds = FFmpeg.seconds(picture.pointee.pts, base) else { return }
+            let t = seconds - offset
+            if t > endTime + 0.05 { done = true; return }
+            if picture.pointee.hw_frames_ctx != nil { hardwareDecode = true }
+            ColorTags.fill(picture, from: stream.pointee.codecpar)
+            // Untagged pictures are read the way the player reads them (the filters would otherwise assume BT.601 for every size).
+            if picture.pointee.colorspace == AVCOL_SPC_UNSPECIFIED, picture.pointee.format != AV_PIX_FMT_RGB24.rawValue {
+                picture.pointee.colorspace = picture.pointee.height >= 720 || picture.pointee.width >= 1280 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M
             }
+            try body(picture, base, t)
         }
 
         while !done {
@@ -208,9 +193,7 @@ final class GifExporter {
             switch demuxer.readPacket() {
             case .packet(let packet):
                 guard packet.streamIndex == index else { continue }
-                let r = avcodec_send_packet(ctx, packet.pointer)
-                if r < 0, r != REEL_AVERROR_EAGAIN, r != REEL_AVERROR_INVALIDDATA { throw ConvertError.failed("Could not decode the video (\(FFmpeg.message(for: r))).") }
-                try drain()
+                try decoder.send(packet.pointer, take)
             case .endOfStream:
                 done = true
             case .failure(let code):
@@ -219,7 +202,8 @@ final class GifExporter {
             }
         }
         // The decoder's last pictures (unless the range ended before them).
-        if avcodec_send_packet(ctx, nil) >= 0 { done = false; try drain() }
+        done = false
+        try decoder.send(nil, take)
     }
 
     // MARK: Filters

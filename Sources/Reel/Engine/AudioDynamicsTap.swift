@@ -146,10 +146,11 @@ final class AudioDynamicsTap {
         let tag = layout.pointee.mChannelLayoutTag
         if tag == kAudioChannelLayoutTag_UseChannelDescriptions {
             let count = Int(layout.pointee.mNumberChannelDescriptions)
-            guard count > 0 else { return nil }
-            return withUnsafePointer(to: layout.pointee.mChannelDescriptions) { first in
-                UnsafeBufferPointer(start: first, count: count).map { Int($0.mChannelLabel) }
-            }
+            // Read from the layout itself: a copy of the first description has nothing behind it.
+            let offset = MemoryLayout<AudioChannelLayout>.offset(of: \.mChannelDescriptions)!, stride = MemoryLayout<AudioChannelDescription>.stride
+            guard count > 0, size >= offset, count <= (size - offset) / stride else { return nil }
+            let base = UnsafeRawPointer(layout).advanced(by: offset)
+            return (0..<count).map { Int(base.load(fromByteOffset: $0 * stride, as: AudioChannelDescription.self).mChannelLabel) }
         }
         if tag == kAudioChannelLayoutTag_UseChannelBitmap {
             var bitmap = layout.pointee.mChannelBitmap

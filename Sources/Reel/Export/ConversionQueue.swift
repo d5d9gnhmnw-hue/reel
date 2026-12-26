@@ -91,8 +91,39 @@ final class ConversionQueue {
         var value: Bool { lock.lock(); defer { lock.unlock() }; return done }
     }
 
+    struct Preparation: Identifiable {
+        let id = UUID()
+        let total: Int
+        var read = 0
+        let interrupt = IOInterruptToken()
+    }
+    private(set) var preparing: [Preparation] = []
+
+    func beginPreparing(_ total: Int) -> Preparation {
+        let preparation = Preparation(total: total)
+        preparing.append(preparation)
+        return preparation
+    }
+
+    func prepared(_ id: UUID, read: Int) {
+        if let i = preparing.firstIndex(where: { $0.id == id }) { preparing[i].read = read }
+    }
+
+    /// False: it was canceled, and nothing of it is to be queued.
+    func endPreparing(_ id: UUID) -> Bool {
+        guard let i = preparing.firstIndex(where: { $0.id == id }) else { return false }
+        preparing.remove(at: i)
+        return true
+    }
+
+    /// Gone at once, even when a read on a dead share takes its time to end.
+    func cancelPreparing(_ id: UUID? = nil) {
+        for preparation in preparing where id == nil || preparation.id == id { preparation.interrupt.cancel() }
+        preparing.removeAll { id == nil || $0.id == id }
+    }
+
     var active: [ConversionJob] { jobs.filter { $0.state.isActive } }
-    var hasActive: Bool { !active.isEmpty }
+    var hasActive: Bool { !active.isEmpty || !preparing.isEmpty }
     var runningJob: ConversionJob? { running }
 
     /// Batches in this run, and the one that ended last (its summary stays in the Conversions window until the next batch or Clear).
@@ -217,7 +248,10 @@ final class ConversionQueue {
         startNext()
     }
 
-    func cancelAll() { for job in jobs where job.state.isActive { cancel(job) } }
+    func cancelAll() {
+        cancelPreparing()
+        for job in jobs where job.state.isActive { cancel(job) }
+    }
 
     func remove(_ job: ConversionJob) {
         guard job.state.isFinal else { return }
@@ -241,7 +275,10 @@ final class ConversionQueue {
         running = job
         job.set(state: .running)
         ConversionActivity.shared.begin(id: job.id, title: job.title)
-        let request = job.request
+        var asked = job.request
+        // The sheet's own request reads the interlace memory only, which may have forgotten this file: here there is time to look.
+        asked.interlaceFromCacheOnly = false
+        let request = asked
         let interrupt = job.interrupt
         let snapshot = ConversionJob.Snapshot(id: job.id, request: request)
         let runner = self.runner

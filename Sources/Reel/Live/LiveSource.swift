@@ -136,6 +136,11 @@ enum LiveError: LocalizedError, Equatable {
     case noDevice
     case unavailable(String)
     case failed(String)
+    /// Only this window's own picture went: what the source sends goes on.
+    case partLost(String)
+
+    /// A separate microphone leaves the camera running, but a stream that has announced sound stands still in the player without it.
+    static func disconnected(soundOnly: Bool) -> LiveError { soundOnly ? .failed("The microphone is not connected any more.") : .noDevice }
 
     var errorDescription: String? {
         switch self {
@@ -143,7 +148,7 @@ enum LiveError: LocalizedError, Equatable {
         case .restricted(let kind): "This Mac does not allow Reel to use \(kind.accessWord)."
         case .noDevice: "That device is not connected any more."
         case .unavailable(let text): text
-        case .failed(let text): text
+        case .failed(let text), .partLost(let text): text
         }
     }
 

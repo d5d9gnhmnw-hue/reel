@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let queue = ConversionQueue.shared
         if QuitSaving.shared.isWaiting { QuitSaving.shared.bringForward(); return .terminateLater }
         // A recording being saved is not asked about: it is finished before Reel leaves.
-        if queue.active.contains(where: { !RecordingRegistry.shared.isSavingRecording($0) }), !StateIsolation.isActive {
+        if !queue.preparing.isEmpty || queue.active.contains(where: { !RecordingRegistry.shared.isSavingRecording($0) }), !StateIsolation.isActive {
             let alert = ReelAlert()
             alert.messageText = "Conversions are still running."
             alert.informativeText = "If you quit now they are canceled and nothing is saved for them."
@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Quit and Cancel")
             if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
         }
+        queue.cancelPreparing()
         let saving = RecordingRegistry.shared.queueForQuit()
         if !saving.isEmpty {
             // The others are given up (as just said), so that the recordings are next in line.

@@ -1,3 +1,4 @@
+import CFFmpeg
 import CoreGraphics
 import Foundation
 
@@ -8,7 +9,8 @@ enum ContainerFit {
     /// AV1 is not here: FFmpeg's MOV muxer refuses it ("av1 only supported in MP4 and AVIF"), so a copy into MOV would fail after it started.
     static let movVideo: Set<String> = ["h264", "hevc", "prores", "mpeg4", "mpeg2video", "mjpeg", "png", "dnxhd"]
     static let mp4Audio: Set<String> = ["aac", "ac3", "eac3", "mp3", "mp2", "alac", "flac", "opus"]
-    static let movAudio: Set<String> = ["aac", "ac3", "eac3", "mp3", "alac", "flac", "opus",
+    /// FLAC and Opus are not here: the MOV muxer refuses them as it does AV1.
+    static let movAudio: Set<String> = ["aac", "ac3", "eac3", "mp3", "alac",
                                         "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_f32le"]
     static let textSubtitles: Set<String> = ["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"]
 
@@ -16,7 +18,7 @@ enum ContainerFit {
         switch container {
         case .mp4: mp4Video.contains(codec)
         case .mov: movVideo.contains(codec)
-        case .matroska: true
+        case .matroska: matroskaHolds(codec)
         default: false
         }
     }
@@ -26,13 +28,36 @@ enum ContainerFit {
         case .mp4: mp4Audio.contains(codec)
         case .mov: movAudio.contains(codec)
         case .ipod: ["aac", "alac"].contains(codec)
-        case .matroska, .mka: true
+        case .matroska, .mka: matroskaHolds(codec)
         case .flac: codec == "flac"
         case .mp3: codec == "mp3"
         case .ac3: codec == "ac3"
         case .eac3: codec == "eac3"
         case .opus: codec == "opus"
         case .adts: codec == "aac"
+        }
+    }
+
+    /// Whether FFmpeg's Matroska writer takes this codec.
+    static func matroskaHolds(_ codec: String) -> Bool {
+        guard let descriptor = avcodec_descriptor_get_by_name(codec) else { return true }
+        return matroskaHolds(descriptor.pointee.id)
+    }
+
+    static func matroskaHolds(_ id: AVCodecID) -> Bool {
+        // In its tables, and refused all the same when the file is started.
+        if [AV_CODEC_ID_ATRAC3, AV_CODEC_ID_COOK, AV_CODEC_ID_RA_288, AV_CODEC_ID_SIPR, AV_CODEC_ID_RV10, AV_CODEC_ID_RV20, AV_CODEC_ID_RV30].contains(id) { return false }
+        guard let matroska = av_guess_format("matroska", nil, nil) else { return true }
+        if avformat_query_codec(matroska, id, FF_COMPLIANCE_NORMAL) == 1 { return true }
+        // Codecs it has no name of its own for go in under their AVI, WAV or QuickTime tag; it has none of that for subtitles.
+        func hasTag(_ table: OpaquePointer?) -> Bool {
+            var tables = [table, nil]
+            return av_codec_get_tag(&tables, id) != 0
+        }
+        switch avcodec_get_type(id) {
+        case AVMEDIA_TYPE_AUDIO: return hasTag(avformat_get_riff_audio_tags())
+        case AVMEDIA_TYPE_VIDEO: return hasTag(avformat_get_riff_video_tags()) || hasTag(avformat_get_mov_video_tags())
+        default: return false
         }
     }
 
@@ -46,10 +71,12 @@ enum ContainerFit {
         switch container {
         case .matroska, .mka:
             // Matroska has no slot for MP4 timed text; it is written as SRT (the words and timing stay, the styling is simplified).
-            return codec == "mov_text" || codec == "text" ? .convertText("srt") : .copy
+            if codec == "mov_text" || codec == "text" { return .convertText("srt") }
+            return matroskaHolds(codec) ? .copy : .no(reason(codec, kind: .subtitle, container: container))
         case .mp4, .mov:
             if codec == "mov_text" { return .copy }
             if textSubtitles.contains(codec) { return .convertText("mov_text") }
+            guard StreamInfo(index: 0, kind: .subtitle, codecName: codec).isBitmapSubtitle else { return .no(reason(codec, kind: .subtitle, container: container)) }
             return .no("picture-based subtitles cannot go in \(container.title)")
         default: return .no("this file type holds no subtitles")
         }
@@ -161,7 +188,7 @@ enum ConvertPlanner {
                 } else {
                     let why = ContainerFit.reason(video.codecName, kind: .video, container: container)
                     tracks.append(TrackPlan(sourceIndex: video.index, kind: .video, title: video.displayName, action: .drop(why)))
-                    blocker = blocker ?? "\(why). Pick Matroska (MKV), or convert the picture with Apple Devices (HEVC)."
+                    blocker = blocker ?? "\(why). \(container == .matroska ? "Convert" : "Pick Matroska (MKV), or convert") the picture with Apple Devices (HEVC)."
                 }
             default:
                 planVideoEncode(video: video, request: request, container: container, tracks: &tracks, notes: &notes, blocker: &blocker, bitsPerSecond: &estimatedBitsPerSecond)
@@ -231,7 +258,7 @@ enum ConvertPlanner {
                 case .copy: tracks.append(TrackPlan(sourceIndex: s.index, kind: .subtitle, title: s.displayName, action: .copy))
                 case .convertText(let name): tracks.append(TrackPlan(sourceIndex: s.index, kind: .subtitle, title: s.displayName, action: .convertSubtitle(name), note: "Text subtitles are converted to the \(container.title) text format; styling is simplified."))
                 case .no(let why):
-                    droppedBitmap = droppedBitmap || s.isBitmapSubtitle
+                    droppedBitmap = droppedBitmap || s.isBitmapSubtitle && !container.isMatroska
                     tracks.append(TrackPlan(sourceIndex: s.index, kind: .subtitle, title: s.displayName, action: .drop(why)))
                 }
             }
@@ -378,7 +405,9 @@ enum ConvertPlanner {
         case .audioAAC:
             return (.encodeAudio(AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: min(channels, 6), scale: 1), channels: min(channels, 6))), channels > 6 ? "Sound with more than six channels is mixed down to 5.1." : nil)
         case .audioALAC:
-            return (.encodeAudio(AudioEncode(encoder: "alac", bitRate: Int(max(a.bitRate, 700_000)), channels: min(channels, 8))), nil)
+            let mixes = channels > 6 && !alacKeeps(a)
+            return (.encodeAudio(AudioEncode(encoder: "alac", bitRate: Int(max(a.bitRate, 700_000)), channels: mixes ? 6 : min(channels, 8))),
+                    mixes ? "Apple Lossless cannot hold this sound with more than six channels, so it is mixed down to 5.1. FLAC keeps every channel." : nil)
         case .audioFLAC:
             return (.encodeAudio(AudioEncode(encoder: "flac", bitRate: Int(max(a.bitRate, 700_000)), channels: min(channels, 8))), nil)
         case .audioMP3:
@@ -390,8 +419,12 @@ enum ConvertPlanner {
         case .keepQuality, .audioCopy:
             if ContainerFit.audioFits(codec, in: container) { return (.copy, nil) }
             // Cannot go in: convert only this track.
-            if lossless { return (.encodeAudio(AudioEncode(encoder: "alac", bitRate: Int(max(a.bitRate, 700_000)), channels: min(channels, 8))),
-                                  "\(ContainerFit.reason(codec, kind: .audio, container: container)). This track is converted to Apple Lossless; everything else is copied.") }
+            if lossless {
+                let (encoder, name) = losslessEncoder(a, container: container), kept = min(channels, 8)
+                let rate = encoder == "pcm_s24le" ? 24 * kept * Int(max(a.sampleRate, 48_000)) : Int(max(a.bitRate, 700_000))
+                return (.encodeAudio(AudioEncode(encoder: encoder, bitRate: rate, channels: kept)),
+                        "\(ContainerFit.reason(codec, kind: .audio, container: container)). This track is converted to \(name); everything else is copied.")
+            }
             if channels > 2 {
                 return (.encodeAudio(AudioEncode(encoder: "eac3", bitRate: channels > 5 ? 640_000 : 448_000, channels: min(channels, 6))),
                         "\(ContainerFit.reason(codec, kind: .audio, container: container)). This track is converted to E-AC-3; everything else is copied.")
@@ -405,6 +438,22 @@ enum ConvertPlanner {
             let scale = stereoOnly ? 0.75 : 1.0
             return (.encodeAudio(AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: ch, scale: scale), channels: ch)), nil)
         }
+    }
+
+    /// Apple Lossless has one arrangement for each number of channels; sound in another one is mixed into it. Whether every channel of `a` keeps its place.
+    static func alacKeeps(_ a: StreamInfo) -> Bool {
+        guard a.channels > 2 else { return true }
+        guard let layout = a.channelLayout, !layout.isEmpty, !layout.contains("channels") else { return a.channels < 8 }
+        return ["3.0", "4.0", "5.0", "5.0(side)", "5.1", "5.1(side)", "6.1", "6.1(back)", "7.1(wide)"].contains(layout)
+    }
+
+    /// What a lossless track becomes that cannot go in as it is, so that no channel is lost.
+    static func losslessEncoder(_ a: StreamInfo, container: OutputContainer) -> (encoder: String, name: String) {
+        let flacKeeps = a.channels <= 2 || a.channels > 6 || ["3.0", "quad", "quad(side)", "5.0", "5.0(side)", "5.1", "5.1(side)"].contains(a.channelLayout ?? "")
+        if container.isMatroska { return flacKeeps ? ("flac", "FLAC") : ("alac", "Apple Lossless") }
+        if alacKeeps(a) { return ("alac", "Apple Lossless") }
+        if container == .mov { return ("pcm_s24le", "uncompressed 24-bit sound") }   // it holds no FLAC
+        return flacKeeps && container == .mp4 ? ("flac", "FLAC") : ("alac", "Apple Lossless")
     }
 
     static func aacRate(channels: Int, scale: Double) -> Int {

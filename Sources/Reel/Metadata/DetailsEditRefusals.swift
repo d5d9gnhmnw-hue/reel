@@ -65,7 +65,7 @@ enum DetailsEditRefusal {
     }
 
     /// Everything that keeps `url` from being edited right now, for a batch: the file rules above, then a window that has it open or queued.
-    static func reasonIncludingWindows(for url: URL) -> String? {
-        reason(for: url) ?? EditDetailsHold.reason(for: url, excluding: nil)
+    static func reasonIncludingWindows(for url: URL, isDisc: Bool? = nil) -> String? {
+        reason(for: url, isDisc: isDisc) ?? EditDetailsHold.reason(for: url, excluding: nil, isDisc: isDisc)
     }
 }

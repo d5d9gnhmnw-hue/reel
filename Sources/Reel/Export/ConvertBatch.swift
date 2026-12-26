@@ -83,11 +83,13 @@ enum ConvertBatchPlanner {
     /// One request per source, from the choices of the sheet: the preset, container, quality, size and picture-rate limits, HDR handling, deinterlacing and
     /// the sound language apply to every file. What belongs to one file (a cut, the picture turns and sliders of the playing video, a subtitle drawn in,
     /// the numbers of its tracks) does not carry over; every text subtitle track that can go in is kept. Names are the original's, in `folder`.
-    static func requests(template: ConvertRequest, sources: [URL], folder: URL) -> (items: [(request: ConvertRequest, title: String)], skipped: [(name: String, reason: String)]) {
+    static func requests(template: ConvertRequest, sources: [URL], folder: URL, interrupt: IOInterruptToken? = nil, progress: ((Int) -> Void)? = nil) -> (items: [(request: ConvertRequest, title: String)], skipped: [(name: String, reason: String)]) {
         var items: [(ConvertRequest, String)] = []
         var skipped: [(String, String)] = []
         var reserved = Set<String>()
-        for source in sources {
+        for (index, source) in sources.enumerated() {
+            if interrupt?.isCancelled == true { break }
+            progress?(index)
             let name = source.deletingPathExtension().lastPathComponent
             var request = template
             request.source = source
@@ -102,7 +104,7 @@ enum ConvertBatchPlanner {
             request.isClip = false
             // The sheet may only ask what has been looked at already; this runs in the background and looks at every file.
             request.interlaceFromCacheOnly = false
-            guard let info = try? MediaProbe.probe(source, sharesNetworkSession: false) else {
+            guard let info = try? MediaProbe.open(source, interrupt: interrupt, sharesNetworkSession: false).info else {
                 skipped.append((name, "Reel cannot read this file"))
                 continue
             }

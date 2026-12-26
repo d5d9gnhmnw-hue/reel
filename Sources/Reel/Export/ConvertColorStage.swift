@@ -52,7 +52,10 @@ final class ColorStage {
         return text
     }
 
-    enum StageError: Error { case noBuffer, noContext, renderFailed }
+    enum StageError: LocalizedError {
+        case noBuffer, noContext, renderFailed
+        var errorDescription: String? { "The graphics chip could not work on a picture of this video." }
+    }
 
     /// Set from the first picture: ProRes holds 4:2:2, so a source with a chroma sample on every row keeps it through this stage.
     private var keepsChromaRows = false
@@ -175,6 +178,7 @@ final class ColorStage {
             let task = try context.startTask(toRender: image, from: CGRect(origin: .zero, size: target), to: destination, at: .zero)
             try task.waitUntilCompleted()
         } catch {
+            NSLog("%@", "Reel: Core Image could not render a picture for the new file: \(error)")
             throw StageError.renderFailed
         }
         return try wrap(output, like: frame, converted: managed)

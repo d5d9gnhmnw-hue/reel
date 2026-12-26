@@ -210,8 +210,9 @@ final class MergeM7CaptionTests: XCTestCase {
     }
 
     /// Serves a fixture as a live stream with no length, at `speed` times real time, and opens it with the rewind buffer.
-    private func liveEngine(_ name: String, speed: Double) throws -> (HybridEngine, Demuxer) {
-        let file = try M7.fixture(name)
+    private func liveEngine(_ name: String, speed: Double, loops: Int = 0) throws -> (HybridEngine, Demuxer) {
+        var file = try M7.fixture(name)
+        if loops > 0 { file = try repeated(file, loops: loops) }
         let data = try Data(contentsOf: file)
         let probe = try Demuxer(url: file)
         let seconds = max(1, probe.info.duration)
@@ -227,6 +228,18 @@ final class MergeM7CaptionTests: XCTestCase {
         return (HybridEngine(demuxer: demuxer, options: EngineOptions(), info: demuxer.info), demuxer)
     }
 
+    /// The fixture several times over as one stream: the packets are copied, nothing is encoded.
+    private func repeated(_ file: URL, loops: Int) throws -> URL {
+        let out = base.appendingPathComponent("long-" + file.lastPathComponent)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: Fixtures.ffmpeg)
+        process.arguments = ["-v", "error", "-y", "-stream_loop", "\(loops)", "-i", file.path, "-map", "0", "-c", "copy", "-f", "mpegts", out.path]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        return out
+    }
+
     /// A 608 channel and a 708 service of a live stream (found with Settings ▸ Subtitles ▸ Look for closed captions in streams) keep delivering after a
     /// seek back into the rewind buffer: the caption is there again, the picture and the clock go on, and no failure is reported.
     func testClosedCaptionsOfALiveStreamSurviveASeekBackIntoTheBuffer() throws {
@@ -234,12 +247,13 @@ final class MergeM7CaptionTests: XCTestCase {
         let saved = prefs.captionsInStreams
         defer { prefs.captionsInStreams = saved }
         prefs.captionsInStreams = true
-        for (name, channel, wanted) in [("cc-h264.ts", "cc:1", try CaptionFixtureScript.load()[0].text), ("cc-708.ts", "cc:s1", "HELLO 708 POP ON\nSECOND LINE")] {
-            let (engine, _) = try liveEngine(name, speed: 3)
+        // Longer than the 12 s of stream the look for captions takes: a shorter one is fetched anew again and again, and its clock starts over each time.
+        for (name, loops, channel, wanted) in [("cc-h264.ts", 3, "cc:1", try CaptionFixtureScript.load()[0].text), ("cc-708.ts", 1, "cc:s1", "HELLO 708 POP ON\nSECOND LINE")] {
+            let (engine, _) = try liveEngine(name, speed: 3, loops: loops)
             defer { engine.shutdown() }
             engine.load()
             M7.spin(15) { engine.subtitleTracks.contains { $0.id == channel } }
-            try reelSkipUnless(engine.subtitleTracks.contains { $0.id == channel }, "\(channel) was not found in the live stream of \(name)")
+            XCTAssertTrue(engine.subtitleTracks.contains { $0.id == channel }, "\(channel) was not found in the live stream of \(name)")
             engine.selectSubtitleTrack(channel)
             let track = try XCTUnwrap(engine.embeddedSubtitles)
             engine.play()

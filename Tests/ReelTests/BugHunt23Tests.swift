@@ -77,39 +77,25 @@ final class BugHunt23PrimerTests: XCTestCase {
         silent.shutdown()
     }
 
-    /// A pipe is read once: a second open would take bytes from the stream the player is playing. Only regular files get a second reader.
+    /// A pipe is read once: a second open would take bytes from whoever reads it. The player opens none at all.
     func testAPipeIsNeverOpenedASecondTime() throws {
-        let source = try clip("bh23-pipe-source.mkv")
         let fifo = Fixtures.dir.appendingPathComponent("bh23.fifo")
+        try FileManager.default.createDirectory(at: Fixtures.dir, withIntermediateDirectories: true)
         unlink(fifo.path)
         XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
         defer { unlink(fifo.path) }
-        let writer = Thread {
-            guard let data = try? Data(contentsOf: source) else { return }
-            let fd = open(fifo.path, O_WRONLY)
-            guard fd >= 0 else { return }
-            _ = fcntl(fd, F_SETNOSIGPIPE, 1)   // the player may let go of the pipe first
-            data.withUnsafeBytes { raw in
-                var offset = 0
-                while offset < raw.count {
-                    let n = write(fd, raw.baseAddress! + offset, min(65_536, raw.count - offset))
-                    if n <= 0 { break }
-                    offset += n
-                }
-            }
-            close(fd)
+        // Refused before anything opens it: an open would wait for a writer.
+        // On a thread of its own: if the refusal is ever lost, the test fails and does not hang.
+        let answered = DispatchSemaphore(value: 0)
+        let path = fifo
+        Thread.detachNewThread {
+            do {
+                _ = try HybridEngine(url: path, options: EngineOptions())
+                XCTFail("a pipe was accepted")
+            } catch {}
+            answered.signal()
         }
-        writer.start()
-        guard let e = try? HybridEngine(url: fifo, options: EngineOptions()) else { throw reelSkip("a pipe does not open as a media file here; nothing to prove") }
-        e.audioDelay = 3
-        e.load()
-        spin(4) { e.currentTime > 0.5 }
-        e.play()
-        spin(3) { e.currentTime > 2.5 }
-        e.setAudioEnhancement(night: true, dialogue: false)   // restarts the audio at the playhead
-        spin(0.5)
-        XCTAssertEqual(e.audioPrimersStarted, 0, "a pipe is not opened a second time")
-        e.shutdown()
+        XCTAssertEqual(answered.wait(timeout: .now() + 10), .success, "the pipe was opened")
     }
 
     /// 300 seeks that each start the second reader: descriptors, threads and memory return to where they were.

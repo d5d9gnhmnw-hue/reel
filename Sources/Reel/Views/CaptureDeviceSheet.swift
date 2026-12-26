@@ -144,17 +144,25 @@ final class CaptureSheetState {
         if let selection = await chooseScreen() { screenSelection = selection; clearMessage() }
     }
 
-    /// Opens the source in `model`; true when the sheet can close.
-    func open(in model: PlayerModel) async -> Bool {
+    /// Cancel in the sheet: an Open that still waits for macOS's answer opens nothing.
+    func cancel() { isCanceled = true }
+    @ObservationIgnored private var isCanceled = false
+
+    /// Opens the source in `model`; true when the sheet can close. The window is asked for only once the source can start.
+    func open(in model: @autoclosure () -> PlayerModel) async -> Bool {
         guard let request = request(), !isOpening else { return false }
         isOpening = true
         failure = nil
         defer { isOpening = false }
-        if let error = await model.openLive(request, catalog: catalog, screen: screenSelection) {
+        switch await PlayerModel.liveBackend(for: request, catalog: catalog, screen: screenSelection) {
+        case .failure(let error):
             failure = error
             return false
+        case .success(let backend):
+            guard !isCanceled else { return false }
+            model().startLive(backend: backend, request: request)
+            return true
         }
-        return true
     }
 }
 
@@ -208,7 +216,7 @@ struct CaptureDeviceSheet: View {
             }
             .frame(width: 440, height: 46, alignment: .topLeading)
             HStack(spacing: 10) {
-                Button("Cancel") { dismiss() }
+                Button("Cancel") { state.cancel(); dismiss() }
                     .keyboardShortcut(.cancelAction)
                     .frame(width: 90)
                 Spacer(minLength: 0)

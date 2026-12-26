@@ -22,30 +22,29 @@ extension PlayerModel {
     var liveEngine: LiveEngine? { engine as? LiveEngine }
     var liveFrameAvailable: Bool { liveEngine?.hasPicture == true && status == .ready }
 
-    /// Opens a live source after the sheet's Open. Checks (and, the first time, asks for) permission; returns the reason in plain words when it
-    /// cannot start, nil when the source is now in this window. Never shows a prompt of its own: the question is the system's.
-    func openLive(_ request: LiveRequest, catalog: LiveDeviceCatalog, screen: ScreenCaptureBackend.Selection? = nil) async -> LiveError? {
+    /// The part of an Open that can be refused, asked before there is a window for the source: checks (and, the first time, asks for)
+    /// permission and gives the reason in plain words when it cannot start. Never shows a prompt of its own: the question is the system's.
+    static func liveBackend(for request: LiveRequest, catalog: LiveDeviceCatalog, screen: ScreenCaptureBackend.Selection?) async -> Result<LiveCaptureBackend, LiveError> {
         var needed: [LiveSourceKind] = request.kind == .screen ? [] : [request.kind]
         if request.kind == .camera, request.audioDeviceID != nil { needed.append(.microphone) }
         for kind in needed {
             var access = catalog.access(for: kind)
             if access == .notAsked { access = await catalog.requestAccess(for: kind) }
             switch access {
-            case .denied: return .denied(kind)
-            case .restricted: return .restricted(kind)
+            case .denied: return .failure(.denied(kind))
+            case .restricted: return .failure(.restricted(kind))
             case .allowed, .notAsked: break
             }
         }
         let backend: LiveCaptureBackend
         if request.kind == .screen {
-            guard let screen else { return .unavailable("Choose a screen or window first.") }
+            guard let screen else { return .failure(.unavailable("Choose a screen or window first.")) }
             backend = ScreenCaptureBackend(selection: screen, frameRate: request.frameRate, includeSystemAudio: request.includeSystemAudio)
         } else {
-            guard let made = catalog.makeBackend(for: request) else { return .noDevice }
+            guard let made = catalog.makeBackend(for: request) else { return .failure(.noDevice) }
             backend = made
         }
-        startLive(backend: backend, request: request)
-        return nil
+        return .success(backend)
     }
 
     /// Puts a backend in this window (also what the tests and `--snapshot` use with a fake).

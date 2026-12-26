@@ -329,11 +329,12 @@ final class LiveRecorder: @unchecked Sendable {
                 avformat_free_context(oc)
             }
         }
+        var startingInputs = inputs
         /// Opens the next file (the only one, or the next part), with the same tracks, and writes its header.
         func openOutput() throws {
             partNumber += 1
             // Written under its own name from the start (a recording is useful even when the app stops mid-way); the name is final.
-            let tracks = try inputs.map { i -> TrackFormat in
+            var tracks = try inputs.map { i -> TrackFormat in
                 guard let id = current[i] else { throw ConvertError.failed("Could not create the recording.") }
                 return formats[id]
             }
@@ -341,6 +342,17 @@ final class LiveRecorder: @unchecked Sendable {
             var kind = container
             if changes > 0, transportSource { kind = "ts" }
             if kind == "ts", tracks.contains(where: { unsuitable.contains($0.parameters.pointee.codec_id) }) { kind = "mkv" }
+            // Subtitles Matroska has no place for (teletext, closed captions as a track) are left out: they must not stop the recording.
+            func isRefused(_ track: TrackFormat) -> Bool {
+                kind != "ts" && track.parameters.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE && !ContainerFit.matroskaHolds(track.parameters.pointee.codec_id)
+            }
+            let refused = Set(zip(inputs, tracks).filter { isRefused($1) }.map(\.0))
+            if !refused.isEmpty, refused.count < inputs.count {
+                tracks.removeAll(where: isRefused)
+                inputs.removeAll(where: refused.contains)
+                startingInputs.removeAll(where: refused.contains)
+                map = Dictionary(uniqueKeysWithValues: inputs.enumerated().map { ($1, $0) })
+            }
             let name = segmented ? String(format: "%@ part %02d", baseName, partNumber) : partNumber > 1 ? String(format: "%@ part %02d", baseName, partNumber) : baseName
             let final = ConvertNaming.uniqueURL(in: destinationFolder, base: name, ext: kind == "ts" ? "ts" : "mkv")
             outputURL = final
@@ -401,7 +413,6 @@ final class LiveRecorder: @unchecked Sendable {
         /// Recorded packets in a row, per kind: a few of them mean the other tracks were only extra ones.
         var calm: [Int32: Int] = [:]
         let recordedKinds = Set(inputs.map { ic.pointee.streams[$0]!.pointee.codecpar.pointee.codec_type.rawValue })
-        var startingInputs = inputs
         onStarted?(nil)
         if chosenNumber == nil { demuxer.setActiveStreams(Set(inputs)) }
 

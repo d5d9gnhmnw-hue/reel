@@ -28,7 +28,8 @@ final class LibraryPosters: @unchecked Sendable {
     private let lock = NSLock()
     private var failed = Set<String>()
     private var writes = 0
-    private let gate = Gate(limit: LibraryPosters.concurrency)
+    /// One gate for the Mac's own disk and one for each other drive: a share that does not answer holds up its own pictures only.
+    private var gates: [String: Gate] = [:]
     /// Tests: every pass of the generator ("made", "disk", "memory").
     nonisolated(unsafe) static var observer: (@Sendable (String) -> Void)?
 
@@ -54,15 +55,14 @@ final class LibraryPosters: @unchecked Sendable {
     func poster(for file: LibraryFile) async -> Result {
         let key = name(file)
         if let hit = memory.object(forKey: key as NSString) { Self.observer?("memory"); return Result(image: hit.image, duration: nil) }
+        // Reel's own cache asks no drive of the person's and waits for no turn.
+        if let image = readSaved(file, key: key) { return Result(image: image, duration: nil) }
+        if isFailed(key) { return Result() }
+        let gate = gate(for: file.path)
         await gate.enter()
         defer { Task { await gate.leave() } }
         if Task.isCancelled { return Result() }
         if let hit = memory.object(forKey: key as NSString) { return Result(image: hit.image, duration: nil) }
-        if let image = Self.read(fileURL(for: file)) {
-            Self.observer?("disk")
-            remember(image, key: key)
-            return Result(image: image, duration: nil)
-        }
         if isFailed(key) || CloudFile.isAway(file.path) { return Result() }
         let made = await make(file)
         if let image = made.image {
@@ -74,6 +74,30 @@ final class LibraryPosters: @unchecked Sendable {
             markFailed(key)
         }
         return made
+    }
+
+    /// What is kept from before, without looking at the video itself.
+    func saved(for file: LibraryFile) async -> CGImage? {
+        remembered(file) ?? readSaved(file, key: name(file))
+    }
+
+    private func readSaved(_ file: LibraryFile, key: String) -> CGImage? {
+        guard let image = Self.read(fileURL(for: file)) else { return nil }
+        Self.observer?("disk")
+        remember(image, key: key)
+        return image
+    }
+
+    /// Only the system's mount list is read to tell the drives apart; no drive is asked.
+    private func gate(for path: String) -> Gate {
+        let drive = DriveQuestions.drive(of: path)
+        let name = DriveQuestions.isOwnDisk(drive) ? "" : drive
+        return lock.withLock {
+            if let gate = gates[name] { return gate }
+            let gate = Gate(limit: Self.concurrency)
+            gates[name] = gate
+            return gate
+        }
     }
 
     private func isFailed(_ key: String) -> Bool { lock.withLock { failed.contains(key) } }
@@ -138,7 +162,7 @@ final class LibraryPosters: @unchecked Sendable {
 
     var savedCount: Int { (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil))?.count ?? 0 }
 
-    /// At most `limit` pictures are made at once.
+    /// At most `limit` pictures are made at once for one drive.
     actor Gate {
         private let limit: Int
         private var running = 0

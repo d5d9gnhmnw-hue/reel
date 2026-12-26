@@ -66,6 +66,8 @@ struct SyncSubtitlesSheet: View {
         }
     }
 
+    static func offersDownload(canDownload: Bool, sync: SubtitleSyncState) -> Bool { canDownload && !sync.isRunning && sync.phase != .finished }
+
     private var finished: Bool { sync.phase == .finished }
 
     var body: some View {
@@ -93,7 +95,7 @@ struct SyncSubtitlesSheet: View {
                 .hdrControl()
                 .labelsHidden()
                 .frame(width: 280)
-                .disabled(choices.isLoading || sync.isRunning || finished)
+                .disabled(choices.isLoading || choices.isDownloading || sync.isRunning || finished)
                 .accessibilityLabel("Language spoken in this video")
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -125,6 +127,12 @@ struct SyncSubtitlesSheet: View {
                         .frame(width: 90)
                 }
                 Spacer(minLength: 0)
+                if !finished {
+                    Button("Download Language") { Task { await choices.download() } }
+                        .frame(width: 160)
+                        .disabled(!Self.offersDownload(canDownload: choices.canDownload, sync: sync))
+                        .accessibilityHint("Downloads the speech model for the chosen language through macOS")
+                }
                 if finished {
                     Button(Self.appliedThisRun(sync) ? "Keep" : "Close") { model.keepSubtitleSync(); dismiss() }
                         .keyboardShortcut(.defaultAction)

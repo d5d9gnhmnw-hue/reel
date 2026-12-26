@@ -26,9 +26,9 @@ enum InterlaceDetector {
         return detect(video: video, url: info.url)
     }
 
-    /// The stream is part of it: the programs of one broadcast capture are judged each by itself.
+    /// The stream is part of it: the programs of one broadcast capture are judged each by itself. So is the title of a disc ("#title=3").
     private static func cacheKey(_ url: URL, _ stream: Int) -> String {
-        url.path + "|\(stream)|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
+        url.path + "#\(url.fragment ?? "")|\(stream)|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
     }
 
     /// What `detect` found before, without decoding anything (nil: not looked at yet). Safe on the main thread.

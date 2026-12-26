@@ -224,18 +224,24 @@ struct ShortcutEditorButtons: View {
         }
     }
 
+    static func shortcutFile(at url: URL) throws -> Data {
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+        if size > ShortcutOverrides.maxFileBytes { return Data(count: ShortcutOverrides.maxFileBytes + 1) }   // `parse` says it is too large
+        return try Data(contentsOf: url)
+    }
+
     private func importFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         let read: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            guard size <= ShortcutOverrides.maxFileBytes, let data = try? Data(contentsOf: url) else {
-                editor.importData(Data(count: ShortcutOverrides.maxFileBytes + 1))
-                return
+            do {
+                ShortcutImportFlow.run(data: try Self.shortcutFile(at: url), editor: editor)
+            } catch {
+                editor.pending = nil   // a waiting question would be shown instead of the message
+                editor.message = error.localizedDescription
             }
-            ShortcutImportFlow.run(data: data, editor: editor)
         }
         if let window = KeyboardShortcutsWindow.current { panel.beginSheetModal(for: window, completionHandler: read) } else { read(panel.runModal()) }
     }

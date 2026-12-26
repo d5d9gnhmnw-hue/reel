@@ -22,11 +22,13 @@ final class HuntI1LibraryTests: XCTestCase {
                      facts: LibraryFactsStore(directory: tempDir("facts")), smartFolders: SmartFolderStore(directory: tempDir("smart")), exclusions: LibraryExclusions(directory: tempDir("excl")))
     }
 
+    /// A paused scan says 63 files, not 64: it counts at every 64th entry, before it looks at that entry.
     private func settle(_ model: LibraryModel, seconds: Double = 15, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
             await model.deriveNow()
-            if done() { return }
+            // The scan may have ended while the list was being made: once more, so that what the test reads next is the list after it.
+            if done() { await model.deriveNow(); return }
             try? await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -137,7 +139,7 @@ final class HuntI1LibraryTests: XCTestCase {
         let model = makeModel(support: support, durations: durations)
         model.open()
         model.pauseScan()
-        await settle(model) { model.scanControl.found >= 64 }
+        await settle(model) { model.scanControl.found >= 63 }
         model.stopScan()
         await settle(model) { !model.isScanning }
         XCTAssertTrue(model.scanWasStopped)
@@ -175,7 +177,7 @@ final class HuntI1LibraryTests: XCTestCase {
         model.open()
         model.addFolder(root)
         model.pauseScan()
-        await settle(model) { model.scanControl.found >= 64 }
+        await settle(model) { model.scanControl.found >= 63 }
         try FileManager.default.removeItem(at: first)
         model.noteChanges([first.path])
         let added = root.appendingPathComponent("zz-added.mkv")
@@ -233,12 +235,13 @@ final class HuntI1LibraryTests: XCTestCase {
         model.open()
         model.addFolder(one)
         model.pauseScan()
-        await settle(model) { model.scanControl.found >= 64 }
+        await settle(model) { model.scanControl.found >= 63 }
         model.stopScan()
         await settle(model) { !model.isScanning }
         XCTAssertTrue(model.scanWasStopped)
         let stopped = model.totalFiles
         XCTAssertLessThan(stopped, 200)
+        XCTAssertGreaterThan(stopped, 0, "what was found before Stop is listed")
         model.addFolder(two)
         await settle(model) { !model.isScanning }
         await model.deriveNow()

@@ -109,7 +109,9 @@ final class LoudnessMeter {
         for f in 0..<frames {
             var sum = 0.0
             for c in active {
-                let x = Double(table[c][f * frameStride])
+                // A damaged spot decodes far above full scale: taken at face value it would gate the whole file away as "too quiet".
+                let raw = Double(table[c][f * frameStride])
+                let x = raw.isFinite ? max(-AudioDynamicsDefaults.detectorCeiling, min(AudioDynamicsDefaults.detectorCeiling, raw)) : 0
                 let z = state + c * 4
                 // Transposed direct form II, shelf then high pass.
                 let y1 = s.b0 * x + z[0]

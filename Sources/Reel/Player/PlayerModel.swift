@@ -125,6 +125,8 @@ final class PlayerModel: PlaybackEngineDelegate {
     var syncLanguageRetryDelay = 15.0
     /// The ids of the subtitle files found beside this video, in name order, and the one the last episode's choice names (PlayerModel+Sidecars.swift).
     @ObservationIgnored var sidecarOrder: [String] = []
+    /// The same files, the one to show first ahead (the preferred language, the last episode's).
+    @ObservationIgnored var sidecarsByPreference: [SubtitleSidecars.File] = []
     @ObservationIgnored var carriedSidecarID: String?
     @ObservationIgnored var sidecarLanguages: [String: String] = [:]
     /// The sheet of Subtitles ▸ Sync Subtitles to Sound….
@@ -534,6 +536,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         embeddedSubtitleTracks = []
         externalSubtitles = []
         sidecarOrder = []
+        sidecarsByPreference = []
         carriedSidecarID = nil
         sidecarLanguages = [:]
         activeExternalSubtitleID = nil
@@ -907,6 +910,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         discMenu = DVDMenuState()
         playingDiscStream = nil
         sidecarOrder = []
+        sidecarsByPreference = []
         openedFile = nil
     }
 
@@ -1377,7 +1381,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         return applySeriesSubtitleChoice(previous)
     }
 
-    private func applySeriesSubtitleChoice(_ previous: SeriesSubtitleChoice) -> Bool {
+    func applySeriesSubtitleChoice(_ previous: SeriesSubtitleChoice) -> Bool {
         if previous.kind == .generated {
             // "Generated subtitles" is a language-level choice: this file's own saved generated track, when it has one (it may arrive a moment later).
             guard generated.hasTrack else { return false }
@@ -1401,7 +1405,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             }
         case .select(let track):
             subtitleChosenByPreference = true
-            if track.id != selectedEmbeddedSubtitleID { setSubtitleTrack(track.id, announce: false); refreshTracks() } else { pinShownTrack(audio: false) }
+            if track.id != selectedEmbeddedSubtitleID || activeExternalSubtitleID != nil { setSubtitleTrack(track.id, announce: false); refreshTracks() } else { pinShownTrack(audio: false) }
             seriesCarried.subtitle = SeriesMatching.subtitleText(track)
         }
         return true
@@ -1520,7 +1524,9 @@ final class PlayerModel: PlaybackEngineDelegate {
                 self.rememberedForFile?.subtitle = nil
                 self.subtitleChoicesApplied = false
                 self.applyTrackChoices(final: true)
-                if self.activeExternalSubtitleID == nil, let beside = self.sidecarOrder.first.flatMap(URL.init(string:)) { self.loadSubtitleFile(beside, source: .sidecar) }
+                if self.activeExternalSubtitleID == nil, let beside = self.sidecarsByPreference.first {
+                    self.loadSubtitleFile(beside.reference, source: .sidecar, title: beside.title, otherwise: Array(self.sidecarsByPreference.dropFirst()))
+                }
             }
         }
     }
@@ -1851,7 +1857,10 @@ final class PlayerModel: PlaybackEngineDelegate {
         // The place is kept: a drive that went away comes back, and closing a failed window saves nothing.
         saveResumePoint()
         status = .failed(error.localizedDescription)
-        if live != nil { streamState.sourceFailed(error.localizedDescription) }
+        // A source that is gone ends its stream and cast; when only a part went, the rest goes on being sent.
+        var partOnly = false
+        if case .partLost = error as? LiveError { partOnly = true }
+        if live != nil, !partOnly { streamState.sourceFailed(error.localizedDescription) }
         isPlaying = false
         controlsVisible = true
         // A file that never got going is skipped like one that could not be probed; one that failed while playing keeps its card.

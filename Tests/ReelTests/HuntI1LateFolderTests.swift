@@ -29,7 +29,7 @@ final class HuntI1LateFolderTests: XCTestCase {
     }
     func settle(_ model: LibraryModel, seconds: Double = 15, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end { await model.deriveNow(); if done() { return }; try? await Task.sleep(for: .milliseconds(20)) }
+        while Date() < end { await model.deriveNow(); if done() { await model.deriveNow(); return }; try? await Task.sleep(for: .milliseconds(20)) }
     }
     func pause(_ s: Double) async { try? await Task.sleep(for: .seconds(s)) }
 

@@ -1,0 +1,8 @@
+# The tests that skip in every full run on the Mac Reel is shipped from, one per line: file, tab, test.
+# A ship stops at any other skip. Add a line only after finding out why the test cannot run there.
+AccessibilityTests.swift	skipUnlessAccessibilityTests
+AudioStageEngineTests.swift	testTheStageAllocatesNothingOnTheAudioThread
+GestureTests.swift	testTheWindowMonitorReceivesGestureEvents
+SoftwareDecodeFormatTests.swift	testEightBitFourFourFourH264
+SoftwareDecodeFormatTests.swift	testHEVCFourFourFourPQKeepsItsTags
+SoftwareDecodeFormatTests.swift	testHEVCFourTwoTwoTenBitIsP210

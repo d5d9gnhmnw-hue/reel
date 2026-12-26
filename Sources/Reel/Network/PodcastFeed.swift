@@ -204,6 +204,7 @@ final class PodcastStore: @unchecked Sendable {
         secrets?.remove(origin: "podcast:\(id)")
         known[id] = nil
         changes += 1
+        saveStarted(loadStarted().filter { $0.subscription != id })
     }
 
     func setPlayed(_ played: Bool, episode: String, in id: String) {
@@ -223,20 +224,53 @@ final class PodcastStore: @unchecked Sendable {
         save(list)
     }
 
-    private var playing: [String: (subscription: String, episode: String)] = [:]
+    /// An episode the owner started. Kept on disk, newest last: most are finished in a later run of the app.
+    private struct Started: Codable {
+        var key: String
+        var subscription: String
+        /// Nil for a name that holds a secret: it is not written down.
+        var episode: String?
+        /// The name left out is the sound file's own address: the address that played says it again.
+        var isAddress: Bool?
+    }
+
+    private let startedKey = "podcastPlaying"
+    static let startedLimit = 64
+    /// The names that were left out above, for this run.
+    private var unwritten: [String: String] = [:]
+
+    private func loadStarted() -> [Started] {
+        defaults.data(forKey: startedKey).flatMap { try? JSONDecoder().decode([Started].self, from: $0) } ?? []
+    }
+
+    private func saveStarted(_ list: [Started]) { defaults.set(try? JSONEncoder().encode(list), forKey: startedKey) }
+
+    private static func holdsSecret(_ name: String) -> Bool {
+        guard name.contains("://") else { return false }
+        // A login or a secret query value; a "#" part, a space or an accent is none. What cannot be read as an address is not written.
+        guard let url = URL(string: name) else { return true }
+        return NetworkSource.credentials(in: url) != nil || !StreamHistory.secretValues(in: url).isEmpty
+    }
 
     /// The owner started an episode from the podcast window: remember where it belongs, so finishing it can mark it played.
     func notePlaying(stream: URL, subscription: String, episode: String) {
         lock.lock(); defer { lock.unlock() }
-        if playing.count > 64 { playing.removeAll() }
-        playing[NetworkSource.storageKey(stream)] = (subscription, episode)
+        let key = NetworkSource.storageKey(stream)
+        let secret = Self.holdsSecret(episode)
+        unwritten[key] = secret ? episode : nil
+        var list = loadStarted().filter { $0.key != key }
+        list.append(Started(key: key, subscription: subscription, episode: secret ? nil : episode, isAddress: secret && episode == stream.absoluteString))
+        saveStarted(Array(list.suffix(Self.startedLimit)))
     }
 
     /// An episode finished playing: mark it played in the subscription it came from.
     func markFinished(streamURL: URL) {
-        lock.lock()
-        let hit = playing[NetworkSource.storageKey(streamURL)]
-        lock.unlock()
+        let key = NetworkSource.storageKey(streamURL)
+        let hit: (subscription: String, episode: String)? = lock.withLock {
+            guard let started = loadStarted().first(where: { $0.key == key }),
+                  let name = started.episode ?? unwritten[key] ?? (started.isAddress == true ? streamURL.absoluteString : nil) else { return nil }
+            return (started.subscription, name)
+        }
         if let hit { setPlayed(true, episode: hit.episode, in: hit.subscription) }
     }
 }

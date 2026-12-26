@@ -35,6 +35,8 @@ OTHERS="^(?!${ENCODES#^})"
 OUT="$(mktemp -d "${TMPDIR:-/tmp}/local-test-out.XXXXXX")"
 CHILDREN=""
 trap 'rm -rf "${OUT:?}"' EXIT
+# Skipped tests are written down (Tests/ReelTests/SkipLog.swift); whoever set REEL_SKIP_LOG reads them there.
+export REEL_SKIP_LOG="${REEL_SKIP_LOG:-$OUT/.skips}"
 # A time limit (alarm) or a stop reaches the run as a normal stop, never by force: an encode must get the chance to end.
 stop() {
   local c
@@ -78,6 +80,10 @@ B="$(count encoding)"
 # A full run in which a whole part ran nothing proves nothing (a filter may well match tests of one part only).
 if [ "$RC" -eq 0 ] && [ $# -eq 0 ]; then
   if [ "${A:-0}" -eq 0 ] || [ "${B:-0}" -eq 0 ]; then echo "error: one part of the run had no tests" >&2; exit 1; fi
+fi
+# The same question a ship asks (tools/check-skips.sh), said after a full run so that it is not first heard then. Here it stops nothing.
+if [ "$RC" -eq 0 ] && [ $# -eq 0 ] && [ -f tools/ship.sh ]; then
+  tools/check-skips.sh "$REEL_SKIP_LOG" || echo "warning: a ship would stop at these skips" >&2
 fi
 if [ "$RC" -eq 0 ]; then
   echo "Executed $(( ${A:-0} + ${B:-0} )) tests, with 0 failures (${B:-0} of them one at a time: they can use the video encoder)"

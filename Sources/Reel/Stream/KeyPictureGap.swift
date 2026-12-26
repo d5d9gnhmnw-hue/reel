@@ -21,8 +21,9 @@ enum KeyPictureGap {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var cache: [String: Result] = [:]
 
+    /// (Each title of a disc, "#title=3", has its own.)
     private static func key(_ url: URL, _ videoIndex: Int? = nil) -> String {
-        url.path + "|" + String(videoIndex ?? -1) + "|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
+        url.path + "#\(url.fragment ?? "")|" + String(videoIndex ?? -1) + "|" + String((try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0)
     }
 
     /// What an earlier `measure` found for this file (nil if it was not measured yet): safe to call as often as a view likes.

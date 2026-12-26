@@ -195,7 +195,7 @@ final class EndOfPlaylistAction {
     /// and the ones waiting behind a conversion paused in the middle do not start.
     static func appIsConverting() -> Bool {
         if ConversionQueue.shared.runningJob?.isPaused == true { return false }
-        return ConversionQueue.shared.jobs.contains { $0.state.isActive && !$0.isPaused }
+        return !ConversionQueue.shared.preparing.isEmpty || ConversionQueue.shared.jobs.contains { $0.state.isActive && !$0.isPaused }
     }
 
     /// A window opened something else: an ending that was waiting to be asked about again is forgotten.

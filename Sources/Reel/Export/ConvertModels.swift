@@ -95,7 +95,7 @@ enum ConvertPreset: String, CaseIterable, Identifiable, Sendable {
     /// Whether the quality slider means anything for this preset.
     var usesQualitySlider: Bool {
         switch self {
-        case .appleHEVC, .appleH264, .smaller1080, .smaller720, .audioAAC, .audioMP3, .audioOpus: true
+        case .appleHEVC, .appleH264, .smaller1080, .smaller720: true
         default: false
         }
     }

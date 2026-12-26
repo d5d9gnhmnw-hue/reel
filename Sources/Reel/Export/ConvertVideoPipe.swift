@@ -10,10 +10,7 @@ final class VideoPipe: ConvertPipe {
     private let spec: VideoEncode
     private let request: ConvertRequest
 
-    private var decoder: UnsafeMutablePointer<AVCodecContext>
-    private var decoderIsHardware: Bool
-    private var decodedAny = false
-    private var lastFrameTS: Int64?
+    private let decoder: ExportPictureDecoder
     private var graph: UnsafeMutablePointer<AVFilterGraph>?
     private var graphSource: UnsafeMutablePointer<AVFilterContext>?
     private var graphSink: UnsafeMutablePointer<AVFilterContext>?
@@ -28,7 +25,6 @@ final class VideoPipe: ConvertPipe {
     private var gridStart: Int64?
     /// Seconds the filters took off the source's clock (0 when they left it alone).
     private var takenOff = 0.0
-    private let frame = Frame()!
     private let filtered = Frame()!
     private var stage: ColorStage?
     private let frameRate: AVRational
@@ -38,6 +34,8 @@ final class VideoPipe: ConvertPipe {
     private var cancelled: Bool { owner.interrupt.isCancelled }
 
     var isOpen: Bool { encoder != nil }
+    /// Pictures of the source could not be decoded and are missing.
+    var leftOutPictures: Bool { decoder.leftOut }
 
     init(owner: MediaConverter, track: OutTrack, source: UnsafeMutablePointer<AVStream>, encode: VideoEncode, request: ConvertRequest) throws {
         self.owner = owner
@@ -49,9 +47,9 @@ final class VideoPipe: ConvertPipe {
         guard let codec = VideoDecoder.hardwareOnlyDecoder(for: par.pointee.codec_id) ?? avcodec_find_decoder(par.pointee.codec_id) else {
             throw ConvertError.failed("Reel cannot decode this video (\(FFmpeg.codecName(par.pointee.codec_id))).")
         }
-        let opened = try Self.openDecoder(codec, par: par, timeBase: source.pointee.time_base, hardware: true)
-        decoder = opened.context
-        decoderIsHardware = opened.hardware
+        decoder = try ExportPictureDecoder(codec, stream: source, interrupt: owner.interrupt)
+        // A raw picture stream (.h264) has no times: its pictures are counted.
+        if owner.demuxer.context.pointee.iformat.pointee.flags & AVFMT_NOTIMESTAMPS != 0 { decoder.firstTime = 0 }
         let guessed = av_guess_frame_rate(owner.demuxer.context, source, nil)
         var rate = guessed.num > 0 && guessed.den > 0 ? guessed : AVRational(num: 30, den: 1)
         let r = source.pointee.r_frame_rate, a = source.pointee.avg_frame_rate
@@ -77,73 +75,23 @@ final class VideoPipe: ConvertPipe {
     }
 
     deinit {
-        var d: UnsafeMutablePointer<AVCodecContext>? = decoder
-        avcodec_free_context(&d)
         var e: UnsafeMutablePointer<AVCodecContext>? = encoder
         avcodec_free_context(&e)
         var g = graph
         avfilter_graph_free(&g)
     }
 
-    private static func openDecoder(_ codec: UnsafePointer<AVCodec>, par: UnsafeMutablePointer<AVCodecParameters>, timeBase: AVRational, hardware: Bool)
-        throws -> (context: UnsafeMutablePointer<AVCodecContext>, hardware: Bool) {
-        guard let ctx = avcodec_alloc_context3(codec) else { throw ConvertError.failed("Out of memory.") }
-        var attached = false
-        do {
-            try FFmpeg.check(avcodec_parameters_to_context(ctx, par), "Could not set up the video decoder")
-            ctx.pointee.pkt_timebase = timeBase
-            ctx.pointee.thread_count = 0
-            ctx.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
-            if hardware {
-                var device: UnsafeMutablePointer<AVBufferRef>?
-                if av_hwdevice_ctx_create(&device, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0) >= 0 {
-                    ctx.pointee.hw_device_ctx = device
-                    ctx.pointee.get_format = reel_get_format_videotoolbox
-                    attached = true
-                }
-            }
-            try FFmpeg.check(avcodec_open2(ctx, codec, nil), "Could not open the video decoder")
-        } catch {
-            var failed: UnsafeMutablePointer<AVCodecContext>? = ctx
-            avcodec_free_context(&failed)
-            throw error
-        }
-        return (ctx, attached)
-    }
-
     // MARK: Input
 
     func send(_ packet: UnsafeMutablePointer<AVPacket>?) throws {
-        while true {
-            let r = avcodec_send_packet(decoder, packet)
-            if r == REEL_AVERROR_EAGAIN {
-                try receiveFrames()
-                continue
-            }
-            if r == REEL_AVERROR_EOF { break }
-            if r < 0, r != REEL_AVERROR_INVALIDDATA {
-                // VideoToolbox refused this stream before it gave a picture: start again in software.
-                if decoderIsHardware, !decodedAny, let packet, try restartInSoftware(), avcodec_send_packet(decoder, packet) >= 0 { break }
-                try owner.check(r, "Could not decode the video")
-            }
-            break
+        try decoder.send(packet) { picture in
+            ColorTags.fill(picture, from: source.pointee.codecpar)
+            try handle(picture)
         }
-        try receiveFrames()
-    }
-
-    private func restartInSoftware() throws -> Bool {
-        guard let codec = avcodec_find_decoder(source.pointee.codecpar.pointee.codec_id) else { return false }
-        let replacement = try Self.openDecoder(codec, par: source.pointee.codecpar, timeBase: source.pointee.time_base, hardware: false)
-        var old: UnsafeMutablePointer<AVCodecContext>? = decoder
-        avcodec_free_context(&old)
-        decoder = replacement.context
-        decoderIsHardware = false
-        return true
     }
 
     func finish() throws {
-        // The source's end was sent by the caller (`send(nil)`); drain the filters and the encoder.
-        try receiveFrames()
+        // The source's end was sent by the caller (`send(nil)`), which brought the last pictures; drain the filters and the encoder.
         if let graphSource {
             _ = av_buffersrc_add_frame_flags(graphSource, nil, 0)
             try drainGraph()
@@ -151,34 +99,6 @@ final class VideoPipe: ConvertPipe {
         if let encoder {
             _ = avcodec_send_frame(encoder, nil)
             try drainEncoder()
-        }
-    }
-
-    private var consecutiveDecodeFailures = 0
-
-    private func receiveFrames() throws {
-        while true {
-            if cancelled { throw ConvertError.cancelled }
-            let r = avcodec_receive_frame(decoder, frame.pointer)
-            if r == REEL_AVERROR_EAGAIN || r == REEL_AVERROR_EOF { return }
-            if r == REEL_AVERROR_INVALIDDATA { continue }
-            // A picture that cannot be decoded in the middle of a file (a damaged end, a dropped packet) is skipped, as every player does; the
-            // pictures before it are worth keeping. A run of failures with nothing decoded, or too many in a row, is still an error.
-            if r < 0, decodedAny, !cancelled, r != REEL_AVERROR_EXIT, consecutiveDecodeFailures < 300 {
-                consecutiveDecodeFailures += 1
-                return
-            }
-            try owner.check(r, "Could not decode the video")
-            consecutiveDecodeFailures = 0
-            decodedAny = true
-            defer { frame.unref() }
-            // As the player reads it: some files give pictures no presentation time of their own.
-            var ts = reel_frame_timestamp(frame.pointer)
-            if ts == REEL_AV_NOPTS_VALUE, let last = lastFrameTS { ts = last + max(1, frame.pointer.pointee.duration) }
-            frame.pointer.pointee.pts = ts
-            if ts != REEL_AV_NOPTS_VALUE { lastFrameTS = ts }
-            ColorTags.fill(frame.pointer, from: source.pointee.codecpar)
-            try handle(frame.pointer)
         }
     }
 
@@ -472,7 +392,7 @@ final class VideoPipe: ConvertPipe {
         let hwDecode = decodedOnChip ?? false
         let hwEncode = spec.hardwareEncoder
         let zero = hwDecode && f.pointee.hw_frames_ctx != nil && !graphCopiesFrames
-        var text = (hwDecode ? "VideoToolbox decode" : "software decode (\(String(cString: decoder.pointee.codec.pointee.name)))")
+        var text = (hwDecode ? "VideoToolbox decode" : "software decode (\(String(cString: decoder.context.pointee.codec.pointee.name)))")
         text += stage != nil ? " → Core Image on the GPU" : (graphCopiesFrames ? " → copy to memory" : "")
         text += " → \(spec.encoder)" + (zero ? " (frames stay in video memory, no copy)" : "")
         owner.notePath(decode: hwDecode, encode: hwEncode, zeroCopy: zero, text: text)

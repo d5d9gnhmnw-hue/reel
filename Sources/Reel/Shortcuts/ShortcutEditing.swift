@@ -85,9 +85,13 @@ enum ShortcutEditing {
     /// Reel's own items in the Edit menu; everything else there is a standard editing command.
     static let reelEditCommands: Set<String> = ["Edit ▸ Copy Current Frame", "Edit ▸ Find ▸ Find in Transcript…", "Edit ▸ Find ▸ Find Next", "Edit ▸ Find ▸ Find Previous"]
 
+    /// "16:9" and the like read as a value and are commands (View ▸ Aspect Ratio, Video ▸ Crop).
+    static let ratioTitles = Set(Framing.Aspect.allCases.map(\.title) + CropChoice.Preset.allCases.map(\.title))
+
     /// A line that shows a value ("Audio Delay: 0.00 s") and is no command.
     static func isInfoRow(_ title: String) -> Bool {
-        title.hasPrefix(AirPlayText.statusPrefix) || title.range(of: #":\s*[-+]?\d"#, options: .regularExpression) != nil
+        if ratioTitles.contains(title) { return false }
+        return title.hasPrefix(AirPlayText.statusPrefix) || title.range(of: #":\s*[-+]?\d"#, options: .regularExpression) != nil
     }
 
     /// The titles of the items that come from the open video (audio and subtitle tracks, bookmarks, chapters): their names change with the file, so
@@ -333,6 +337,14 @@ final class ShortcutEditor {
 
     func restoreDefault(_ id: String) {
         guard let row = shortcut(id), row.isCustom, !row.isLocked else { return }
+        pending = nil
+        recordingID = nil
+        // Another command may hold the default key by now. (Not `evaluate`: it refuses reserved keys, and ⌘, is Settings' own.)
+        if let other = shortcuts.first(where: { ShortcutEditing.collides(row, $0, row.defaultBinding) }) {
+            pending = Pending(binding: row.defaultBinding, target: row, other: other)
+            message = ""
+            return
+        }
         store.remove(id)
         reload()
         message = "\(row.action) is \(row.defaultBinding.isNone ? "without a shortcut" : row.defaultBinding.dump) again."

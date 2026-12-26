@@ -49,7 +49,7 @@ enum DriveQuestions {
         var line: [@Sendable () -> Void] = []
     }
 
-    private static func isOwnDisk(_ name: String) -> Bool { name == "/" || name.hasPrefix("/System/Volumes/") }
+    static func isOwnDisk(_ name: String) -> Bool { name == "/" || name.hasPrefix("/System/Volumes/") }
 
     private static func patience(with name: String) -> TimeInterval {
         let usual = isOwnDisk(name) ? ownDiskWait : shortWait

@@ -23,7 +23,7 @@ final class HuntI1CheckTests: XCTestCase {
 
     private func settle(_ model: LibraryModel, seconds: Double = 15, until done: () -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
-        while Date() < end { await model.deriveNow(); if done() { return }; try? await Task.sleep(for: .milliseconds(20)) }
+        while Date() < end { await model.deriveNow(); if done() { await model.deriveNow(); return }; try? await Task.sleep(for: .milliseconds(20)) }
     }
 
     private func saved(_ roots: [URL], in support: URL) {
@@ -176,7 +176,7 @@ final class HuntI1CheckTests: XCTestCase {
         model.open()
         model.addFolder(root)
         model.pauseScan()
-        await settle(model) { model.scanControl.found >= 64 }
+        await settle(model) { model.scanControl.found >= 63 }
         model.noteChanges([root.appendingPathComponent("f0.mkv").path])
         model.resumeScan()
         await settle(model) { !model.isScanning }

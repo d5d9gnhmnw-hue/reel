@@ -435,6 +435,12 @@ struct LibraryCell: View {
     private func loadPoster() async {
         if let hit = model.posters.remembered(item.file) { image = hit; return }
         image = nil
+        // A file that is not there is not looked at; a picture kept from before is still shown.
+        if item.isMissing {
+            let kept = await model.posters.saved(for: item.file)
+            if !Task.isCancelled { image = kept }
+            return
+        }
         // A short pause first: a quick scroll passes rows without making pictures for them.
         try? await Task.sleep(for: .milliseconds(120))
         if Task.isCancelled { return }

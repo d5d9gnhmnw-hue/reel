@@ -21,6 +21,7 @@ extension PlayerModel {
     /// are listed without being read.
     func loadSidecars(_ files: [SubtitleSidecars.File]) {
         guard let first = files.first else { return }
+        sidecarsByPreference = files
         loadSubtitleFile(first.reference, activate: selectedEmbeddedSubtitleID == nil || first.reference.absoluteString == carriedSidecarID,
                          source: .sidecar, title: first.title, otherwise: Array(files.dropFirst()))
         var rest: [SubtitleSidecars.File] = []

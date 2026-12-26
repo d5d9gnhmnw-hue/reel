@@ -799,14 +799,15 @@ final class LibraryModel {
 
     /// Edit Details for the selected files: one sheet for all of them.
     func batchEditModel(for ids: [String]) -> BatchEditModel {
-        let model = BatchEditModel(urls: ids.map { URL(fileURLWithPath: $0) })
+        // Built and checked without a question to the drive, which may be asleep; whether one is a disc is asked when the batch runs.
+        let model = BatchEditModel(urls: ids.map { URL(fileURLWithPath: $0, isDirectory: false) })
         model.held = { url in
             WindowManager.shared.controllers.contains { $0.model.url == url } ? "It is open in a player window. Close it or let it finish first." : nil
         }
         // The same refusals as File ▸ Edit Details… (a disc, a file being recorded or converted, a song queued in a window), asked when the batch starts.
         model.heldNow = { urls in
             var map: [URL: String] = [:]
-            for url in urls { if let why = DetailsEditRefusal.reasonIncludingWindows(for: url) { map[url] = why } }
+            for url in urls.prefix(BatchEditing.maximumFiles) { if let why = DetailsEditRefusal.reasonIncludingWindows(for: url, isDisc: false) { map[url] = why } }
             return map
         }
         return model

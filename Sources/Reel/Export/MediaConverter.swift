@@ -13,6 +13,8 @@ struct ConvertResult: Sendable {
     var hardwareEncode: Bool?
     /// Decoded pictures went to the encoder without being copied to memory.
     var zeroCopy = false
+    /// Pictures that could not be decoded are missing from the new file.
+    var leftOutPictures = false
     var pathDescription = ""
     var cpuPercent: Double?
     var speed: Double { wallSeconds > 0 ? mediaSeconds / wallSeconds : 0 }
@@ -42,6 +44,25 @@ final class OutTrack {
     /// The trim end passed (copy tracks).
     var finished = false
     var pipe: ConvertPipe?
+    /// The latest times pictures of a copied track are shown at, the lowest first: one more than can be stored ahead of their turn.
+    private var shown: [Int64] = []
+
+    /// The decode time of a copied picture that came without one (Matroska stores none, and FFmpeg leaves those of the first pictures open): counted back
+    /// from the shown times, as FFmpeg's own writer does. nil: none is missing, or the one worked out does not fit between its neighbors.
+    func missingDecodeTime(_ packet: UnsafeMutablePointer<AVPacket>) -> Int64? {
+        let delay = Int(stream.pointee.codecpar.pointee.video_delay), pts = packet.pointee.pts
+        guard kind == .video, pipe == nil, 1...16 ~= delay, pts != REEL_AV_NOPTS_VALUE else { return nil }
+        if shown.isEmpty {
+            let rate = stream.pointee.avg_frame_rate
+            let length = packet.pointee.duration > 0 ? min(packet.pointee.duration, 1 << 40) : rate.num > 0 ? max(1, av_rescale_q(1, av_inv_q(rate), stream.pointee.time_base)) : 1
+            shown = (0...delay).map { pts - Int64(delay - $0) * length }
+        } else {
+            shown[0] = pts
+            shown.sort()
+        }
+        guard packet.pointee.dts == REEL_AV_NOPTS_VALUE, shown[0] > lastDTS else { return nil }
+        return shown[0]
+    }
 
     init(inIndex: Int, kind: StreamInfo.Kind, stream: UnsafeMutablePointer<AVStream>, action: TrackAction) {
         self.inIndex = inIndex
@@ -92,6 +113,7 @@ final class MediaConverter: @unchecked Sendable {
     /// How far the first picture's presentation time lies after its decode time (the frame reordering delay). A file's stated length
     /// does not count it (it becomes the start of the picture's edit), so the length that was really written is the last packet's end minus this.
     private var videoReorderDelay: Double?
+    private var leftOutPictures = false
     /// Seconds of the source timeline (absolute stream time) where the output begins.
     private(set) var cutStart = 0.0
     private var cutEnd: Double?
@@ -183,7 +205,7 @@ final class MediaConverter: @unchecked Sendable {
         teardown()
         let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         return ConvertResult(url: saved, wallSeconds: Date().timeIntervalSince(started), mediaSeconds: max(0, processedSeconds - (videoReorderDelay ?? 0)), bytes: bytes,
-                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy,
+                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures,
                              pathDescription: pathDescription + (adjustmentSummary.isEmpty ? "" : " · " + adjustmentSummary))
     }
 
@@ -279,6 +301,7 @@ final class MediaConverter: @unchecked Sendable {
         if interrupt.isCancelled { throw ConvertError.cancelled }
         for t in order { try t.pipe?.send(nil) }
         for t in order { try t.pipe?.finish() }
+        leftOutPictures = order.contains { ($0.pipe as? VideoPipe)?.leftOutPictures == true }
         if !headerWritten {
             throw ConvertError.failed("No picture could be decoded from this video, so there is nothing to write.")
         }
@@ -440,6 +463,10 @@ final class MediaConverter: @unchecked Sendable {
                [AV_CODEC_ID_H264, AV_CODEC_ID_HEVC].contains(track.stream.pointee.codecpar.pointee.codec_id) {
                 throw ConvertError.cannot("This file does not say when its pictures are shown, so it cannot be copied. Use Apple Devices (HEVC).")
             }
+            if let dts = track.missingDecodeTime(packet) {
+                packet.pointee.dts = dts
+                if videoReorderDelay == nil { videoReorderDelay = 0 }   // a time made up here says nothing about the source
+            }
             if packet.pointee.dts == REEL_AV_NOPTS_VALUE { packet.pointee.dts = packet.pointee.pts }
             if packet.pointee.pts == REEL_AV_NOPTS_VALUE { packet.pointee.pts = packet.pointee.dts }
             if packet.pointee.dts != REEL_AV_NOPTS_VALUE, track.lastDTS != Int64.min, packet.pointee.dts <= track.lastDTS {
@@ -448,6 +475,17 @@ final class MediaConverter: @unchecked Sendable {
                 packet.pointee.dts = fixed
             }
             if packet.pointee.dts != REEL_AV_NOPTS_VALUE { track.lastDTS = packet.pointee.dts }
+        } else {
+            // A line stored after a later one, which no writer takes: it comes as soon as it can and ends when it should.
+            let time = packet.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointee.dts : packet.pointee.pts
+            if time != REEL_AV_NOPTS_VALUE, time < track.lastDTS {
+                if packet.pointee.pts != REEL_AV_NOPTS_VALUE, packet.pointee.pts < track.lastDTS {
+                    if packet.pointee.duration > 0 { packet.pointee.duration = max(1, packet.pointee.pts + packet.pointee.duration - track.lastDTS) }
+                    packet.pointee.pts = track.lastDTS
+                }
+                packet.pointee.dts = track.lastDTS
+            }
+            track.lastDTS = max(track.lastDTS, time)
         }
         if track.kind == .video, videoReorderDelay == nil, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0,
            packet.pointee.pts != REEL_AV_NOPTS_VALUE, packet.pointee.dts != REEL_AV_NOPTS_VALUE {

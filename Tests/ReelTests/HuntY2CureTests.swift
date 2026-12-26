@@ -323,12 +323,14 @@ final class HuntY2CureTests: XCTestCase {
 
     func testTheSecondProgramWithAClockOfItsOwnIsConvertedAndCut() throws {
         let file = scratch.appendingPathComponent("two.ts")
-        // How this file is interleaved varies from one making to the next, and about one in eight hides the second picture's size from FFmpeg's
-        // first look (an older limit, and not what is tested here): made again until it shows.
-        for _ in 0..<10 {
+        // How this file is interleaved varies from one making to the next, and more than half (35 of 60) hide the second picture's size from FFmpeg's
+        // first look (an older limit, and not what is tested here): made again until it shows. Ten tries were not enough in one run of 1.1.0.
+        var shows = false
+        for _ in 0..<80 where !shows {
             try HuntY2Media.twoPrograms(at: file)
-            if try MediaProbe.forConverting(file).videoStreams.allSatisfy({ $0.width > 0 }) { break }
+            shows = try MediaProbe.forConverting(file).videoStreams.allSatisfy { $0.width > 0 }
         }
+        XCTAssertTrue(shows, "no usable file in 80 tries")
         try checkSecondProgram(file)
     }
 

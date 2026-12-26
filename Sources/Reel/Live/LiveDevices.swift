@@ -172,7 +172,8 @@ final class AVCaptureLiveBackend: NSObject, LiveCaptureBackend, AVCaptureVideoDa
         let center = NotificationCenter.default
         for device in [video, audio].compactMap({ $0 }) {
             observers.append(center.addObserver(forName: AVCaptureDevice.wasDisconnectedNotification, object: device, queue: nil) { [weak self] _ in
-                self?.handler?.backend(didFail: LiveError.noDevice)
+                let soundOnly = self?.video != nil && device === self?.audio
+                self?.handler?.backend(didFail: LiveError.disconnected(soundOnly: soundOnly))
             })
         }
         observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in

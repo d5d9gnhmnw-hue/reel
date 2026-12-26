@@ -111,7 +111,8 @@ final class GifExportModel {
         switch outcome {
         case .success(let result):
             savedURL = result.url
-            phase = .done("Saved \(destination.lastPathComponent) · \(ConvertEstimate.describe(bytes: Int64(result.bytes))) · \(result.frames) pictures")
+            // Two lines show, and a long name fills both: the damage comes first.
+            phase = .done((result.leftOutPictures ? "Damaged pictures were left out.\n" : "") + "Saved \(destination.lastPathComponent) · \(ConvertEstimate.describe(bytes: Int64(result.bytes))) · \(result.frames) pictures")
         case .failure(let error):
             if let e = error as? ConvertError, e == .cancelled { phase = .idle } else { phase = .failed(error.localizedDescription) }
         }

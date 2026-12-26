@@ -9,7 +9,7 @@ struct ConversionsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if queue.jobs.isEmpty {
+            if queue.jobs.isEmpty, queue.preparing.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.2.circlepath").hdrSymbol()
                         .font(.system(size: 28))
@@ -28,6 +28,18 @@ struct ConversionsView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        ForEach(queue.preparing) { preparation in
+                            HStack(spacing: 12) {
+                                Text("Reading file \(min(preparation.read + 1, preparation.total)) of \(preparation.total)…")
+                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                    .foregroundStyle(.hdrWhite)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Button("Cancel") { queue.cancelPreparing(preparation.id) }.frame(width: 78)
+                            }
+                            .padding(.horizontal, 14)
+                            .frame(height: 78)
+                            Divider().overlay(.hdrWhite(0.1))
+                        }
                         ForEach(queue.jobs) { job in
                             ConversionRow(job: job, queue: queue)
                             Divider().overlay(.hdrWhite(0.1))
@@ -146,7 +158,7 @@ struct ConversionRow: View {
             return text
         case .finished:
             var text = "Done"
-            if let r = job.result { text += " · \(ConvertEstimate.describe(bytes: r.bytes)) · \(String(format: "%.1f", r.speed))× real time" }
+            if let r = job.result { text += " · \(ConvertEstimate.describe(bytes: r.bytes)) · \(String(format: "%.1f", r.speed))× real time" + (r.leftOutPictures ? " · damaged pictures left out" : "") }   // two lines show, and a failed check takes the second
             if !job.failedChecks.isEmpty { text += "\nChecked the new file: " + job.failedChecks.map(\.name).joined(separator: ", ") + " did not match" }
             // A sidecar written for captions the conversion could not keep is good news the owner should see.
             if let captions = job.checks.first(where: { $0.name == "Closed captions" && $0.passed && $0.detail.hasPrefix("saved beside") }) { text += "\nClosed captions " + captions.detail }

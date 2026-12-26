@@ -123,6 +123,8 @@ final class StreamWindowState {
         var isProtected = false
         if case .file(let url) = source { isProtected = await StreamEligibility.isProtected(url) }
         guard stopCount == stopsAtStart, phase == .off else { return }   // stopped meanwhile, or another start came first
+        // A source that has failed has only its last picture left.
+        if model.live != nil, case .failed(let why) = model.status { failure = why; return }
         if let refusal = StreamEligibility.refusal(source: source, isProtected: isProtected) { failure = refusal; return }
         guard !selectedAddress.isEmpty else { failure = "No network address found."; return }
         phase = .starting

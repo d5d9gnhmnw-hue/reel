@@ -350,11 +350,11 @@ final class MergeSeamTests: XCTestCase {
     func testATurnedPictureKeepsTheDiscMenuUsable() throws {
         let model = PlayerModel(preferences: Preferences(defaults: MemoryDefaults()))
         defer { model.shutdown() }
-        model.open(try disc("dvd-menu"), autoplay: false)
-        until(30) { model.status == .ready }
+        // Asked for its menu: a disc opened without a choice plays its main title.
+        model.open(DiscSelection.menuURL(try disc("dvd-menu"), .title), autoplay: false)
+        until(30) { model.status == .ready && model.discMenu.interactive }
         try reelSkipUnless(model.status == .ready, "the disc did not open")
-        until(10) { model.discMenu.interactive }
-        try reelSkipUnless(model.discMenu.interactive, "no menu buttons on this fixture")
+        XCTAssertTrue(model.discMenu.interactive, "the title menu has buttons")
         XCTAssertNil(model.geometryUnavailableReason)
         model.look.geometry.turns = 1
         let size = CGSize(width: 480, height: 720)

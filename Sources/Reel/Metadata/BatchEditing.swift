@@ -99,6 +99,8 @@ enum BatchEditing {
     }
 
     private static func edit(_ url: URL, request: Request, held: (URL) -> String?, interrupt: IOInterruptToken, afterWriting: ((URL) -> Void)?) -> Outcome {
+        // Asked here, away from the main thread.
+        if DiscDetector.detect(url) != nil { return .refused("Details cannot be edited in a disc or a disc folder") }
         if let reason = held(url) { return .refused(reason) }
         let changes = pendingChanges(for: url, request: request)
         if changes.isEmpty, request.cover == .keep { return .unchanged }

@@ -26,9 +26,13 @@ final class WeekendX1AudioTests: XCTestCase {
         }
     }
 
-    private func tailEnergy(_ samples: [Float], channels: Int = 2) -> Double {
-        let tail = samples.suffix(Int(rate / 2) * channels)
-        return tail.reduce(0.0) { $0 + Double($1.isFinite ? $1 * $1 : 1e9) } / Double(tail.count)
+    /// The energy of each channel on its own: one silent channel must not hide behind the other.
+    private func tailEnergies(_ samples: [Float], channels: Int = 2) -> [Double] {
+        let tail = Array(samples.suffix(Int(rate / 2) * channels))
+        return (0..<channels).map { c in
+            let one = stride(from: c, to: tail.count, by: channels).map { tail[$0] }
+            return one.reduce(0.0) { $0 + Double($1.isFinite ? $1 * $1 : 1e9) } / Double(one.count)
+        }
     }
 
     /// One damaged sample (NaN or infinity) in the input must not silence the equalizer for the rest of the file.
@@ -40,8 +44,8 @@ final class WeekendX1AudioTests: XCTestCase {
             run(s, &damaged)
             var clean = sine(frames: Int(rate) * 2)
             run(s, &clean)
-            XCTAssertGreaterThan(tailEnergy(clean), 0.001, "silent after a \(bad) sample")
-            XCTAssertLessThan(tailEnergy(clean), 2, "blown up after a \(bad) sample")
+            XCTAssertGreaterThan(tailEnergies(clean).min()!, 0.001, "silent after a \(bad) sample")
+            XCTAssertLessThan(tailEnergies(clean).max()!, 2, "blown up after a \(bad) sample")
         }
     }
 
@@ -53,7 +57,7 @@ final class WeekendX1AudioTests: XCTestCase {
             run(s, &damaged)
             var clean = sine(frames: Int(rate) * 2)
             run(s, &clean)
-            XCTAssertGreaterThan(tailEnergy(clean), 0.001, "silent after a \(bad) sample")
+            XCTAssertGreaterThan(tailEnergies(clean).min()!, 0.001, "silent after a \(bad) sample")
             XCTAssertNotNil(s.appliedNormalizationDB.map { $0.isFinite ? $0 : nil } ?? 0)
         }
     }

@@ -137,7 +137,7 @@ final class AudioPipe: ConvertPipe {
             let r = avcodec_send_packet(decoder, packet)
             if r == REEL_AVERROR_EAGAIN { try receive(); continue }
             if r == REEL_AVERROR_EOF { break }
-            if r < 0, r != REEL_AVERROR_INVALIDDATA { try owner.check(r, "Could not decode the sound") }
+            if r < 0, !leavesOut(r) { try owner.check(r, "Could not decode the sound") }
             break
         }
         try receive()
@@ -145,6 +145,18 @@ final class AudioPipe: ConvertPipe {
             _ = av_buffersrc_add_frame_flags(graphSource, nil, 0)
             try drainGraph()
         }
+    }
+
+    /// Pieces of sound in a row that could not be decoded, and whether any could.
+    private var refusedInARow = 0, decodedAny = false
+
+    /// Whether the conversion goes on without a piece of sound the decoder refused: a damaged one, as for pictures. What follows it keeps its time.
+    private func leavesOut(_ code: Int32) -> Bool {
+        if code == REEL_AVERROR_INVALIDDATA { return true }
+        // (The AC-3 decoder has codes of its own for data it can make nothing of: 0x1030C0A to 0x7030C0A below zero.)
+        guard decodedAny || -Int(code) & 0xFFFFFF == 0x030C0A, !cancelled, code != REEL_AVERROR_EXIT, code != -ENOMEM else { return false }
+        refusedInARow += 1
+        return refusedInARow <= ExportPictureDecoder.mostRefused
     }
 
     /// Some sound reached the encoder (flushing one that got none makes it write its lead-in: a file with no sound that looks whole).
@@ -161,8 +173,10 @@ final class AudioPipe: ConvertPipe {
             if cancelled { throw ConvertError.cancelled }
             let r = avcodec_receive_frame(decoder, frame.pointer)
             if r == REEL_AVERROR_EAGAIN || r == REEL_AVERROR_EOF { return }
-            if r == REEL_AVERROR_INVALIDDATA { continue }
+            if r < 0, leavesOut(r) { continue }
             try owner.check(r, "Could not decode the sound")
+            refusedInARow = 0
+            decodedAny = true
             defer { frame.unref() }
             let signature = "\(frame.pointer.pointee.format) \(frame.pointer.pointee.sample_rate) \(frame.pointer.pointee.ch_layout.nb_channels)"
             if graph == nil || signature != graphSignature {

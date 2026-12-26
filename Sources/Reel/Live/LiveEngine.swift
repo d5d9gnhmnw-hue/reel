@@ -60,7 +60,7 @@ final class LiveEngine: NSObject, PlaybackEngine, LiveBackendHandler, @unchecked
         displayLayer = acquired
         port = acquired.map { LiveVideoPort(layer: $0) }
         super.init()
-        port?.onFailure = { [weak self] error in self?.backend(didFail: error) }
+        port?.onFailure = { [weak self] error in self?.backend(didFail: LiveError.partLost(error.localizedDescription)) }
     }
 
     var decoderDescription: String {

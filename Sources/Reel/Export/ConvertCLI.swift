@@ -110,6 +110,7 @@ enum ConvertCLI {
             result.cpuPercent = cpu
             print(String(format: "result: wall=%.2fs media=%.2fs speed=%.1fx cpu=%.0f%% (of one core) size=%@", Date().timeIntervalSince(started), result.mediaSeconds, result.speed, cpu, ConvertEstimate.describe(bytes: result.bytes)))
             print("frames: \(result.videoFrames)")
+            if result.leftOutPictures { print("note: Damaged pictures were left out.") }
             if let d = result.hardwareDecode { print("hardware decode: \(d ? "yes" : "no")") }
             if let e = result.hardwareEncode { print("hardware encode: \(e ? "yes" : "no")") }
             if !result.pathDescription.isEmpty { print("path: \(result.pathDescription)") }

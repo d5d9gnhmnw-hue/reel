@@ -396,13 +396,21 @@ enum ConvertSheetPresenter {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    typealias BatchPlanner = @Sendable (ConvertRequest, [URL], URL, IOInterruptToken, @escaping @Sendable (Int) -> Void)
+        -> (items: [(request: ConvertRequest, title: String)], skipped: [(name: String, reason: String)])
+
     /// Makes one request per file from the sheet's choices (probing them off the main thread) and queues them as one batch.
-    static func startBatch(model: ConvertSheetModel, folder: URL) {
+    static func startBatch(model: ConvertSheetModel, folder: URL, queue: ConversionQueue = .shared,
+                           planner: @escaping BatchPlanner = { ConvertBatchPlanner.requests(template: $0, sources: $1, folder: $2, interrupt: $3, progress: $4) }) {
         let template = model.request(destination: folder.appendingPathComponent("x"))
         let sources = model.batchSources
+        let preparation = queue.beginPreparing(sources.count)
         Task { @MainActor in
-            let planned = await Task.detached(priority: .userInitiated) { ConvertBatchPlanner.requests(template: template, sources: sources, folder: folder) }.value
-            ConversionQueue.shared.enqueueBatch(planned.items, skipped: planned.skipped)
+            let planned = await Task.detached(priority: .userInitiated) {
+                planner(template, sources, folder, preparation.interrupt) { read in Task { @MainActor in queue.prepared(preparation.id, read: read) } }
+            }.value
+            guard queue.endPreparing(preparation.id) else { return }
+            queue.enqueueBatch(planned.items, skipped: planned.skipped)
         }
     }
 

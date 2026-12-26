@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+## 1.1.0 — 2026-12-26
+
+- Added: The Sync Subtitles to Sound window can download the language it needs.
+- Fixed: Copies made with Keep Quality from many MKV films no longer show their first pictures at the wrong moment, and films without sound are no longer reported as too short.
+- Fixed: One damaged picture in the middle of a film no longer ends a conversion or an animated GIF. The damaged part is left out.
+- Fixed: Damaged Dolby Digital sound no longer ends a conversion.
+- Fixed: Lossless 7.1 sound keeps all its channels when a film is copied to MP4 or MOV. Before, the side channels were mixed into the back ones.
+- Fixed: Films with teletext, closed captions or disc sound that MKV cannot hold can now be copied to MKV. Those subtitles are left out, and the sound becomes FLAC.
+- Fixed: TV with teletext can now be recorded to MKV. The teletext is left out.
+- Fixed: Films with FLAC or Opus sound can now be copied to MOV. The sound is converted, because MOV cannot hold it.
+- Fixed: A conversion always checks again whether a film is interlaced, so combed pictures no longer end up in the new file.
+- Fixed: Converting a bare H.264 file no longer gives a film that is over at once, and an animated GIF can be made from one.
+- Fixed: A subtitle line stored in the wrong order no longer ends a copy.
+- Changed: The Quality slider is off for AAC, MP3 and Opus, where it never had an effect.
+- Fixed: A damaged spot in a film no longer makes Normalize Volume turn the whole film down, and no longer silences one side of the sound while the equalizer is on.
+- Fixed: Starting Edit Details for several files no longer freezes Reel while a drive is asleep or not answering.
+- Fixed: A network drive that does not answer no longer holds up the pictures of films on other drives in the Library.
+- Fixed: A podcast episode finished after Reel was closed and opened again is now marked as played.
+- Fixed: In surround films with an unusual channel order, Dialogue Boost and the other sound settings now work on the right channels.
+- Fixed: When the subtitle file you chose is gone from a slow drive, Reel now shows the one beside the video in your language, or the next one if that cannot be read.
+- Fixed: Start in the stream sheet no longer streams a frozen picture after screen sharing has ended or a device has failed.
+- Fixed: A subtitle track carried over from the last episode no longer shows on top of a subtitle file.
+- Fixed: Refusing access to a camera or microphone no longer leaves an empty window behind.
+- Fixed: Restore Default for a shortcut now asks first when another command uses that key.
+- Fixed: The aspect ratio and crop commands such as 16:9 can now be given keyboard shortcuts.
+- Fixed: A shortcut file that cannot be read is no longer called too large.
+- Fixed: While Convert Several Files reads the files, the Conversions window shows it with a Cancel button, and Quit asks before dropping them.
+- Fixed: Cancel in the Capture Device window while macOS asks about access no longer opens the device afterward.
+
 ## 1.0.14 — 2026-12-25
 
 - Fixed: A web server that comes back for a moment and fails again while you jump in a film no longer counts as the end of the film.
