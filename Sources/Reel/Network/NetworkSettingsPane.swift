@@ -7,6 +7,11 @@ struct NetworkSettingsPane: View {
     @State private var proxy = NetworkSettings.shared.useSystemProxy
     @State private var cleared: String?
 
+    static func forgetSavedLogins() {
+        CredentialVault.shared.forgetEverything()
+        if PlexFeature.isShown { PlexHouse.shared.forget() }
+    }
+
     var body: some View {
         Form {
             Section {
@@ -35,7 +40,10 @@ struct NetworkSettingsPane: View {
             TimeShiftSettingsSection()
             Section {
                 HStack {
-                    Button("Forget Saved Logins") { CredentialVault.shared.forgetEverything(); cleared = "Saved logins removed" }
+                    Button("Forget Saved Logins") {
+                        Self.forgetSavedLogins()
+                        cleared = "Saved logins removed"
+                    }
                     Button("Clear Stream History") { StreamHistory.shared.clear(); cleared = "Stream history cleared" }
                     Spacer()
                     Text(cleared ?? " ")

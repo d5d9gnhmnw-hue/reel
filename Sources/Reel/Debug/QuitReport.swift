@@ -58,6 +58,9 @@ enum QuitCleanup {
         stopStreams()
         // The SIGTERM path leaves through `exit`, which posts no "will terminate": the places are written here.
         WindowManager.shared.controllers.forEach { $0.model.saveResumePoint() }
+        // The last places of titles go to their server, or to disk where it does not answer: a second at most.
+        SourceItems.flush(within: 1)
+        PlexHouse.finishLeaving()
         // "Watched" is written a moment after the video ends; quitting within that moment must not lose it.
         LibraryHistory.shared.saveNow()
         BatchWork.endAllAndWait()

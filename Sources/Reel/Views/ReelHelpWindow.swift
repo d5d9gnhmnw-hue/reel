@@ -17,7 +17,16 @@ struct ReelHelpTopic: Identifiable, Equatable {
     var id: String { title }
 
     /// The short version of docs/FEATURES.md. A test checks every command against the real menu bar.
-    static let all: [ReelHelpTopic] = [
+    static var all: [ReelHelpTopic] { PlexFeature.isShown ? [usual[0], server] + usual.dropFirst() : usual }
+
+    static let server = ReelHelpTopic(title: PlexFeature.name, lines: [
+        ReelHelpLine(text: "The films and shows of your own \(PlexFeature.service) media server, or of a friend's; you sign in once, in your web browser", command: "Window ▸ \(PlexFeature.name)"),
+        ReelHelpLine(text: "A quick look at what is selected; Space does it too, and the arrow keys go on to the next one", command: "\(PlexFeature.shortName) ▸ Look"),
+        ReelHelpLine(text: "Sort the posters, change their size, or show only what you have not watched", command: "\(PlexFeature.shortName) ▸ Arrange"),
+        ReelHelpLine(text: "The server does not answer, or a film does not play: test the connection (in the menu once you have signed in)", command: "Help ▸ Check This Server…"),
+    ])
+
+    private static let usual: [ReelHelpTopic] = [
         ReelHelpTopic(title: "Open", lines: [
             ReelHelpLine(text: "Films, music, playlists, disc images and whole folders, such as a season; you can also drop them on the window", command: "File ▸ Open…"),
             ReelHelpLine(text: "A web address, a live stream or internet radio", command: "File ▸ Open URL…"),

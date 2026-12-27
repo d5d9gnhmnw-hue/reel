@@ -142,7 +142,7 @@ final class NativeFrameGenerator: @unchecked Sendable {
     private let generator: AVAssetImageGenerator
 
     init(url: URL) {
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: SourceItems.addressForSystem(url), options: SourceItems.assetOptions(for: url))
         generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
     }

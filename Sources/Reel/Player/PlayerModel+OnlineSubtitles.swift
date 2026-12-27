@@ -33,7 +33,7 @@ final class OnlineSubtitleStore: @unchecked Sendable {
             return OnlineSubtitleStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("reel-online-subs-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true))
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
-        return OnlineSubtitleStore(directory: base.appendingPathComponent("Reel", isDirectory: true).appendingPathComponent("Downloaded Subtitles", isDirectory: true))
+        return OnlineSubtitleStore(directory: base.appendingPathComponent(TrialCopy.name("Reel"), isDirectory: true).appendingPathComponent("Downloaded Subtitles", isDirectory: true))
     }()
 
     let directory: URL
@@ -102,7 +102,7 @@ extension PlayerModel {
         let token = env.token
         Task { [weak self] in
             let prepared = await Task.detached(priority: .userInitiated) { () -> (OnlineSubtitleQuery, UInt64?) in
-                let parsed = ReleaseNameParser.parse(fileName: url.lastPathComponent)
+                let parsed = ReleaseNameParser.parse(fileName: url.shownFileName)
                 var q = OnlineSubtitleQuery(title: parsed.title, year: parsed.year, season: parsed.season, episode: parsed.episode)
                 var size: UInt64?
                 if url.isFileURL, let h = OpenSubtitlesHash.hash(of: url) { q.movieHash = h.hash; size = h.size }
@@ -181,7 +181,7 @@ extension PlayerModel {
         env.task?.cancel()
         env.token += 1
         let token = env.token
-        let videoName = url?.lastPathComponent ?? "video"
+        let videoName = url?.shownFileName ?? "video"
         let store = env.store
         env.task = Task { [weak self] in
             do {

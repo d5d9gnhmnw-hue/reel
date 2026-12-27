@@ -82,7 +82,7 @@ final class RecordingRegistry {
             return nil
         }
         guard model.hasMedia, model.url != nil else { return MenuReasons.noVideo }
-        return nil
+        return model.fromSourceReason
     }
 
     func toggle(_ model: PlayerModel) {
@@ -93,7 +93,7 @@ final class RecordingRegistry {
 
     func start(_ model: PlayerModel) {
         if model.isLive { return startLive(model) }
-        guard !isRecording(model), let url = model.url else { return }
+        guard !isRecording(model), let url = model.url, model.fromSourceReason == nil else { return }
         let key = ObjectIdentifier(model)
         let live = (model.info?.duration ?? model.duration) <= 0 || !(model.duration.isFinite)
         let session = RecordingSession(kind: live ? .live : .clip(from: model.currentTime), sourceURL: url, title: model.title)

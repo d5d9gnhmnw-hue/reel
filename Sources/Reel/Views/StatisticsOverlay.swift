@@ -109,6 +109,7 @@ struct StatisticsPanel: View {
                 row("Engine", st.live != nil ? "Live source · AVFoundation" : (st.engine == .native ? "Native · AVFoundation" : "Extended · FFmpeg + AVFoundation"))
                 if let live = st.live { row("Device", live.deviceText); row("Format", live.format) }
                 if let disc = model.discStatisticsText { row("Disc", disc) }
+                ForEach(Array(model.sourceRows.enumerated()), id: \.offset) { row($0.element.0, $0.element.1) }
                 if let v = st.videoCodec { row("Video", v) }
                 if detail, model.canChangeFraming { row("Framing", model.framingStatisticsText) }
                 if detail, model.canChangeVideo, !model.videoProcessingStatisticsText.isEmpty { row("Video processing", model.videoProcessingStatisticsText) }

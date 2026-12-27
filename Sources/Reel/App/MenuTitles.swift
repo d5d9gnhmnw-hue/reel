@@ -20,6 +20,9 @@ enum MenuTitles {
 
     static let record = Flip(off: "Start Recording", on: "Stop Recording", stable: "Start or Stop Recording")
 
+    /// (Not among `flips`: it is in the menu bar only while `PlexFeature.isShown`.)
+    static let sidebar = Flip(off: "Show Sidebar", on: "Hide Sidebar", stable: "Show or Hide Sidebar")
+
     static let flips: [Flip] = [playPause, playlist, transcript, lyrics, statistics, fullScreen, record]
 
     static func title(_ flip: Flip, isOn: Bool) -> String { isOn ? flip.on : flip.off }
@@ -30,7 +33,7 @@ enum MenuTitles {
 
     /// The name a shortcut list gives a menu item: a flipping pair becomes its stable name, a skip interval is dropped.
     static func stableName(of title: String) -> String {
-        if let flip = flips.first(where: { $0.off == title || $0.on == title }) { return flip.stable }
+        if let flip = (flips + [sidebar]).first(where: { $0.off == title || $0.on == title }) { return flip.stable }
         for prefix in ["Skip Back", "Skip Forward"] where title.hasPrefix(prefix + " ") && title.hasSuffix(" s") {
             let middle = title.dropFirst(prefix.count + 1).dropLast(2)
             if !middle.isEmpty, middle.allSatisfy(\.isNumber) { return prefix }
@@ -63,6 +66,9 @@ enum MenuReasons {
     static let noSubtitleTracks = "This video has no subtitle tracks"
     static let oneAudioTrack = "This video has only one audio track"
     static let busy = "Finish what is open first"
+    static let noPlexWindow = "Open the \(PlexFeature.name) window first"
+    /// Recording, converting, clipping and copying: a server's owner can forbid downloads, and each of them would open the film a second time.
+    static let fromPlex = "Not available for a video from your server"
 
     /// `reason` while `isOff`, otherwise empty (an empty tooltip shows nothing).
     static func when(_ isOff: Bool, _ reason: String) -> String { isOff ? reason : "" }
@@ -102,13 +108,14 @@ enum MenuToolTips {
         guard let model, model.hasMedia else { return nil }
         switch title {
         case "Start Recording": return RecordingRegistry.shared.unavailableReason(for: model) ?? MenuReasons.busy
-        case "Keep the Last 30 Seconds of This Stream": return model.url?.isFileURL == false ? MenuReasons.busy : notAStream
+        case "Keep the Last 30 Seconds of This Stream": return model.fromSourceReason ?? (model.url?.isFileURL == false ? MenuReasons.busy : notAStream)
         case "Record from 30 Seconds Ago": return keepFirst
         case "Previous Chapter", "Next Chapter": return model.chapters.isEmpty ? MenuReasons.noChapters : MenuReasons.busy
         case "Play Next", "Add to Queue": return model.queueUnavailableReason ?? MenuReasons.busy
         case "Clear": return model.playlist.count < 2 ? MenuReasons.noPlaylist : MenuReasons.busy
         case "Find Next", "Find Previous": return model.transcript.matches.isEmpty ? searchFirst : MenuReasons.busy
-        case "Extract Audio…": return model.audioTracks.isEmpty ? noSound : MenuReasons.busy
+        case "Export Clip…": return model.fromSourceReason
+        case "Extract Audio…": return model.fromSourceReason ?? (model.audioTracks.isEmpty ? noSound : MenuReasons.busy)
         case "Animated GIF…": return model.gifExportReason ?? MenuReasons.busy
         case "Convert Playlist…": return model.playlist.items.filter(\.isFileURL).count < 2 ? shortPlaylist : MenuReasons.busy
         default: return nil
@@ -125,7 +132,7 @@ enum MenuToolTips {
 
     private static let known: Set<String> = AirPlayMenuReasons.known.union([MenuReasons.noVideo, MenuReasons.noBookmarks, MenuReasons.noBookmarkHere, MenuReasons.noLoop, MenuReasons.busy,
                                              "Bookmarks need a file on this Mac or a web address", "Getting ready…", noBackgroundRecording, nothingRecorded, notAStream, keepFirst,
-                                             searchFirst, noSound, shortPlaylist, MenuReasons.noChapters, MenuReasons.noPlaylist])
+                                             searchFirst, noSound, shortPlaylist, MenuReasons.noChapters, MenuReasons.noPlaylist, MenuReasons.fromPlex])
 
     /// Walks the submenus of `menu`: a disabled command gets its reason, one that is enabled again loses a reason this file set.
     static func apply(to menu: NSMenu?, model: PlayerModel?) {

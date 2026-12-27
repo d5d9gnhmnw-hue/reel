@@ -272,7 +272,7 @@ extension PlayerModel {
 
     /// Subtitles ▸ Save Generated Subtitles As…: writes .srt or .vtt where the viewer picks (the name's ending decides).
     func saveGeneratedSubtitlesAs() {
-        guard canSaveGeneratedSubtitles, let name = url?.deletingPathExtension().lastPathComponent else { return }
+        guard canSaveGeneratedSubtitles, let name = url?.fileStem else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = ["vtt", "srt"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsOtherFileTypes = false

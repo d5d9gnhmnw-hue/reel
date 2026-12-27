@@ -387,7 +387,7 @@ final class ExternalControl {
     /// What an outside caller sees as the title: a file's or live source's own title; for a network stream the station title the stream announced, else only
     /// the host. The address itself (path, login, token) is never part of it.
     static func displayTitle(url: URL?, title: String, isLive: Bool) -> String {
-        guard !isLive, let url, !url.isFileURL else { return title }
+        guard !isLive, let url, !url.isFileURL, !url.isSourceItem else { return title }
         return PlayerModel.streamTitle(for: url) ?? url.host ?? "Network stream"
     }
 

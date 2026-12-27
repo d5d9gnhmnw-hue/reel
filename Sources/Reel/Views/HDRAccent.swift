@@ -272,7 +272,7 @@ final class HDRDisplayWatcher {
     /// The same for people: on a simulated display what it is said to give.
     private(set) var givenNow = 1.0
     /// The system does not always announce a change of the live headroom, so it is also read once a second, but only while
-    /// the window can be seen: a minimized, hidden, covered or closed window has nothing to redraw.
+    /// the window can be seen and the setting is not Off: a minimized, hidden, covered or closed window has nothing to redraw, and neither has one at normal white.
     @ObservationIgnored private var poll: Timer?
     @ObservationIgnored private let pollInterval: TimeInterval
     /// How many times the timer has fired (tests prove the pause with it).
@@ -289,6 +289,8 @@ final class HDRDisplayWatcher {
         return !window.isMiniaturized && !NSApp.isHidden && window.isVisible && (window.occlusionState.contains(.visible) || !seenOnScreen)
     }
     @ObservationIgnored private var windowClosed = false
+    /// The setting is Off: nothing on this window follows the display, so nothing reads it once a second.
+    @ObservationIgnored private var isSettingOff = false
     var isPolling: Bool { poll != nil }
     @ObservationIgnored private(set) weak var window: NSWindow?
     @ObservationIgnored private var tokens: [NSObjectProtocol] = []
@@ -316,7 +318,7 @@ final class HDRDisplayWatcher {
     /// How long the display has to answer. Shortened in tests.
     static var checkDelay: TimeInterval = 2
 
-    /// Watchers alive now (each polls once a second); tests check that closing a window ends its watcher.
+    /// Watchers alive now (each polls once a second while its setting is on); tests check that closing a window ends its watcher.
     nonisolated(unsafe) static var liveCount = 0
     private struct Entry { weak var watcher: HDRDisplayWatcher? }
     private static var entries: [Entry] = []
@@ -387,7 +389,7 @@ final class HDRDisplayWatcher {
     func updatePolling() {
         // A closed window that was brought back is open again.
         if windowClosed, poll == nil, let window, window.isVisible, window.occlusionState.contains(.visible) { windowClosed = false }
-        let live = !windowClosed && window.map(isWindowLive) == true
+        let live = !isSettingOff && !windowClosed && window.map(isWindowLive) == true
         if live, poll == nil {
             let timer = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.pollTicks += 1; self?.refresh() }
@@ -428,6 +430,13 @@ final class HDRDisplayWatcher {
     }
 
     // MARK: The request
+
+    /// The window's setting, with every change of it.
+    func follow(_ strength: InterfaceHDRStrength) {
+        guard isSettingOff != (strength == .off) else { return }
+        isSettingOff = strength == .off
+        updatePolling()
+    }
 
     /// The setting or the display says what the window should ask for (nil: nothing). Called with every change, also before the window is known.
     func want(_ peak: Double?) {
@@ -508,6 +517,7 @@ private struct HDRRequestHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> HDRRequestView {
         let view = HDRRequestView()
+        watcher.follow(strength)
         watcher.want(peak)
         watcher.request = view
         watcher.title.show(hdr)
@@ -515,6 +525,7 @@ private struct HDRRequestHost: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: HDRRequestView, context: Context) {
+        watcher.follow(strength)
         watcher.want(peak)
         watcher.title.show(hdr)
     }

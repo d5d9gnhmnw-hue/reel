@@ -50,7 +50,7 @@ struct MediaInfo: Equatable {
         return v.isRotatedSideways ? CGSize(width: size.height, height: size.width) : size
     }
 
-    var displayTitle: String { title ?? url.deletingPathExtension().lastPathComponent }
+    var displayTitle: String { title ?? url.shownStem }
 }
 
 struct StreamInfo: Equatable, Identifiable {

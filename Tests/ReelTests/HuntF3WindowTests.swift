@@ -16,6 +16,7 @@ final class HuntF3HDRWindowTests: XCTestCase {
         let exempt = [
             "PlayerWindowController.swift": "PlayerRootView applies it",
             "HDRWindowTitle.swift": "it is part of reelHDREnvironment(): the title gets the brightness of its window (HuntHDR1TitleTests measures it)",
+            "PlexWallGrid.swift": "its play button and panel get the brightness of the page they lie on (PlexWallPictureTests measures it)",
         ]
         var checked = 0
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }

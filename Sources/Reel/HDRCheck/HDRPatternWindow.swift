@@ -44,7 +44,7 @@ extension HDRReportInput {
         let playing = [manager.current].compactMap { $0 } + manager.controllers.map(\.model)
         if let player = playing.first(where: { $0.hasMedia && $0.engine != nil }), let engine = player.engine {
             let hdr = engine.hdrStatus
-            let entry = LastPlayedVideo.entry(fileName: player.url?.lastPathComponent ?? "unknown", engine: engine.kind, hdr: hdr)
+            let entry = LastPlayedVideo.entry(fileName: player.url?.shownName ?? "unknown", engine: engine.kind, hdr: hdr)
             input.video = Video(fileName: entry.fileName, engine: entry.engine, hdrFormat: entry.hdrFormat,
                                 dynamicRange: entry.dynamicRange, dynamicHDR: entry.dynamicHDR)
         } else if let last = LastPlayedVideo.latest {

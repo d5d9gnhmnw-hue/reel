@@ -276,7 +276,7 @@ final class WindowManager {
     /// holds nothing Reel can use (which makes the window refuse it).
     nonisolated static func dropPlan(for urls: [URL], windowHasMedia: Bool) -> (media: [URL], subtitles: [URL], fromFolder: Bool)? {
         let mixed = foldersWithFiles(urls)
-        var media = mixed?.media ?? urls.filter { (MediaTypes.isMedia($0) || DiscDetector.detect($0) != nil || OpticalMedia.detect($0) != nil) && isPlayableCandidate($0) }
+        var media = mixed?.media ?? urls.filter { SourceItems.provider(for: $0) != nil || (MediaTypes.isMedia($0) || DiscDetector.detect($0) != nil || OpticalMedia.detect($0) != nil) && isPlayableCandidate($0) }
         var fromFolder = mixed?.fromFolder ?? false
         if media.isEmpty { media = filesInFolders(urls); fromFolder = !media.isEmpty }
         // Like File ▸ Open: a plain file with an odd or missing extension counts when nothing recognizable came with it. Over something that
@@ -451,7 +451,7 @@ final class WindowManager {
     }
 
     func openEmptyWindowIfNeeded() {
-        if controllers.isEmpty { newWindow() }
+        if controllers.isEmpty, !(PlexFeature.isShown && PlexHouse.shared.hasWindow) { newWindow() }
     }
 
     /// Replaced in tests, where there is no updater.

@@ -37,7 +37,8 @@ extension PlayerModel {
     /// the same series name as the file the choices were made on (both with an episode or part number); otherwise only the audio and subtitle
     /// language choices. A film and its extras share a folder, not timing or picture size.
     static func carriedChoices(_ entry: SeriesChoices, for url: URL, asNext: Bool) -> SeriesChoices {
-        if asNext { return entry }
+        // (The key of a title stands for one show, not for a folder that may hold several.)
+        if asNext || url.isSourceItem { return entry }
         if let wanted = entry.series, wanted == SeriesFolderKey.seriesCode(for: url) { return entry }
         return entry.languageLevelOnly
     }
@@ -55,7 +56,7 @@ extension PlayerModel {
 
     /// Writes one change to the folder's entry (a file or its folder that is not a local file has none).
     func recordSeries(_ change: (inout SeriesChoices) -> Void) {
-        guard seriesActive, let url, url.isFileURL else { return }
+        guard seriesActive, let url, url.isFileURL || url.isSourceItem else { return }
         preferences.updateSeriesChoices(for: url, change)
     }
 

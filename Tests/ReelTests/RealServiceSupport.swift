@@ -4,6 +4,10 @@ import XCTest
 /// The real Translation and Speech services, behind the same limits the app uses but tighter, so a service that stops answering is a named
 /// failure within seconds and never a hang (the 0.1.40 ship sat 49 minutes in one such call).
 enum RealServices {
+    /// The test that runs now ("Class/test"). At the end of a skip's reason it asks tools/again-alone.sh for one more try, when no other test is running.
+    nonisolated(unsafe) static var running: String?
+    static var onceMore: String { running.map { " [once more alone: \($0)]" } ?? "" }
+
     static func translator() -> GuardedSubtitleTranslator {
         GuardedSubtitleTranslator(SystemSubtitleTranslator(), limits: .init(listing: 20, status: 20, batch: 60))
     }
@@ -36,7 +40,7 @@ enum RealServices {
     /// and never a hang. The tests that are about the stall limits themselves (StallGuardTests) still fail on a stall.
     static func skipIfStalled(_ translator: GuardedSubtitleTranslator) throws {
         let stalls = translator.stalls.all
-        if !stalls.isEmpty { throw reelSkip("the system translation service did not answer in time (busy with other work): \(stalls.joined(separator: "; "))") }
+        if !stalls.isEmpty { throw reelSkip("the system translation service did not answer in time (busy with other work): \(stalls.joined(separator: "; "))\(onceMore)") }
     }
 
     /// `value(of:within:)` where the service not answering skips the test instead of failing it, whether it shows as the wait running out or as
@@ -46,7 +50,7 @@ enum RealServices {
             return try await value(of: task, within: seconds, name)
         } catch let stall as StallFailure {
             try skipIfStalled(translator)
-            throw reelSkip("the system translation service did not answer in time (busy with other work): \(stall.description)")
+            throw reelSkip("the system translation service did not answer in time (busy with other work): \(stall.description)\(onceMore)")
         } catch {
             try skipIfStalled(translator)
             throw error
@@ -80,6 +84,9 @@ class RealServiceTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         try super.setUpWithError()
+        // "-[ReelTests.Class test]"
+        let words = name.split { !($0.isLetter || $0.isNumber || $0 == "_") }
+        RealServices.running = words.count == 3 ? "\(words[1])/\(words[2])" : nil
         let path = (NSTemporaryDirectory() as NSString).appendingPathComponent("reel-real-services.lock")
         lockDescriptor = open(path, O_CREAT | O_RDWR, 0o600)
         guard lockDescriptor >= 0 else { return }
@@ -91,6 +98,7 @@ class RealServiceTestCase: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        RealServices.running = nil
         if lockDescriptor >= 0 { flock(lockDescriptor, LOCK_UN); close(lockDescriptor); lockDescriptor = -1 }
         try super.tearDownWithError()
     }

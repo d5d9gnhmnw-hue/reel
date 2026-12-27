@@ -94,9 +94,20 @@ enum NetworkSource {
         return .refused("\(scheme):// is not on Reel's list of network protocols")
     }
 
+    /// A title of a source (`reelplex://`) is a web address in disguise. Without `crypto` and `data`: it is one file, never a list of parts.
+    private static let sourceItem = Entry(id: "web", label: PlexFeature.shortName, schemes: Array(SourceItems.schemes), whitelist: "http,https,tls,tcp", needs: ["http", "tcp"],
+                                          reason: "A film on a server the person signed in to")
+
+    /// For the one who opens an address (the Demuxer): a title counts as a web address while its source can open it. Everything that takes an address from
+    /// outside (a link, a playlist file, the clipboard, the command line) asks `decision(for:)`, which goes on refusing it.
+    static func decisionToOpen(_ url: URL) -> Decision {
+        guard url.isSourceItem else { return decision(for: url) }
+        return SourceItems.openable(url) == nil ? .refused("This title is not available right now") : .allowed(sourceItem)
+    }
+
     /// The protocol list for libavformat; empty when the address is not allowed.
     static func whitelist(for url: URL) -> String {
-        if case .allowed(let entry) = decision(for: url) { return entry.whitelist }
+        if case .allowed(let entry) = decisionToOpen(url) { return entry.whitelist }
         return ""
     }
 
@@ -161,10 +172,16 @@ enum NetworkSource {
     private static let queryPairInText = try! NSRegularExpression(pattern: ##"([?&;])([^=&;\s'"#?]+)=([^&;\s'"#]*)"##)
 
     /// Request and response headers FFmpeg writes at Debug level.
-    private static let headerInText = try! NSRegularExpression(pattern: #"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)(\s*:[ \t]*)[^\r\n]+"#)
+    private static let headerInText = try! NSRegularExpression(pattern: #"(?i)\b((?:proxy-)?authorization|(?:set-)?cookie|x-plex-token)(\s*:[ \t]*)[^\r\n]+"#)
+    /// Tokens in the answers of plex.tv and of a server, JSON and XML: `"authToken":"…"`, `accessToken="…"`.
+    private static let tokenInText = try! NSRegularExpression(pattern: #"(?i)\b(authToken|auth_token|accessToken|authenticationToken|X-Plex-Token)(["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'?|[^\s,;&<>}"']+)"#)
+    /// The name in the certificate of such a server holds its address, at home or in public.
+    private static let plexHostInText = try! NSRegularExpression(pattern: #"(?i)(?:[a-z0-9-]+\.)*plex\.direct(?::\d+)?"#)
 
     static func mayHoldSecrets(_ text: String) -> Bool {
         text.contains("://") || text.contains("?") || text.range(of: "%3A%2F%2F", options: .caseInsensitive) != nil || text.range(of: "authorization", options: .caseInsensitive) != nil || text.range(of: "cookie", options: .caseInsensitive) != nil
+            || text.range(of: "token", options: .caseInsensitive) != nil || text.range(of: "plex.direct", options: .caseInsensitive) != nil
+            || SourceItems.mayNameAServer(text)
     }
 
     /// A line of text (an FFmpeg message, an error) with any login or secret query value in an address blanked.
@@ -179,6 +196,15 @@ enum NetworkSource {
                 out.replaceSubrange(valueRange, with: "hidden")
             }
         }
+        if out.range(of: "token", options: .caseInsensitive) != nil {
+            out = PlexRedaction.blank(out)   // JSON inside JSON, printed headers, XML, URLQueryItem
+            out = tokenInText.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "$1$2hidden")
+        }
+        if out.range(of: "plex.direct", options: .caseInsensitive) != nil {
+            out = plexHostInText.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: "a \(PlexFeature.shortName) server")
+        }
+        // A server reached by its number or under a name of its owner's own: known only because a title was opened there.
+        out = SourceItems.withoutServers(out, words: "a \(PlexFeature.shortName) server")
         return out
     }
 
@@ -203,6 +229,8 @@ enum NetworkSource {
 
     /// The address FFmpeg opens: the clean address with the stored login put back, UDP buffers added.
     static func address(for url: URL, vault: CredentialVault = .shared, mode: NetworkCacheMode = NetworkSettings.shared.cacheMode) -> String {
+        // The one place where a title becomes its real address for FFmpeg.
+        if let open = SourceItems.openable(url) { return open.url.absoluteString }
         var result = url
         if credentials(in: url) == nil, !url.isFileURL, let login = vault.credentials(for: url),
            var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {

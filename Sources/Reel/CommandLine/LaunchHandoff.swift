@@ -16,11 +16,11 @@ import Foundation
 enum LaunchHandoff {
     static let defaultChannel = "main"
 
-    static func requestName(_ channel: String) -> Notification.Name { Notification.Name("local.reel.launch.request." + channel) }
-    static func acknowledgementName(_ channel: String) -> Notification.Name { Notification.Name("local.reel.launch.ack." + channel) }
+    static func requestName(_ channel: String) -> Notification.Name { Notification.Name(TrialCopy.identifier("local.reel.launch.request") + "." + channel) }
+    static func acknowledgementName(_ channel: String) -> Notification.Name { Notification.Name(TrialCopy.identifier("local.reel.launch.ack") + "." + channel) }
 
     static var defaultDirectory: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("ReelLaunch-\(getuid())", isDirectory: true)
+        FileManager.default.temporaryDirectory.appendingPathComponent(TrialCopy.name("ReelLaunch") + "-\(getuid())", isDirectory: true)
     }
 
     /// A list of 100,000 paths from standard input is a request of several megabytes; one megabyte made the running copy refuse it, and the sender then started a second app.

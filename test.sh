@@ -81,6 +81,12 @@ B="$(count encoding)"
 if [ "$RC" -eq 0 ] && [ $# -eq 0 ]; then
   if [ "${A:-0}" -eq 0 ] || [ "${B:-0}" -eq 0 ]; then echo "error: one part of the run had no tests" >&2; exit 1; fi
 fi
+# A test that skipped because a service of macOS was busy gets its turn when nothing runs beside it.
+if [ "$RC" -eq 0 ]; then
+  start again tools/again-alone.sh "$REEL_SKIP_LOG" swift test --ignore-lock --skip-build --filter
+  wait "$LAST" || true
+  CHILDREN=""
+fi
 # The same question a ship asks (tools/check-skips.sh), said after a full run so that it is not first heard then. Here it stops nothing.
 if [ "$RC" -eq 0 ] && [ $# -eq 0 ] && [ -f tools/ship.sh ]; then
   tools/check-skips.sh "$REEL_SKIP_LOG" || echo "warning: a ship would stop at these skips" >&2

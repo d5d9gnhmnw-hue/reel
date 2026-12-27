@@ -252,7 +252,7 @@ enum MediaInfoText {
             out.append("")
         }
         section("File", [
-            ("Name", info.url.isFileURL ? info.url.lastPathComponent : NetworkSource.redacted(info.url)),
+            ("Name", info.url.isFileURL || info.url.isSourceItem ? info.url.shownName : NetworkSource.redacted(info.url)),
             ("Container", info.containerLongName.isEmpty ? info.container : "\(info.containerLongName) (\(info.container))"),
             ("Duration", TimeFormatting.duration(info.duration)),
             ("Bit rate", TimeFormatting.bitRate(info.bitRate)),

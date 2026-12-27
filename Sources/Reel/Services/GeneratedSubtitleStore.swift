@@ -25,7 +25,7 @@ final class GeneratedSubtitleStore: @unchecked Sendable {
     /// The folder the real app uses.
     static var defaultDirectory: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Reel", isDirectory: true).appendingPathComponent("Generated Subtitles", isDirectory: true)
+            .appendingPathComponent(TrialCopy.name("Reel"), isDirectory: true).appendingPathComponent("Generated Subtitles", isDirectory: true)
     }
 
     /// The store the app uses: on disk normally, in memory while a test or a debug flag runs.

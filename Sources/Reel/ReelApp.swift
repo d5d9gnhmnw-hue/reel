@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MenuToolTips.install()
         ShortcutApplier.shared.install()
         NSApp.servicesProvider = ReelServices.shared
+        if PlexFeature.isShown { PlexHouse.shared.launched() }
         DispatchQueue.main.async {
             if !self.openedFilesAtLaunch { WindowManager.shared.openEmptyWindowIfNeeded() }
         }

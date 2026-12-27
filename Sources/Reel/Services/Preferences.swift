@@ -177,6 +177,8 @@ final class Preferences {
     // MARK: Resume positions (last 200 files)
 
     func savedPosition(for url: URL) -> Double? {
+        // (Only for lists that show a place. Where a film starts comes from the source once it is prepared, see `readFile`.)
+        if let source = SourceItems.provider(for: url) { return source.resumePlace(url) }
         // One entry looked up in place: converting the whole table of 200 positions for each ask made a long playlist's rows slow to draw.
         guard let table = defaults.object(forKey: "positions") as? NSDictionary,
               let seconds = table[NetworkSource.storageKey(url)] as? Double, seconds.isFinite, seconds > 0 else { return nil }
@@ -221,6 +223,7 @@ final class Preferences {
 
     /// `duration` (when the caller knows it) is kept beside the position so the welcome screen can say how much is left without opening the file.
     func savePosition(_ seconds: Double?, for url: URL, duration: Double? = nil) {
+        guard !url.isSourceItem else { return }   // the source keeps its places; there are no two truths
         let key = NetworkSource.storageKey(url)
         var all = positions
         let had = all[key] != nil
@@ -248,6 +251,23 @@ final class Preferences {
         defaults.set(lengths, forKey: "positionDurations")
         keepFileFacts(for: key)
         if url.isFileURL, had, all[key] == nil { settle(key) }   // (a song has none: 500 of them would push the films out of the list)
+    }
+
+    /// Forgets everything kept under the addresses that begin with `prefix` (places, track choices, series): when someone signs out of a source.
+    func forgetEntries(prefix: String) {
+        guard !prefix.isEmpty else { return }
+        for table in ["positions", "positionDurations", "continueWatchingHidden", "trackChoices", "seriesChoices"] {
+            guard let all = defaults.dictionary(forKey: table), all.keys.contains(where: { $0.hasPrefix(prefix) }) else { continue }
+            defaults.set(all.filter { !$0.key.hasPrefix(prefix) }, forKey: table)
+        }
+        for list in ["positionsOrder", "trackChoicesOrder", "seriesChoicesOrder", "settledPlaces"] {
+            guard let all = defaults.stringArray(forKey: list), all.contains(where: { $0.hasPrefix(prefix) }) else { continue }
+            defaults.set(all.filter { !$0.hasPrefix(prefix) }, forKey: list)
+        }
+        ProjectionMemory.forgetEntries(prefix: prefix)
+        openedFiles = openedFiles.filter { !$0.key.hasPrefix(prefix) }
+        let facts = fileFacts
+        if facts.keys.contains(where: { $0.hasPrefix(prefix) }) { setFileFacts(facts.filter { !$0.key.hasPrefix(prefix) }) }
     }
 
     /// Marked by hand: a place that these files (by path) would take over from another entry goes too, and none comes back when they are opened.

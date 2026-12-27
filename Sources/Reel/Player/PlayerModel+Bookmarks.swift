@@ -201,7 +201,7 @@ extension PlayerModel {
 
     /// Playback ▸ Bookmarks ▸ Export Bookmarks…: a chapters-style text file, or CSV when the name ends in .csv.
     func exportBookmarks() {
-        guard !bookmarks.isEmpty, let name = url?.deletingPathExtension().lastPathComponent else { return }
+        guard !bookmarks.isEmpty, let name = url?.fileStem else { return }
         let list = bookmarks
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType.plainText, UTType.commaSeparatedText]

@@ -41,6 +41,8 @@ struct NetworkPlayback {
     var isOver = false
     /// Why FFmpeg could not read what this open got, while the system player has its turn.
     var openFailure: Error?
+    /// What the source of a title said last about a failure, in words for people: its card shows them as they are.
+    var sourceWords: String?
     /// What an ended broadcast's address has just answered, open already.
     var answer: (demuxer: Demuxer, info: MediaInfo)?
 }
@@ -154,10 +156,16 @@ extension PlayerModel {
     /// A failed open. True when this handled it (a login prompt, a plain message, or another try).
     func networkOpenFailed(_ error: Error, url: URL) -> Bool {
         guard !url.isFileURL else { return false }
+        if answeredBySource(error) { return true }
         let code = (error as? FFmpegError)?.code ?? 0
         if code == NetworkError.unauthorized {
             askForLogin(url: url)
             return true
+        }
+        let isListedTitle = url.isSourceItem && openStep != 0
+        if isListedTitle, let isLeftOut = isLeftOutOfList(error) {
+            if !isLeftOut { failLoad(error.localizedDescription) }
+            return !isLeftOut
         }
         // An address the viewer chose fails at once; the next one of a list is asked twice more.
         if networkPlayback.attempts > 0 || openStep != 0 && NetworkError.isRefusal(code), scheduleReconnect(code: code, reason: error.localizedDescription) { return true }
@@ -165,8 +173,25 @@ extension PlayerModel {
             giveUp(text, code: code)
             return true
         }
+        // No answer, and the next title is on the same server: the list stays here, as it does for web addresses. (Those come to the reconnect through the try with the
+        // system player, which a title does not get.)
+        if isListedTitle, !Self.isContentFailure(error) {
+            if !scheduleReconnect(code: -5, reason: error.localizedDescription) { failLoad(error.localizedDescription) }
+            return true
+        }
         networkPlayback.openFailure = error
         return false
+    }
+
+    /// The source of a title says first what its error means. False: Reel deals with it as with that of any address (also when trying again is switched off).
+    private func answeredBySource(_ error: Error) -> Bool {
+        guard let sourceProvider, let url else { return false }
+        networkPlayback.sourceWords = (error as? PlexError)?.sentence
+        switch sourceProvider.answer(to: error, of: url, in: self) {
+        case .card: failLoad(sourceProvider.card(url)?.text ?? error.localizedDescription); return true
+        case .tryAgain: return scheduleReconnect(code: -5, reason: error.localizedDescription)
+        case .ordinary: return false
+        }
     }
 
     /// The server's answer is final. One reached by Next or by the list moving on is skipped, like a file that does not open. Busy, or a page in place of the
@@ -179,6 +204,7 @@ extension PlayerModel {
     /// A stream that started and then failed. True when a reconnect was scheduled.
     func networkPlaybackFailed(_ error: Error) -> Bool {
         guard isNetworkSource, let url else { return false }
+        if answeredBySource(error) { return true }
         // The server did answer, and neither engine can make anything of it (a sign-in page, an empty file): waiting changes nothing.
         if !networkPlayback.hasPlayed, let first = networkPlayback.openFailure as? FFmpegError, first.code == NetworkError.invalidData || first.code == NetworkError.demuxerNotFound {
             giveUp(first.localizedDescription, code: first.code)
@@ -225,8 +251,10 @@ extension PlayerModel {
             self.pendingInterrupt?.cancel()
             self.pendingInterrupt = interrupt   // closing the window and any other open end the question
             NetworkRetry.mark(url)
+            let source = self.sourceProvider
             let answer = await Task.detached(priority: .userInitiated) { () -> Result<(demuxer: Demuxer, info: MediaInfo)?, Error> in
-                Result {
+                if let source { do { try await source.prepare(url, again: true, interrupt: interrupt) } catch { return .failure(error) } }
+                return Result {
                     let opened = try MediaProbe.open(url, interrupt: interrupt, shift: shift)
                     if interrupt.isCancelled { throw FFmpegError(NetworkError.exit, "Called off") }   // nobody wants it: closed here, not on the main thread
                     if hadNoLength, opened.info.duration > 0 { return nil }   // it has an end now
@@ -379,6 +407,8 @@ extension PlayerModel {
     static var logins = CredentialVault.shared
 
     func askForLogin(url: URL) {
+        // (Its sign-in is another one, and a name typed here would go to nobody.)
+        if url.isSourceItem { failLoad("The server did not accept the sign-in"); return }
         // The open that just failed has asked the Keychain, in the background; what it got is in memory.
         let hadLogin = Self.logins.remembered(for: url) != nil
         let origin = NetworkSource.origin(of: url)
@@ -432,10 +462,12 @@ extension PlayerModel {
         // The system player keeps what it has read to itself: its clock tells.
         let stands = status == .ready && ((engine as? NativeEngine)?.secondsStanding() ?? 0) > 3
         if stalled || stands {
+            if !networkPlayback.stalled { noteSource(.buffering) }
             networkPlayback.stalled = true
             flash(symbol: "wifi.exclamationmark", text: "Waiting for the stream…", duration: 2, repeating: true)
         } else if networkPlayback.stalled {
             networkPlayback.stalled = false
+            if isPlaying { noteSource(.playing) }
             if hud?.symbol == "wifi.exclamationmark" { flash(symbol: "wifi", text: "Stream is back", duration: 1.2) }
         }
     }

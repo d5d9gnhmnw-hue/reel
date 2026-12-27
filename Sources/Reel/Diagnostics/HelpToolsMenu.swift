@@ -11,5 +11,6 @@ struct HelpToolsMenuItems: View {
         Button("Install Command Line Tool…") { CommandLineTool.show() }
             .disabled(!CommandLineTool.isAvailable)
             .help(MenuReasons.when(!CommandLineTool.isAvailable, CommandLineTool.reason))
+        if PlexFeature.isShown { PlexCheckMenuItem() }
     }
 }

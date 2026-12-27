@@ -25,9 +25,11 @@ final class ShortcutOverrides: @unchecked Sendable {
         yieldNewDefaults()
     }
 
-    /// The keys that commands got when the menus were rearranged. A viewer who already uses one of them for another command keeps theirs: the
-    /// command that was given the key has none until they choose one.
-    static let newDefaults: [(id: String, binding: ShortcutBinding)] = [
+    /// The keys that commands got when the menus were rearranged, and those of the commands that came with 2.0. A viewer who already uses one of them for
+    /// another command keeps theirs: the command that was given the key has none until they choose one.
+    static var newDefaults: [(id: String, binding: ShortcutBinding)] { PlexFeature.isShown ? rearranged + of20 : rearranged }
+
+    private static let rearranged: [(id: String, binding: ShortcutBinding)] = [
         ("View ▸ Show or Hide Playback Statistics", ShortcutBinding(key: "1", flags: [.command])),
         ("View ▸ Half Size", ShortcutBinding(key: "2", flags: [.command, .shift])),
         ("Subtitles ▸ Load Subtitle File…", ShortcutBinding(key: "l", flags: [.command, .option])),
@@ -35,6 +37,15 @@ final class ShortcutOverrides: @unchecked Sendable {
         ("Subtitles ▸ Smaller", ShortcutBinding(key: "-", flags: [.option])),
         ("Subtitles ▸ Default Size", ShortcutBinding(key: "0", flags: [.option])),
     ]
+
+    private static let of20: [(id: String, binding: ShortcutBinding)] = [
+        ("View ▸ \(MenuTitles.sidebar.stable)", ShortcutBinding(key: "s", flags: [.command, .control])),
+        ("\(PlexFeature.shortName) ▸ Load Again", ShortcutBinding(key: "r", flags: [.command])),
+        ("Window ▸ \(PlexFeature.name)", ShortcutBinding(key: "p", flags: [.command, .shift])),
+    ]
+
+    /// Whether `id` gives `binding` up as soon as another command is given it.
+    static func yields(_ id: String, _ binding: ShortcutBinding) -> Bool { newDefaults.contains { $0.id == id && $0.binding == binding } }
 
     private func yieldNewDefaults() {
         for new in Self.newDefaults where table[new.id] == nil {

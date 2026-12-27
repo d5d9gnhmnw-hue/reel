@@ -91,7 +91,7 @@ enum MediaInfoReport {
     static func json(info: MediaInfo, details: MediaDetails?, engine: String?, decoding: String?, hardware: Bool?, speed: String?) throws -> Data {
         var root: [String: Any] = [:]
         var file: [String: Any] = [
-            "name": info.url.isFileURL ? info.url.lastPathComponent : LogRedaction.redactAddressSecrets(info.url.absoluteString),
+            "name": info.url.isFileURL || info.url.isSourceItem ? info.url.shownName : LogRedaction.redactAddressSecrets(info.url.absoluteString),
             "container": info.container,
             "durationSeconds": info.duration,
             "bitRate": info.bitRate,

@@ -145,6 +145,8 @@ final class IntegrationLNTests: XCTestCase {
             "--design-d1-only", "--scene", "--small-parent", "--json",
             // Modifier of --menus: prints the separator lines too.
             "--separators",
+            // Modifiers of --plex-bench: how long it watches the idle window, and only the gate's scrolling, so many times.
+            "--idle", "--gate",
         ]
         let pattern = try NSRegularExpression(pattern: #"(firstIndex\(of: |contains\(|== )"(--[a-z0-9-]+)""#)
         let enumerator = FileManager.default.enumerator(at: HDRWholeInterfaceTests.sources, includingPropertiesForKeys: nil)

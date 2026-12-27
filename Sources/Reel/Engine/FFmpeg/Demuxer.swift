@@ -106,7 +106,7 @@ final class Demuxer {
         let isSDP = url.isFileURL && url.pathExtension.lowercased() == "sdp"
         var networkEntry: NetworkSource.Entry?
         if !url.isFileURL {
-            switch NetworkSource.decision(for: url) {
+            switch NetworkSource.decisionToOpen(url) {
             case .allowed(let entry): networkEntry = entry
             case .unavailable(let why), .refused(let why): throw FFmpegError(NetworkError.protocolNotFound, why)
             }
@@ -126,11 +126,11 @@ final class Demuxer {
         if let networkEntry {
             NetworkOptions.apply(to: &options, url: url, entry: networkEntry)
             let again = NetworkRetry.isRetrying(url)
-            let session = NetworkRegistry.shared.begin(url: url, protocolLabel: networkEntry.id == "web" ? NetworkSource.scheme(of: url).uppercased() : networkEntry.label,
+            let session = NetworkRegistry.shared.begin(url: url, protocolLabel: networkEntry.id == "web" ? NetworkSource.scheme(of: SourceItems.addressForSystem(url)).uppercased() : networkEntry.label,
                                                        mode: NetworkSettings.shared.cacheMode, keepCounts: again, registered: registered)
             network = session
             isRetry = again && registered
-            if networkEntry.id == "web" { pieces = PieceOpener(allocated, session: session, mode: session.cacheMode, isPlayer: registered, isRetry: again && registered) }
+            if networkEntry.id == "web" { pieces = PieceOpener(allocated, session: session, mode: session.cacheMode, isPlayer: registered, isRetry: again && registered, refusesParts: url.isSourceItem) }
         } else {
             network = nil
             av_dict_set(&options, "protocol_whitelist", isSDP ? Self.sdpProtocols : Self.localProtocols, 0)
@@ -154,9 +154,14 @@ final class Demuxer {
         av_dict_free(&options)
         _ = ReconnectLog.take()
         if openResult < 0 { releaseRepair() }
-        if openResult < 0, opener?.hasStopped == true { throw FFmpegError(Self.connectionGaveUp, "Could not open \(url.lastPathComponent)") }
-        try FFmpeg.check(openResult, "Could not open \(url.lastPathComponent)")
-        guard let opened = ctx else { releaseRepair(); throw FFmpegError(-1, "Could not open \(url.lastPathComponent)") }
+        if opener?.refusedParts == true {
+            if openResult >= 0 { avformat_close_input(&ctx) }
+            releaseRepair()
+            throw FFmpegError(NetworkError.protocolNotFound, "The server sent a list of parts in place of the film")
+        }
+        if openResult < 0, opener?.hasStopped == true { throw FFmpegError(Self.connectionGaveUp, "Could not open \(url.shownName)") }
+        try FFmpeg.check(openResult, "Could not open \(url.shownName)")
+        guard let opened = ctx else { releaseRepair(); throw FFmpegError(-1, "Could not open \(url.shownName)") }
         let infoResult = avformat_find_stream_info(opened, nil)
         // (Also when it opened: without its first pieces, or without its sound.)
         let isGone = opener?.hasStopped == true
@@ -164,7 +169,7 @@ final class Demuxer {
             var c: UnsafeMutablePointer<AVFormatContext>? = opened
             avformat_close_input(&c)
             releaseRepair()
-            throw FFmpegError(isGone ? Self.connectionGaveUp : infoResult, isGone ? "Could not open \(url.lastPathComponent)" : "Could not read stream information")
+            throw FFmpegError(isGone ? Self.connectionGaveUp : infoResult, isGone ? "Could not open \(url.shownName)" : "Could not read stream information")
         }
         self.repairedIO = repairedIO
         self.repairedHandle = repairedHandle
@@ -769,8 +774,8 @@ final class Demuxer {
         var ctx: UnsafeMutablePointer<AVFormatContext>? = allocated
         let result = avformat_open_input(&ctx, url.path, nil, &options)
         av_dict_free(&options)
-        try FFmpeg.check(result, "Could not open \(url.lastPathComponent) again")
-        guard let opened = ctx else { throw FFmpegError(-1, "Could not open \(url.lastPathComponent) again") }
+        try FFmpeg.check(result, "Could not open \(url.shownName) again")
+        guard let opened = ctx else { throw FFmpegError(-1, "Could not open \(url.shownName) again") }
         guard Int(opened.pointee.nb_streams) >= streamCount else {
             var c: UnsafeMutablePointer<AVFormatContext>? = opened
             avformat_close_input(&c)

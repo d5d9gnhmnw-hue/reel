@@ -27,6 +27,9 @@ private struct PlayerRootContent: View {
     @State private var skipPillSize = CGSize(width: 150, height: SkipMarkerPill.height)
     @Environment(\.reelA11y) private var a11y
 
+    /// The film comes from a source that has a picture of it (never a file or a web address).
+    private var opensTitle: Bool { model.url?.isSourceItem == true }
+
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -80,11 +83,11 @@ private struct PlayerRootContent: View {
                                         select: { model.hoverDiscButton($0) }, activate: { model.pressDiscButton($0) })
                             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     }
-                    if model.status == .loading { LoadingIndicator(model: model) }
-                } else if model.status == .loading {
+                    if model.status == .loading, !opensTitle { LoadingIndicator(model: model) }
+                } else if model.status == .loading, !opensTitle {
                     // Something is being opened (a slow address, the next file of a playlist): black and the spinner, not the welcome screen.
                     LoadingIndicator(model: model)
-                } else if model.status == .ready {
+                } else if model.status == .ready || model.status == .loading {
                     // Ready without an engine: the other engine is being made. The black behind stays.
                     Color.clear
                 } else {
@@ -92,8 +95,11 @@ private struct PlayerRootContent: View {
                         // The playlist panel takes the right side; the welcome content centers in what is left.
                         .padding(.trailing, model.showsSidePanel ? panelWidth(in: geometry.size) + 24 : 0)
                 }
+                if opensTitle, model.status == .loading { SourceOpening(model: model) }
                 if case .failed(let message) = model.status, let live = model.live {
                     LiveFailureCard(message: message, title: live.title, settingsKind: model.liveFailureSettingsKind)
+                } else if case .failed(let message) = model.status, let card = model.sourceCard(for: message) {
+                    SourceFailureCard(card: card) { model.retryFailedOpen() }
                 } else if case .failed(let message) = model.status {
                     let address = model.failedAddress
                     FailureCard(message: message, fileName: address?.lastPathComponent ?? "", fileURL: address, isRemote: address.map { !$0.isFileURL } ?? false,

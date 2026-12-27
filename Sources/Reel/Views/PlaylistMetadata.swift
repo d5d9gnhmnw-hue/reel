@@ -90,6 +90,22 @@ final class PlaylistMetadata {
         NotificationCenter.default.post(name: Self.titlesChanged, object: self)
     }
 
+    /// Somebody signed out of a source: nothing of its titles stays.
+    func forget(scheme: String) {
+        func isTheirs(_ url: URL) -> Bool { url.scheme?.lowercased() == scheme }
+        guard declared.keys.contains(where: isTheirs) || entries.keys.contains(where: isTheirs) || boxes.keys.contains(where: isTheirs) else { return }
+        declared = declared.filter { !isTheirs($0.key) }
+        entries = entries.filter { !isTheirs($0.key) }
+        // (A row that is still drawn keeps its box, with the name a title has that nobody knows.)
+        for (url, box) in boxes where isTheirs(url) { fill(box, for: url) }
+        boxes = boxes.filter { !isTheirs($0.key) }
+        epoch += 1
+        revision += 1
+        titlesRevision += 1
+        durationsVersion += 1
+        NotificationCenter.default.post(name: Self.titlesChanged, object: self)
+    }
+
     /// Entries found missing while stepping: they stay in the list, dimmed.
     func markMissing(_ urls: [URL]) {
         guard !urls.isEmpty else { return }

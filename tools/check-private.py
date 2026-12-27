@@ -3,7 +3,8 @@
 
   tools/check-private.py bundle APP     every file of a built app: the builder's home path and account name
   tools/check-private.py export DIR     a source export: the same, plus e-mail addresses, private keys, passwords,
-                                        access tokens, other people's home paths and files that must never go out
+                                        access tokens, sign-ins and names of media servers, other people's home paths
+                                        and files that must never go out
 
 With --names-warn (a build) the account name and full name only warn: either can be a plain word or a library author's
 name. A home path always fails.
@@ -49,6 +50,11 @@ TEXT_RULES = [
     ("private key", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE" + r" KEY( BLOCK)?-----")),
     ("access token", re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{32,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,})")),
     ("private session folder", re.compile("/private/tmp/" + "claude-")),
+    # A media server's sign-in: the field's name and a value with letters and digits (tests spell theirs STAND-IN-TOKEN-1), or a signed web token.
+    ("server sign-in", re.compile(r"(?i)(X-Plex-Token|auth_?token|access_?token)[^A-Za-z0-9\n]{1,6}(value:\s*[\"'])?(?!STAND-IN)(?=[a-z_-]*[0-9])(?=[0-9_-]*[a-z])[a-z0-9_-]{16,}")),
+    ("server sign-in", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.")),
+    # The name under which one person's server is reached. (0123456789abcdef twice is an invented one.)
+    ("server name", re.compile(r"(?i)\b(?!(0123456789abcdef){2})[0-9a-f]{32}\.plex\.direct")),
 ]
 # The update signing key as Sparkle writes it: 32 bytes in Base64. The public key has the same shape.
 UPDATE_KEY = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])")

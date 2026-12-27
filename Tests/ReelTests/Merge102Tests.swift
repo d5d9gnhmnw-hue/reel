@@ -118,7 +118,7 @@ final class Merge102Tests: XCTestCase {
         let engine = try XCTUnwrap(model.engine as? NativeEngine, "the native engine plays this")
         model.play()
         pump(5) { window.occlusionState.contains(.visible) }
-        try reelSkipUnless(window.occlusionState.contains(.visible), "the window server does not show windows here (locked screen?)")
+        try reelSkipUnless(window.occlusionState.contains(.visible), "the window server does not show windows here (locked screen?) [once more alone: Merge102Tests/testAWindowWhollyBehindAnotherIsNotReadFor]")
         model.showsStatistics = true
         pump { engine.frameMeter.isPolling && engine.frameMeter.counter.readout.frames > 0 }
         XCTAssertTrue(engine.frameMeter.isPolling)
@@ -126,7 +126,7 @@ final class Merge102Tests: XCTestCase {
         cover.setFrame(window.frame.insetBy(dx: -40, dy: -40), display: true)
         cover.orderFrontRegardless()
         pump(5) { !window.occlusionState.contains(.visible) }
-        try reelSkipUnless(!window.occlusionState.contains(.visible), "the window server did not report the window as covered")
+        try reelSkipUnless(!window.occlusionState.contains(.visible), "the window server did not report the window as covered [once more alone: Merge102Tests/testAWindowWhollyBehindAnotherIsNotReadFor]")
         pump(1) { false }
         let seen = engine.frameMeter.counter.readout.frames
         pump(1.5) { false }

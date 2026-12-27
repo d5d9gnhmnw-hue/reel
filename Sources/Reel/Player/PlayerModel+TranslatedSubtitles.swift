@@ -499,7 +499,7 @@ extension PlayerModel {
     // MARK: Saving and removing
 
     func saveTranslatedSubtitlesAs() {
-        guard canSaveTranslatedSubtitles, let track = translatedTrackSelected, let name = url?.deletingPathExtension().lastPathComponent else { return }
+        guard canSaveTranslatedSubtitles, let track = translatedTrackSelected, let name = url?.fileStem else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = ["srt", "vtt"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsOtherFileTypes = false

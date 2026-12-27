@@ -132,7 +132,17 @@ appex_loose_refs() {
     esac
   done
 }
-for NAME in ReelThumbnail ReelPreview; do
+# A trial copy has none, and nothing else that would take files, links or updates from the installed Reel.
+EXTENSIONS="ReelThumbnail ReelPreview"
+if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist" 2>/dev/null)" = "local.reel.app.trial" ]; then
+  EXTENSIONS=""
+  TAKES=""
+  [ -d "$APP/Contents/PlugIns" ] && TAKES="extensions"
+  [ -d "$FW" ] && TAKES="$TAKES updates"
+  for key in CFBundleDocumentTypes CFBundleURLTypes NSServices; do /usr/libexec/PlistBuddy -c "Print :$key" "$APP/Contents/Info.plist" >/dev/null 2>&1 && TAKES="$TAKES $key"; done
+  [ -z "$TAKES" ] && ok "trial copy: takes nothing from the installed Reel" || fail "the trial copy still has: $TAKES"
+fi
+for NAME in $EXTENSIONS; do
   X="$APP/Contents/PlugIns/$NAME.appex"
   if [ ! -d "$X" ]; then fail "$NAME.appex missing"; continue; fi
   XP="$X/Contents/Info.plist"

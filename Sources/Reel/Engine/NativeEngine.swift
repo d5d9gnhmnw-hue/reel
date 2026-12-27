@@ -64,7 +64,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         self.alwaysNative = alwaysNative
         self.url = url
         self.info = info
-        asset = AVURLAsset(url: url)
+        asset = AVURLAsset(url: SourceItems.addressForSystem(url), options: SourceItems.assetOptions(for: url))
         super.init()
         playerLayer.player = player
         playerLayer.videoGravity = .resizeAspect
@@ -73,7 +73,8 @@ final class NativeEngine: NSObject, PlaybackEngine {
         // SDR files are unaffected. See EDR.
         EDR.requestFullRange(on: playerLayer)
         player.preventsDisplaySleepDuringVideoPlayback = true
-        player.allowsExternalPlayback = true
+        // An Apple TV would fetch the film by itself, with the address and the access data in it.
+        player.allowsExternalPlayback = !url.isSourceItem
         player.appliesMediaSelectionCriteriaAutomatically = true
         chapters = info?.chapters ?? []
         EngineCensus.watch?(self, false)
@@ -83,7 +84,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
     /// (an AirPlay or other device chosen with the route picker), so the route does not fall back to the Mac's speakers at the join.
     func carryOutputRoute(from other: NativeEngine) {
         if let device = other.player.audioOutputDeviceUniqueID { player.audioOutputDeviceUniqueID = device }
-        player.allowsExternalPlayback = other.player.allowsExternalPlayback
+        player.allowsExternalPlayback = other.player.allowsExternalPlayback && !url.isSourceItem
     }
 
     var duration: Double { loadedDuration > 0 ? loadedDuration : (info?.duration ?? 0) }

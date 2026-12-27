@@ -38,6 +38,11 @@ enum ProjectionMemory {
         }
         defaults.set(all, forKey: key)
     }
+
+    static func forgetEntries(prefix: String) {
+        guard let all = defaults.dictionary(forKey: key), all.keys.contains(where: { $0.hasPrefix(prefix) }) else { return }
+        defaults.set(all.filter { !$0.key.hasPrefix(prefix) }, forKey: key)
+    }
 }
 
 /// Numbers the layer view keeps for the statistics panel and the benchmark.

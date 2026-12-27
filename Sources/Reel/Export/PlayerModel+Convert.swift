@@ -118,6 +118,7 @@ extension PlayerModel {
     /// File ▸ Convert…, Export Clip… and Extract Audio… for the open video.
     func showConvertSheet(_ mode: ConvertSheetModel.Mode) {
         guard let url else { ConvertSheetPresenter.present(mode: mode, source: nil); return }
+        guard fromSourceReason == nil else { return }
         // Only a sheet that really opens over this window turns its keys off (one open over another window is brought forward instead).
         if ConvertSheetPresenter.present(mode: mode, source: url, context: convertContext(mode: mode), over: windowController?.window, then: { [weak self] in
             self?.isPresentingSheet = false

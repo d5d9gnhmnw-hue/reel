@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-27
+
+- Added: Xelp Streaming. Sign in with your Plex account and play the films and shows of your own media server, or of a friend's, in a window made for the Mac.
+- Added: Every film is played as the original file, in HDR10 and Dolby Vision where it has them, and decoded by this Mac's hardware where it can. The server is never asked to convert.
+- Added: A library opens as a wall of posters in four sizes, sorted and narrowed the way you like. What you saw last time is there at once, also while the server sleeps.
+- Added: Watch opens with the film or episode you stopped last, so that Return goes on with it. Below it are the others you started and what is new since your last visit.
+- Added: A film's page says what the file is, what this Mac does with it, and lets you pick another version when your server has several.
+- Added: Press Space on a poster for a quick look, and use the arrow keys to go on to the next one.
+- Added: A show is one list of all its episodes, opened at the next one. Your choice of language and subtitles stays from one episode to the next.
+- Added: Films go on where you left them, on this Mac or on another device. What you watched while the server was away is passed on later.
+- Added: Chapters, Skip Intro, Skip Credits and subtitles come along from your library.
+- Added: Search answers with the first letter, also while the server sleeps, and then asks the server.
+- Added: Drag films and episodes from your server into a player window or its playlist.
+- Added: You sign in with your own web browser, so Reel never sees your password. The sign-in is kept in the Keychain, and signing out removes it.
+- Added: Reel finds your server by itself and prefers your home network. It connects without encryption only at home, and only after you allow it for that server.
+- Added: Once you have signed in, Check This Server in the Help menu tests the connection and gives you a text to send on, without names, titles, addresses or passwords.
+
 ## 1.1.1 — 2026-12-26
 
 - Fixed: When a drive or USB stick drops off for a moment, the film goes on by itself where it was once the drive is back. If that takes longer than a minute, or the headphones are unplugged or the sleep timer runs out meanwhile, it waits there without sound until you press Play.

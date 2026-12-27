@@ -84,10 +84,10 @@ final class ShortcutApplier {
             MainActor.assumeIsolated { self?.applyNow() }
         })
         let store = store
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             nonisolated(unsafe) let incoming = event
             var taken = false
-            MainActor.assumeIsolated { taken = Self.sendBareKeyToTextField(incoming, store: store) || Self.sendArrowPastTheMenu(incoming) }
+            MainActor.assumeIsolated { taken = Self.sendBareKeyToTextField(incoming, store: store) || Self.sendArrowPastTheMenu(incoming) || self?.sendKeyPastTheMenu(incoming) == true }
             // Key monitors run in no fixed order, and those after this one do not see a key that is taken here: the sleep timer counts every key.
             if taken { MainActor.assumeIsolated { SleepTimer.shared.noteInteraction() } }
             return taken ? nil : event
@@ -162,6 +162,31 @@ final class ShortcutApplier {
             guard event.keyCode == 125 || event.keyCode == 126, model.listPanel.listHasFocus || model.transcript.listHasFocus else { return false }
         }
         window.sendEvent(event)
+        return true
+    }
+
+    /// A window that says so (`WantsKeysBeforeMenu`) has its keys to itself, with its sheets and popovers: a letter jumps to a title there, and must not
+    /// mute, record or enlarge the film in another window. A key nobody uses goes on from the window to the menu bar by itself, so the menu bar has no such
+    /// keys for as long as the event is on its way. True when the window was given the key.
+    @MainActor
+    func sendKeyPastTheMenu(_ event: NSEvent) -> Bool {
+        guard let window = event.window, let owner = [window, window.sheetParent, window.parent].compactMap({ $0 as? any WantsKeysBeforeMenu }).first, owner.wantsBeforeMenu(event) else { return false }
+        let modifiers: NSEvent.ModifierFlags = [.command, .control, .option]
+        let bare = event.modifierFlags.isDisjoint(with: modifiers)
+        // (Also "[" where the keyboard has another key for it: without Command all of them step aside.)
+        let typed = Set([event.characters, event.charactersIgnoringModifiers].compactMap { $0?.lowercased() })
+        if !bare, window.performKeyEquivalent(with: event) { return true }
+        let before = applying
+        applying = true
+        var set: [(item: NSMenuItem, key: String)] = []
+        for item in ShortcutMenuWalker.leaves(of: root()).map(\.item) where !item.keyEquivalent.isEmpty && item.keyEquivalentModifierMask.isDisjoint(with: modifiers) == bare
+            && (bare || typed.contains(item.keyEquivalent.lowercased())) {
+            set.append((item, item.keyEquivalent))
+            item.keyEquivalent = ""
+        }
+        window.sendEvent(event)
+        for (item, key) in set where item.keyEquivalent.isEmpty { item.keyEquivalent = key }
+        applying = before
         return true
     }
 

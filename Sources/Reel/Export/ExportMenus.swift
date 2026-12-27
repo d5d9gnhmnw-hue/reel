@@ -11,20 +11,23 @@ struct ExportFileMenuItems: View {
 
     private var hasMedia: Bool { model?.hasMedia ?? false }
     private var keysFree: Bool { !(model?.isPresentingSheet ?? false) }
+    /// The film comes from a source that is played and not copied.
+    var sourceReason: String? { hasMedia ? model?.fromSourceReason : nil }
     private var gifReason: String? { model.map { $0.gifExportReason } ?? MenuReasons.noVideo }
 
     var body: some View {
         Button("Convert…") { open(.convert) }
             .keyboardShortcut("e", modifiers: [.command, .control])
-            .disabled(!keysFree)
+            .disabled(!keysFree || sourceReason != nil)
+            .help(sourceReason ?? "")
         Menu("Export") {
             Button("Export Clip…") { model?.showConvertSheet(.clip) }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(!hasMedia || !keysFree)
-                .help(MenuReasons.when(!hasMedia, MenuReasons.noVideo))
+                .disabled(!hasMedia || !keysFree || sourceReason != nil)
+                .help(sourceReason ?? MenuReasons.when(!hasMedia, MenuReasons.noVideo))
             Button("Extract Audio…") { model?.showConvertSheet(.extractAudio) }
-                .disabled(!hasMedia || !keysFree || (model?.audioTracks.isEmpty ?? true))
-                .help(MenuReasons.when(!hasMedia || (model?.audioTracks.isEmpty ?? true), hasMedia ? "This video has no sound" : MenuReasons.noVideo))
+                .disabled(!hasMedia || !keysFree || (model?.audioTracks.isEmpty ?? true) || sourceReason != nil)
+                .help(sourceReason ?? MenuReasons.when(!hasMedia || (model?.audioTracks.isEmpty ?? true), hasMedia ? "This video has no sound" : MenuReasons.noVideo))
             Button("Animated GIF…") { if let model { GifExportPresenter.present(model: model) } }
                 .disabled(gifReason != nil || !keysFree)
                 .help(gifReason ?? "")
@@ -96,7 +99,7 @@ struct RecordMenuItems: View {
 struct LastSecondsMenuItems: View {
     let model: PlayerModel?
     @Bindable private var background = BackgroundRecordings.shared
-    private var canKeep: Bool { model?.url.map { !$0.isFileURL } ?? false }
+    var canKeep: Bool { model?.url.map { !$0.isFileURL && !$0.isSourceItem } ?? false }
     private var keysFree: Bool { !(model?.isPresentingSheet ?? false) }
 
     var body: some View {
@@ -104,7 +107,7 @@ struct LastSecondsMenuItems: View {
             if background.isListening { background.stopAll() } else if let model, model.url != nil { Task { if let why = await background.keepLastSeconds(of: model) { background.tell("Cannot record", why) } } }
         }
         .disabled(!(background.isListening || canKeep) || !keysFree)
-        .help(background.isListening ? (background.listeningText ?? "") : MenuReasons.when(!canKeep, "Only a network stream can be kept this way"))
+        .help(background.isListening ? (background.listeningText ?? "") : model?.fromSourceReason ?? MenuReasons.when(!canKeep, "Only a network stream can be kept this way"))
         Button("Record from 30 Seconds Ago") { background.recordKept() }
             .disabled(!background.isListening || !keysFree)
             .help(MenuReasons.when(!background.isListening, "Choose Keep the Last 30 Seconds of This Stream first"))

@@ -47,6 +47,32 @@ final class HuntPUBPrivacyTests: HuntPUBCase {
         XCTAssertFalse(result.output.contains("tiger-lily"), result.output)
     }
 
+    /// 2.0 speaks to people's own servers: a sign-in or the name of a real server, pasted into a test or a note, must not go out. (Invented ones are said to be invented.)
+    func testAServersSignInAndItsNameAreRefusedAndInventedOnesPass() throws {
+        let token = "aB3" + "xYz_9Kq-LmN4pQ7r"
+        let web = "ey" + "JhbGciOiJFZERTQSJ9" + ".ey" + "JzdWIiOiIxMjM0NTYifQ" + ".c2lnbmF0dXJl"
+        let server = "1f2e3d4c5b6a79880f1e2d3c4b5a6978"
+        let cases = [
+            ("a.swift", "http://10.0.0.5:32400/library?X-Plex-" + "Token=\(token)&a=1", "server sign-in"),
+            ("b.swift", "URLQueryItem(name: \"X-Plex-" + "Token\", value: \"\(token)\")", "server sign-in"),
+            ("c.json", "{\"auth" + "Token\": \"\(token)\"}", "server sign-in"),
+            ("d.xml", "<Device access" + "Token=\"\(token)\"/>", "server sign-in"),
+            ("e.md", "it answered \(web)", "server sign-in"),
+            ("f.md", "https://192-0-2-4.\(server).plex" + ".direct:32400", "server name"),
+        ]
+        let folder = temp.appendingPathComponent("export")
+        for item in cases { try write(item.1, item.0, in: folder) }
+        try write("""
+        X-Plex-Token=STAND-IN-TOKEN-2 {"authToken": "STAND-IN-TOKEN-10000000"} X-Plex-Token=SECRETTOKEN "X-Plex-Token", "auth_token"
+        203-0-113-7.0123456789abcdef0123456789abcdef.plex.direct *.plex.direct accessToken|authenticationToken let authToken: String?
+        """, "invented.swift", in: folder)
+        let result = try scan("export", folder)
+        XCTAssertEqual(result.status, 1)
+        for item in cases { XCTAssertTrue(result.output.contains("\(item.0): \(item.2)"), "\(item.0) \(item.2)\n\(result.output)") }
+        XCTAssertFalse(result.output.contains("invented.swift"), result.output)
+        XCTAssertFalse(result.output.contains(token) || result.output.contains(server), "what was found is not printed: " + result.output)
+    }
+
     /// The real project, not a stand-in: whatever a test or a tool brings in must not stop a release on the day it is published.
     func testTheProjectItselfMayBePublished() throws {
         let result = try run(["python3", "-B", Self.root.appendingPathComponent("tools/export-source.py").path, temp.appendingPathComponent("source").path])

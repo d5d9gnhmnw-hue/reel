@@ -56,6 +56,7 @@ struct ReelCommands: Commands {
                 Button("Podcast Feed…") { PodcastWindow.show() }
                 Button("Browse Network…") { NetworkBrowserWindow.show() }
                     .keyboardShortcut("n", modifiers: [.command, .option])
+                if PlexFeature.isShown { PlexWindowMenuItem(title: PlexFeature.name + "…", hasShortcut: false) }
                 Button("Capture Device…") { manager.showCaptureSheet() }
                 let discs = RecentDiscsMenu.shared.entries
                 Menu("Recent Discs") {
@@ -235,9 +236,12 @@ struct ReelCommands: Commands {
             TextEncodingMenu(model: model)
         }
 
+        if PlexFeature.isShown { CommandMenu(PlexFeature.shortName) { PlexMenuItems() } }
+
         // Reel's own windows, where Mac apps list theirs: before Bring All to Front.
         CommandGroup(after: .windowSize) {
             LibraryMenuItem()
+            if PlexFeature.isShown { PlexWindowMenuItem() }
             ConversionsMenuItem()
         }
 
@@ -279,8 +283,9 @@ struct ReelCommands: Commands {
                 PictureInPictureMenuItem(model: model, keys: true)
             }
             Divider()
+            if PlexFeature.isShown { PlexSidebarMenuItem() }
             FullScreenMenuItem(model: model, keys: true)
-                .disabled(model == nil || !keysFree)
+                .disabled((model == nil && PlexHouse.inFront == nil) || !keysFree)
         }
     }
 }
@@ -439,10 +444,12 @@ struct StatisticsMenuItem: View {
     let keys: Bool
 
     var body: some View {
-        Button(MenuTitles.title(MenuTitles.statistics, isOn: model?.showsStatistics == true)) { model?.toggleStatistics() }
+        Button(MenuTitles.title(MenuTitles.statistics, isOn: PlexHouse.inFront?.showsStatistics ?? (model?.showsStatistics == true))) {
+            if let own = NSApp.keyWindow as? any ShowsOwnStatistics { own.showsStatistics.toggle() } else { model?.toggleStatistics() }
+        }
             .menuKey(keys, "1")
-            .disabled(model == nil)
-            .help(MenuReasons.when(model == nil, MenuReasons.noVideo))
+            .disabled(model == nil && PlexHouse.inFront == nil)
+            .help(MenuReasons.when(model == nil && PlexHouse.inFront == nil, MenuReasons.noVideo))
     }
 }
 
@@ -452,9 +459,12 @@ struct FullScreenMenuItem: View {
     let keys: Bool
 
     var body: some View {
-        Button(MenuTitles.title(MenuTitles.fullScreen, isOn: model?.isFullScreen == true)) { model?.windowController?.toggleFullScreen() }
+        let own = keys ? PlexHouse.inFront : nil
+        Button(MenuTitles.title(MenuTitles.fullScreen, isOn: own?.facts.isFullScreen ?? (model?.isFullScreen == true))) {
+            if let own { own.toggleFullScreen(nil) } else { model?.windowController?.toggleFullScreen() }
+        }
             .menuKey(keys, "f", [])
-            .help(MenuReasons.when(model == nil, MenuReasons.noVideo))
+            .help(MenuReasons.when(model == nil && own == nil, MenuReasons.noVideo))
     }
 }
 

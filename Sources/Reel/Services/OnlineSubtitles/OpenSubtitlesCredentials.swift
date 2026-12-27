@@ -14,7 +14,7 @@ protocol SecretStore: AnyObject {
 final class KeychainSecretStore: SecretStore {
     private let service: String
     private let items: KeychainItems
-    init(service: String = "local.reel.app.opensubtitles", items: KeychainItems = KeychainItems()) { self.service = service; self.items = items }
+    init(service: String = TrialCopy.identifier("local.reel.app.opensubtitles"), items: KeychainItems = KeychainItems()) { self.service = service; self.items = items }
 
     private func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]

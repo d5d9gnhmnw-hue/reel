@@ -51,6 +51,7 @@ final class BackgroundRecordings {
     /// Starts recording `requested`. Returns the reason it could not start (plain words), or nil when it is running.
     @discardableResult
     func start(_ requested: URL, preRoll: Double = 0, program: ShownProgram? = nil) async -> String? {
+        if requested.isSourceItem { return fail(MenuReasons.fromPlex + ".") }
         let url = NetworkLogin.adopt(requested)
         StreamHistory.shared.note(url)
         guard !url.isFileURL else { return fail("Only a network address can be recorded in the background. Use Playback ▸ Recording ▸ Start Recording for what is playing.") }

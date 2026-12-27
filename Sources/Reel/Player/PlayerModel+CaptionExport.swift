@@ -52,7 +52,7 @@ extension PlayerModel {
         let panel = NSSavePanel()
         panel.allowedContentTypes = ["vtt", "srt"].compactMap { UTType(filenameExtension: $0) }
         panel.allowsOtherFileTypes = false
-        panel.nameFieldStringValue = video.deletingPathExtension().lastPathComponent + ".vtt"
+        panel.nameFieldStringValue = video.fileStem + ".vtt"
         panel.message = "Choose where to save the captions. Use .srt or .vtt at the end of the name."
         isPresentingSheet = true
         panel.begin { [weak self] response in

@@ -263,7 +263,7 @@ final class LoudnessScanner {
         let demuxer = try Demuxer(url: url, interrupt: interrupt)
         let audio = demuxer.info.audioStreams
         guard let chosen = audio.first(where: { $0.index == streamIndex }) ?? audio.first(where: \.isDefault) ?? audio.first else {
-            throw FFmpegError(-1, "\(url.lastPathComponent) has no sound to measure")
+            throw FFmpegError(-1, "\(url.shownName) has no sound to measure")
         }
         self.demuxer = demuxer
         self.streamIndex = chosen.index

@@ -2,6 +2,7 @@
 # Build Reel.app from the Swift package, bundling the FFmpeg libraries.
 #   ./build-app.sh            → release build, Reel.app in this folder
 #   ./build-app.sh debug      → debug build
+#   REEL_TRIAL=1 ./build-app.sh → "Reel 2 Trial.app": stands beside the installed Reel and shares nothing with it (tools/trial-plist.sh)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -78,11 +79,13 @@ swift build -c "$CONFIG" ${MAPS[@]+"${MAPS[@]}"} -Xlinker -platform_version -Xli
 BIN="$(swift build -c "$CONFIG" --show-bin-path)/Reel"
 # REEL_APP_OUT=/some/Reel.app assembles the bundle somewhere else (checks that must not touch the project folder).
 APP="${REEL_APP_OUT:-Reel.app}"
+[ "${REEL_TRIAL:-}" = "1" ] && APP="${REEL_APP_OUT:-Reel 2 Trial.app}"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Frameworks"
 cp "$BIN" "$APP/Contents/MacOS/Reel"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+[ "${REEL_TRIAL:-}" = "1" ] && tools/trial-plist.sh "$APP/Contents/Info.plist"
 cp Resources/Reel.sdef "$APP/Contents/Resources/Reel.sdef"
 cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"
 cp Resources/PrivacyInfo.xcprivacy "$APP/Contents/Resources/PrivacyInfo.xcprivacy"
@@ -120,10 +123,11 @@ printf 'APPL????' > "$APP/Contents/PkgInfo"
 tools/bundle-dylibs.sh "$APP"
 
 # --- Quick Look extensions (thumbnails + preview for MKV, WebM, AVI, TS ...) → Contents/PlugIns ---
-tools/build-quicklook.sh "$APP" "$(dirname "$BIN")"
+# (Not in a trial: Finder's previews stay with the installed Reel, whose extensions have the same identifiers.)
+[ "${REEL_TRIAL:-}" = "1" ] || tools/build-quicklook.sh "$APP" "$(dirname "$BIN")"
 
 # --- Updates: Sparkle and its keys, only when Resources/updates.conf names a repository and a key ---
-tools/embed-sparkle.sh "$APP"
+[ "${REEL_TRIAL:-}" = "1" ] || tools/embed-sparkle.sh "$APP"
 
 # The licenses of everything bundled (Help > Acknowledgments). Fails for a library that the table does not name.
 tools/make-acknowledgments.py "$APP"
@@ -131,7 +135,7 @@ tools/make-acknowledgments.py "$APP"
 # The debug map in a linked program lists the object files by their full paths.
 if [ "$CONFIG" = "release" ]; then
   strip -S "$APP/Contents/MacOS/Reel" 2>/dev/null
-  for appex in "$APP"/Contents/PlugIns/*.appex; do strip -S "$appex/Contents/MacOS/$(basename "$appex" .appex)" 2>/dev/null; done
+  for appex in "$APP"/Contents/PlugIns/*.appex; do [ "${REEL_TRIAL:-}" = "1" ] && continue; strip -S "$appex/Contents/MacOS/$(basename "$appex" .appex)" 2>/dev/null; done
 fi
 
 # --- Signing -----------------------------------------------------------------
@@ -148,7 +152,7 @@ sign() {
   fi
 }
 for lib in "$APP"/Contents/Frameworks/*.dylib; do sign "$lib" 2>/dev/null; done
-for appex in "$APP"/Contents/PlugIns/*.appex; do sign --entitlements Resources/QuickLook/QuickLook.entitlements "$appex"; done
+for appex in "$APP"/Contents/PlugIns/*.appex; do [ "${REEL_TRIAL:-}" = "1" ] && continue; sign --entitlements Resources/QuickLook/QuickLook.entitlements "$appex"; done
 # Sparkle's helpers, inside out and without entitlements (never --deep), with the app's identity.
 FW="$APP/Contents/Frameworks/Sparkle.framework"
 if [ -d "$FW" ]; then
@@ -171,7 +175,7 @@ tools/check-bundle.sh "$APP" || { echo "error: bundle check failed" >&2; exit 1;
 
 # Register the document types with Launch Services.
 LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
-# A bundle built elsewhere (REEL_APP_OUT) is a check, not an install: it is not registered.
-[ -z "${REEL_APP_OUT:-}" ] && [ -x "$LSREG" ] && "$LSREG" -f "$PWD/$APP" >/dev/null 2>&1 || true
+# A bundle built elsewhere (REEL_APP_OUT) is a check, not an install: it is not registered. A trial has no document types.
+[ -z "${REEL_APP_OUT:-}${REEL_TRIAL:-}" ] && [ -x "$LSREG" ] && "$LSREG" -f "$PWD/$APP" >/dev/null 2>&1 || true
 case "$APP" in /*) BUILT="$APP" ;; *) BUILT="$PWD/$APP" ;; esac
 echo "Built $BUILT ($(du -sh "$APP" | cut -f1))"

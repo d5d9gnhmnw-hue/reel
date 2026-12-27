@@ -170,7 +170,7 @@ final class NowPlayingController {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: (model.isAudioOnly ? MPNowPlayingInfoMediaType.audio : .video).rawValue,
         ]
-        if let url = model.url { info[MPNowPlayingInfoPropertyAssetURL] = url }
+        if let url = model.url, !url.isSourceItem { info[MPNowPlayingInfoPropertyAssetURL] = url }
         if let index = model.currentChapterIndex, model.chapters.indices.contains(index) {
             info[MPMediaItemPropertyArtist] = model.chapters[index].displayTitle(index: index)
         }
@@ -181,6 +181,7 @@ final class NowPlayingController {
 
     /// One small frame from about a tenth into the file, made off the main thread (local video files only).
     private func loadArtworkIfNeeded(for model: PlayerModel) {
+        if let source = model.sourceProvider, let url = model.url { return loadArtwork(of: url, from: source, for: model) }
         guard let url = model.url, url.isFileURL, !model.isAudioOnly, model.duration > 0, artworkURL != url,
               let kind = model.engineKind, !StateIsolation.isActive else { return }
         artworkURL = url
@@ -193,6 +194,20 @@ final class NowPlayingController {
             let made = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             guard let self, let model, self.owner === model, self.artworkURL == url else { return }
             self.artwork = made
+            self.update(for: model)
+        }
+    }
+
+    /// The picture of a title comes from its source.
+    private func loadArtwork(of url: URL, from source: any SourceItemProvider, for model: PlayerModel) {
+        guard artworkURL != url, model.duration > 0 else { return }
+        artworkURL = url
+        artwork = nil
+        artworkTask?.cancel()
+        artworkTask = Task { [weak self, weak model] in
+            guard let picture = await source.artwork(url), !Task.isCancelled, let self, let model, self.owner === model, self.artworkURL == url else { return }
+            let image = NSImage(cgImage: picture, size: NSSize(width: picture.width, height: picture.height))
+            self.artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
             self.update(for: model)
         }
     }

@@ -287,6 +287,7 @@ extension PlayerModel {
     var gifExportReason: String? {
         guard hasMedia, live == nil else { return MenuReasons.noVideo }
         if isPresentingSheet { return MenuReasons.busy }
+        if let fromSourceReason { return fromSourceReason }
         return GifExporter.refusal(info: info, rangeStart: abLoop.isActive ? abLoop.a : nil, rangeEnd: abLoop.isActive ? abLoop.b : nil)
     }
 }

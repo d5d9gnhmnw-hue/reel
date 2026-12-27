@@ -114,7 +114,7 @@ struct MediaInfoActions: View {
                                                    hardware: model.usesHardwareDecoding, speed: PlayerModel.rateLabel(model.rate)) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = info.url.deletingPathExtension().lastPathComponent + " Info.json"
+        panel.nameFieldStringValue = info.url.fileStem + " Info.json"
         panel.canCreateDirectories = true
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }

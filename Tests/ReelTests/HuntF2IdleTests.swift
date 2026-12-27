@@ -114,7 +114,7 @@ final class HuntF2IdleTests: XCTestCase {
         let below = window(NSRect(x: 300, y: 300, width: 200, height: 150), .floating)
         defer { below.close() }
         pump(3) { below.occlusionState.contains(.visible) }
-        try reelSkipUnless(below.occlusionState.contains(.visible), "the window server reports no window as visible (locked screen)")
+        try reelSkipUnless(below.occlusionState.contains(.visible), "the window server reports no window as visible (locked screen) [once more alone: HuntF2IdleTests/testTheDisplayWatcherStopsForACoveredWindow]")
         let watcher = HDRDisplayWatcher(pollInterval: 0.05)
         watcher.attach(below)
         pump(0.5) { watcher.pollTicks >= 3 }
@@ -122,7 +122,7 @@ final class HuntF2IdleTests: XCTestCase {
         let above = window(NSRect(x: 250, y: 250, width: 320, height: 280), .statusBar)
         defer { above.close() }
         pump(5) { !below.occlusionState.contains(.visible) }
-        try reelSkipUnless(!below.occlusionState.contains(.visible), "the window server did not report the cover")
+        try reelSkipUnless(!below.occlusionState.contains(.visible), "the window server did not report the cover [once more alone: HuntF2IdleTests/testTheDisplayWatcherStopsForACoveredWindow]")
         pump(0.3)
         let covered = watcher.pollTicks
         pump(1)

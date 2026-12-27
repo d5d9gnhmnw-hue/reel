@@ -234,10 +234,10 @@ extension PlayerModel {
 
     var savePlaylistUnavailableReason: String? { playlist.items.isEmpty ? "The playlist is empty" : nil }
 
-    /// The playlist as the items a file would hold.
+    /// The playlist as the items a file would hold. A title of a source has no address that could be written down.
     func playlistFileItems() -> [PlaylistFile.Item] {
         let metadata = PlaylistMetadata.shared
-        return playlist.items.map { u in
+        return playlist.items.filter { !$0.isSourceItem }.map { u in
             PlaylistFile.Item(url: u, title: metadata.title(for: u), duration: (u == url && duration > 0 ? duration : nil) ?? metadata.entry(for: u)?.duration)
         }
     }
@@ -247,12 +247,16 @@ extension PlayerModel {
         if let same = playlist.items.first(where: { $0.isFileURL && ConvertNaming.sameFile($0, destination) }) {
             throw ConvertError.failed("\(same.lastPathComponent) is in the playlist. Choose another name.")
         }
-        let data = PlaylistFile.write(playlistFileItems(), format: format, relativeTo: destination)
+        let items = playlistFileItems(), leftOut = playlist.items.count - items.count
+        if items.isEmpty, leftOut > 0 { throw ConvertError.failed("Videos from your server cannot be kept in a playlist file.") }
+        let data = PlaylistFile.write(items, format: format, relativeTo: destination)
         try data.write(to: destination, options: .atomic)
         if data.count > PlaylistFile.maximumBytes {
             flash(symbol: "exclamationmark.triangle", text: "Saved, but the file is too large for Reel to open again", duration: 4)
         } else if playlist.items.count > PlaylistFile.maximumEntries {
             flash(symbol: "exclamationmark.triangle", text: "Saved. Reel opens only the first \(PlaylistFile.maximumEntries) entries of it", duration: 4)
+        } else if leftOut > 0 {
+            flash(symbol: "list.bullet", text: "Saved without \(leftOut) \(leftOut == 1 ? "video" : "videos") from your server", duration: 4)
         }
     }
 }

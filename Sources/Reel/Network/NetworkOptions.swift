@@ -15,6 +15,8 @@ enum NetworkOptions {
         if let analyze = mode.analyzeMicroseconds { list.append(("analyzeduration", String(analyze))) }
         if mode == .lowLatency { list.append(("fflags", "+nobuffer")) }
         if entry.id == "web" {
+            // A title of a source: the file is on the server that was asked for, or nowhere, and its certificate is judged by the chain macOS trusted.
+            let item = SourceItems.openable(url)
             // Resume a dropped connection in place (a Range request for files, a new request for live streams), a bounded
             // number of times. Not at open: an unreachable server fails at once instead of making the owner wait.
             list.append(("reconnect", "1"))
@@ -22,10 +24,14 @@ enum NetworkOptions {
             list.append(("reconnect_delay_max", String(mode.reconnectDelayMax)))
             list.append(("reconnect_max_retries", String(mode.ffmpegReconnectRetries)))
             list.append(("reconnect_delay_total_max", String(mode.ffmpegTotalDelay)))
-            list.append(("max_redirects", "5"))
+            list.append(("max_redirects", item == nil ? "5" : "0"))
             list.append(("multiple_requests", "1"))
             list.append(("user_agent", "Reel"))
-            if useSystemProxy, let proxy = proxy ?? SystemProxy.proxyURL(for: url) { list.append(("http_proxy", proxy)) }
+            if let item {
+                list.append(("tls_verify", "1"))
+                if let file = item.certificateFile { list.append(("ca_file", file)) }
+            }
+            if useSystemProxy, let proxy = proxy ?? SystemProxy.proxyURL(for: item?.url ?? url) { list.append(("http_proxy", proxy)) }
         }
         return list
     }

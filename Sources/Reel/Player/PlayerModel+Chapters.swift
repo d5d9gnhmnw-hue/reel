@@ -40,7 +40,8 @@ extension PlayerModel {
 
     /// Chapters reported by an engine, cleaned for the duration known now.
     func adoptChapters(from engine: PlaybackEngine) {
-        let list = ChapterList.normalized(engine.chapters, duration: duration > 0 ? duration : engine.duration)
+        let length = duration > 0 ? duration : engine.duration
+        let list = ChapterList.normalized(sourceChapters(fromFile: engine.chapters, duration: length) ?? engine.chapters, duration: length)
         if chapters != list { chapters = list }
     }
 }

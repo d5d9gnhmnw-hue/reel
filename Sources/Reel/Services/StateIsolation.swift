@@ -15,6 +15,7 @@ enum StateIsolation {
         "--music-snapshot", "--look", "--projection-bench", "--projection-live", "--projection-test", "--spatial-report", "--projection-stress", "--spatial-stress", "--scale-bench",
         // Found missing by the merged source scan: each of these ran against the real settings.
         "--audio-passthrough-report", "--audio-stage-report", "--stream-test", "--capture-test", "--quit-test",
+        "--plex-only", "--plex-bench", "--plex-report",
         "--shift-report", "--follow-report", "--disc-report", "--control-report", "--control-host", "--script-test",
         "--forced-subtitle-report", "--program-report", "--video-track-report", "--clipboard-report",
     ]

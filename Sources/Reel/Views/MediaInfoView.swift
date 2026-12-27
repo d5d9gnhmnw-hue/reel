@@ -22,7 +22,7 @@ struct MediaInfoView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if let info = model.info {
                         section("File") {
-                            row("Location", info.url.isFileURL ? info.url.deletingLastPathComponent().path : NetworkSource.redacted(info.url))
+                            row("Location", info.url.isFileURL ? info.url.deletingLastPathComponent().path : info.url.isSourceItem ? "Your server" : NetworkSource.redacted(info.url))
                             row("Container", info.containerLongName.isEmpty ? info.container : "\(info.containerLongName) (\(info.container))")
                             row("Duration", TimeFormatting.duration(info.duration))
                             row("Bit rate", TimeFormatting.bitRate(info.bitRate))

@@ -567,7 +567,7 @@ extension PlayerModel {
 
     /// Subtitles ▸ Save Synced Subtitles As…: the selected subtitle with the correction (and the delay) in its times, as .srt or .vtt.
     func saveSyncedSubtitlesAs() {
-        guard canSaveSyncedSubtitles, let url, let name = Optional(url.deletingPathExtension().lastPathComponent) else { return }
+        guard canSaveSyncedSubtitles, let url, let name = Optional(url.fileStem) else { return }
         if let id = activeExternalSubtitleID, let file = externalSubtitles.first(where: { $0.id == id }) {
             presentSyncedSavePanel(name: name, cues: file.track.all.compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } })
         } else if let stream = selectedEmbeddedSubtitleStream {

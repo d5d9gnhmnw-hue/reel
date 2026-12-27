@@ -96,7 +96,7 @@ final class SpeechAudioReader {
         demuxer.joinTimeline(readingThrough: true)
         let audio = demuxer.info.audioStreams
         guard let chosen = audio.first(where: { $0.index == streamIndex }) ?? audio.first(where: \.isDefault) ?? audio.first else {
-            throw FFmpegError(-1, "\(url.lastPathComponent) has no sound to listen to")
+            throw FFmpegError(-1, "\(url.shownName) has no sound to listen to")
         }
         self.demuxer = demuxer
         stream = chosen

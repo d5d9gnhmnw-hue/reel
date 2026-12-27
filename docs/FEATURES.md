@@ -119,6 +119,17 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 - Music: songs get a Now Playing page (cover, tags, format line, lyrics from .lrc or tags), gapless and optional crossfade, CUE sheets as track lists, album order for a folder, Audiobooks remember their own speed, Audio CD as an album, Mini Player and Standard Music Window, volume leveling by song or album tag.
 - Window ▸ Minimize (⌘M), Zoom, Bring All to Front. Window ▸ Conversions shows progress, time left, speed, Cancel and Show in Finder for every conversion.
 
+## Xelp Streaming
+
+- Window ▸ Xelp Streaming (⇧⌘P), also under File ▸ Open Other: the films and shows of a Plex media server you have access to. You sign in with your own web browser; Reel finds your servers and connects by itself, at home first.
+- Watch: the film or episode you stopped last, ready for Return; the others you started; what is new since your last visit.
+- A library is a wall of posters in four sizes. The menu's Arrange sorts and narrows it. Space gives a quick look, the arrow keys go on, Return opens.
+- A film's page: Play or Resume, From the Beginning, what the file is and what this Mac does with it, the versions the server has. A show's page: all episodes in one list, opened at the next one.
+- The Xelp menu: Look, Open, Open in New Window, Play, Start from Beginning, Mark as Watched and Unwatched, Arrange, Load Again (⌘R), Search. View ▸ Show Sidebar (⌃⌘S).
+- Films play as the original file in the same player as everything else, with its subtitles, chapters, statistics and picture in picture. Places and watched marks go to the server, later if it was away.
+- Drag films and episodes into a player window or its playlist.
+- Help ▸ Check This Server… (there once you have signed in) tests the connection and gives you a text without names, titles, addresses or passwords. Settings ▸ Xelp Streaming has the account, the server and what is stored on this Mac.
+
 ## Help menu
 
 - Reel Help (⌘?; the main things Reel does and where they are in the menus), What's New in Reel, Keyboard Shortcuts (⌘/; editable, conflicts reported, import and export), Acknowledgments (every bundled library with its license text), HDR Test Pattern (four bands at 100, 203, 1,000 and 4,000 nits), Show Log (live, searchable, export with secrets removed), Copy Diagnostic Report (no file names), Install Command Line Tool… (sets up the `reel` command).
@@ -176,6 +187,7 @@ Checked only by tests, reports and numbers, on a 1080p SDR display and without l
 - [ ] By ear: equalizer, normalization, stereo modes, audio effects (compressor, widener, crossfeed, karaoke), Night Mode, Dialogue Boost, gapless and crossfade between songs, spatial audio on speakers and AirPods, surround channel order over HDMI.
 - [ ] A real disc drive with a DVD, Blu-ray, Audio CD and Video CD; DVD menus with a real disc; multi-angle titles.
 - [ ] A real receiver for Dolby Digital pass-through.
+- [ ] Xelp Streaming with many kinds of servers: a friend's server over the internet, Plex's relay, a server with tens of thousands of titles. Tests use a simulated server.
 - [ ] A real Chromecast, a real DLNA TV, a real AirPlay target (Apple TV, HomePod), including Convert for AirPlay.
 - [ ] A real camera, capture card, microphone and screen capture (macOS asks for access the first time).
 - [ ] Shortcuts app: that the 13 actions are discovered and run from a shortcut.

@@ -6,6 +6,8 @@ import SwiftUI
 // transparent. The field stays where it is: the title bar keeps its layout, and a click with ⌘ on the title of a film still shows its folders. With the
 // interface inactive nothing of this is there and the system's title shows; so it does in a light window, whose title is black and has nothing to raise.
 //
+// A subtitle under the title (a toolbar's window) is covered the same way.
+//
 // `HDRDisplayWatcher` has one of these for its window, so every window with Reel's interface gets it. If a later macOS builds its title bar differently and no
 // title is found, the system's own title simply stays.
 
@@ -15,11 +17,14 @@ final class HDRWindowTitle {
     private var hdr = HDRInterface.off
     private weak var field: NSTextField?
     private var cover: HDRTitleCover?
+    private weak var subtitleField: NSTextField?
+    private var subtitleCover: HDRTitleCover?
     private var changes: [NSKeyValueObservation] = []
     private var tokens: [NSObjectProtocol] = []
 
     /// The words drawn above SDR white right now; nil while the system's title shows (for the tests).
     var shown: String? { cover?.superview == nil ? nil : cover?.text }
+    var shownSubtitle: String? { subtitleCover?.superview == nil ? nil : subtitleCover?.text }
 
     isolated deinit { detach() }
 
@@ -31,7 +36,7 @@ final class HDRWindowTitle {
         self.window = window
         // The title bar has the new words, or the new look, a moment after the window.
         let later: @Sendable () -> Void = { [weak self] in DispatchQueue.main.async { MainActor.assumeIsolated { self?.update() } } }
-        changes = [window.observe(\.title) { _, _ in later() }, window.observe(\.effectiveAppearance) { _, _ in later() }]
+        changes = [window.observe(\.title) { _, _ in later() }, window.observe(\.subtitle) { _, _ in later() }, window.observe(\.effectiveAppearance) { _, _ in later() }]
         for name in [NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification, NSWindow.didBecomeKeyNotification, NSWindow.didResizeNotification,
                      NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification, NSWindow.didDeminiaturizeNotification] {
             tokens.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.update() } })
@@ -59,6 +64,14 @@ final class HDRWindowTitle {
         cover = nil
         field?.alphaValue = 1
         field = nil
+        uncoverSubtitle()
+    }
+
+    private func uncoverSubtitle() {
+        subtitleCover?.removeFromSuperview()
+        subtitleCover = nil
+        subtitleField?.alphaValue = 1
+        subtitleField = nil
     }
 
     /// `again`: how often the title may still be looked for (a toolbar builds its title a moment after the window is there).
@@ -81,6 +94,25 @@ final class HDRWindowTitle {
         // A plain title bar dims its title while another window is in front. macOS dims a toolbar's title too, but the setting is for all the time.
         cover.show(field, hdr: hdr, dimsBehind: window.toolbar == nil)
         field.alphaValue = 0
+        coverSubtitle(window, bar, again: again)
+    }
+
+    private func coverSubtitle(_ window: NSWindow, _ bar: NSView, again: Int) {
+        guard !window.subtitle.isEmpty, let found = Self.titleField(in: bar, title: window.subtitle) else {
+            uncoverSubtitle()
+            if !window.subtitle.isEmpty, again > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in MainActor.assumeIsolated { if self?.subtitleCover == nil { self?.update(again: again - 1) } } } }
+            return
+        }
+        if found !== subtitleField { subtitleField?.alphaValue = 1; subtitleField = found }
+        let cover = subtitleCover ?? HDRTitleCover()
+        subtitleCover = cover
+        if cover.superview !== bar {
+            cover.frame = bar.bounds
+            cover.autoresizingMask = [.width, .height]
+            bar.addSubview(cover)
+        }
+        cover.show(found, hdr: hdr, dimsBehind: false, isSubtitle: true)
+        found.alphaValue = 0
     }
 
     /// The text field with the window's title: in the title bar itself, or in the toolbar in it.
@@ -99,24 +131,30 @@ final class HDRWindowTitle {
 private final class HDRTitleCover: NSView {
     private weak var field: NSTextField?
     private var host: NSHostingView<HDRTitleText>?
-    private var move: NSObjectProtocol?
+    private var moves: [NSObjectProtocol] = []
     private(set) var text = ""
 
-    isolated deinit { if let move { NotificationCenter.default.removeObserver(move) } }
+    isolated deinit { moves.forEach { NotificationCenter.default.removeObserver($0) } }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override var mouseDownCanMoveWindow: Bool { true }
 
-    func show(_ field: NSTextField, hdr: HDRInterface, dimsBehind: Bool) {
+    func show(_ field: NSTextField, hdr: HDRInterface, dimsBehind: Bool, isSubtitle: Bool = false) {
         if field !== self.field {
             self.field = field
-            if let move { NotificationCenter.default.removeObserver(move) }
-            // The title moves when the picture of the file comes beside it, and grows with the window.
-            field.postsFrameChangedNotifications = true
-            move = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: field, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.needsLayout = true } }
+            moves.forEach { NotificationCenter.default.removeObserver($0) }
+            moves = []
+            // The title moves when the picture of the file comes beside it, and grows with the window. In a toolbar it is what holds it that moves (a sidebar
+            // that slides in, an item that appears beside it), so those are watched too, up to the title bar.
+            var view: NSView? = field
+            while let watched = view, watched !== superview {
+                watched.postsFrameChangedNotifications = true
+                moves.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: watched, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.needsLayout = true } })
+                view = watched.superview
+            }
         }
         text = field.stringValue
-        let view = HDRTitleText(title: text, font: field.font ?? .titleBarFont(ofSize: 0), hdr: hdr, dimsBehind: dimsBehind)
+        let view = HDRTitleText(title: text, font: field.font ?? .titleBarFont(ofSize: 0), hdr: hdr, dimsBehind: dimsBehind, isSubtitle: isSubtitle)
         if let host {
             host.rootView = view
         } else {
@@ -133,7 +171,10 @@ private final class HDRTitleCover: NSView {
         super.layout()
         guard let field, field.window === window, let host else { host?.isHidden = true; return }
         host.isHidden = false
-        host.frame = convert(field.bounds, from: field)
+        // A toolbar's title field is exactly as wide as its words in AppKit's type; the same words in SwiftUI's need a hair more.
+        var words = convert(field.bounds, from: field)
+        words.size.width += 6
+        host.frame = words
     }
 }
 
@@ -142,10 +183,11 @@ private struct HDRTitleText: View {
     let font: NSFont
     let hdr: HDRInterface
     let dimsBehind: Bool
+    var isSubtitle = false
     @Environment(\.appearsActive) private var isInFront
 
     /// Behind another window the title is gray. As a solid gray: the system's see-through one would mix with the dark bar and lose half of its brightness.
-    private var color: HDRForeground { isInFront || !dimsBehind ? .hdrPrimary : .hdrGray(0.62) }
+    private var color: HDRForeground { isSubtitle ? .hdrSecondary : isInFront || !dimsBehind ? .hdrPrimary : .hdrGray(0.62) }
 
     var body: some View {
         Text(title)

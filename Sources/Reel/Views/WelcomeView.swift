@@ -48,6 +48,12 @@ struct WelcomeView: View {
             Button { LibraryWindow.show() } label: { label("Library", "books.vertical", minimumWidth, icons) }
                 .buttonStyle(.hdrGlass)
                 .controlSize(.large)
+            // Once somebody has signed in here: neither the Keychain nor the server is asked before the window opens.
+            if PlexFeature.isShown, PlexHouse.shared.wasSignedIn {
+                Button { PlexHouse.shared.show() } label: { label(PlexFeature.shortName, "play.rectangle.on.rectangle", minimumWidth, icons) }
+                    .buttonStyle(.hdrGlass)
+                    .controlSize(.large)
+            }
         }
     }
 

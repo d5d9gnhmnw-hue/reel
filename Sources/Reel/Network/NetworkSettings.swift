@@ -162,7 +162,7 @@ struct KeychainItems: @unchecked Sendable {
 
 /// The Keychain side: generic passwords of service `local.reel.network`, one per server.
 struct KeychainSecrets: CredentialVault.Persistent {
-    static let service = "local.reel.network"
+    static let service = TrialCopy.identifier("local.reel.network")
     var items = KeychainItems()
 
     private func query(_ origin: String) -> [String: Any] {

@@ -17,6 +17,7 @@ import SwiftUI
 ///   Reel --video-adjust-report FILE [--adjust SPEC] [--geometry SPEC] [--deinterlace SPEC] [--seconds N] → plays with the Video menu's settings on and prints stages, path and cost (VideoAdjustReport.swift)
 ///   Reel --network-report URL [--seconds N] [--cache low|normal|long] → open plan (protocol, allow-list decision, timeouts), then opens the stream and reports what happened (Network/NetworkReport.swift)
 ///   Reel --shift-report [URL] [--seconds N] [--minutes M] → opens a live stream with the rewind buffer, goes back and live, prints seconds and bytes held (Shift/SourceReports.swift)
+///   Reel --plex-bench http://127.0.0.1:PORT → the Plex window's walls and pages measured with the stand-in server (PlexBench.swift); --plex-report plays one invented film from it and prints its statistics (Plex/Play/PlexReport.swift)
 ///   Reel --follow-report FILE [--seconds N] → follows a file that is still being written and prints how the timeline end moved and how it ended (Shift/SourceReports.swift)
 ///   Reel --capture-test list|fake|camera|microphone [SECONDS] → capture devices and the live path (CaptureReport.swift)
 ///   Reel --music-formats DIR → decodes every music file in DIR and seeks in it; prints duration, rate, bit depth, channels and how exactly each seek landed (Music/MusicFormatCheck.swift)
@@ -55,6 +56,7 @@ enum DebugCommands {
         if VideoAdjustReport.runIfRequested(args) { return true }
         if NetworkReport.runIfRequested(args) { return true }
         if SourceReports.runIfRequested(args) { return true }
+        if PlexBench.runIfRequested(args) || PlexReport.runIfRequested(args) { return true }
         if CaptureReport.runIfRequested(args) { return true }
         if StreamReport.runIfRequested(args) { return true }
         if ConvertCLI.runIfRequested(args) { return true }
@@ -820,12 +822,14 @@ enum DebugCommands {
         print("platform: \(Platform.summary)")
         applyLook()
         // A scene that waits for something that never arrives (a window that cannot become key, a capture) ends the run with its name.
-        DebugWatchdog.arm("snapshot", seconds: 300)
+        // (The limit is for the whole run; every page of the Plex window in three sizes takes five minutes and more at low priority.)
+        DebugWatchdog.arm("snapshot", seconds: CommandLine.arguments.contains("--plex-only") ? 1_200 : 300)
         Task { @MainActor in
             if CommandLine.arguments.contains("--playlist-small-only") { await capturePlaylistSmallWindows(into: dir, file: file); exit(0) }
             if CommandLine.arguments.contains("--continue-watching-only") { await captureContinueWatching(into: dir); exit(0) }
             if CommandLine.arguments.contains("--chapters-only") { await captureChapters(into: dir, file: file); exit(0) }
             if CommandLine.arguments.contains("--statistics-only") { await captureStatistics(into: dir, file: file); exit(0) }
+            if CommandLine.arguments.contains("--plex-only") { await capturePlex(into: dir); exit(0) }
             if CommandLine.arguments.contains("--network-only") {
                 let args = CommandLine.arguments
                 let prefix = args.firstIndex(of: "--prefix").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } ?? "network"

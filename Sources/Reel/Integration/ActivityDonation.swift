@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class ActivityDonation: NSObject, NSUserActivityDelegate {
     static let shared = ActivityDonation()
-    nonisolated static let activityType = "local.reel.app.playing"
+    nonisolated static let activityType = TrialCopy.identifier("local.reel.app.playing")
 
     /// What a donated activity holds. Only a file on this Mac and the position.
     struct Payload: Equatable {

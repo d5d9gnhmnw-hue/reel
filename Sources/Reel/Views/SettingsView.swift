@@ -2,7 +2,12 @@ import SwiftUI
 
 struct SettingsView: View {
     enum Pane: String, CaseIterable {
-        case playback, window, gestures, audio, music, video, subtitles, style, network, online, export
+        case playback, window, gestures, audio, music, video, subtitles, style, network, online, export, plex
+
+        static var allCases: [Pane] {
+            let all: [Pane] = [.playback, .window, .gestures, .audio, .music, .video, .subtitles, .style, .network, .online, .export]
+            return PlexFeature.isShown ? all + [.plex] : all
+        }
 
         var title: String {
             switch self {
@@ -17,6 +22,7 @@ struct SettingsView: View {
             case .network: "Network"
             case .online: "Online Subtitles"
             case .export: "Convert and Record"
+            case .plex: PlexFeature.name
             }
         }
 
@@ -33,6 +39,7 @@ struct SettingsView: View {
             case .network: "externaldrive.connected.to.line.below"
             case .online: "magnifyingglass"
             case .export: "square.and.arrow.up"
+            case .plex: "play.rectangle.on.rectangle"
             }
         }
     }
@@ -58,12 +65,12 @@ struct SettingsView: View {
     }
 
     /// The sidebar's groups, in order. Every pane is in exactly one (a test checks).
-    static let groups: [(title: String, panes: [Pane])] = [
+    static var groups: [(title: String, panes: [Pane])] { [
         ("General", [.playback, .window, .gestures]),
         ("Picture and Sound", [.video, .audio, .music]),
         ("Subtitles", [.subtitles, .style, .online]),
-        ("Files and Network", [.export, .network]),
-    ]
+        ("Files and Network", [.export, .network] + (PlexFeature.isShown ? [.plex] : [])),
+    ] }
 
     var body: some View {
         NavigationSplitView {
@@ -113,6 +120,7 @@ struct SettingsView: View {
         case .online: Form { OnlineSubtitlesSettingsSection() }.formStyle(.grouped)
         case .export: ExportSettingsPane()
         case .network: NetworkSettingsPane()
+        case .plex: PlexSettingsPane()
         }
     }
 

@@ -23,7 +23,7 @@ enum CaptionFile {
         }
         let demuxer = try Demuxer(url: url, interrupt: interrupt)
         guard let stream = demuxer.info.subtitleStreams.first(where: { $0.codecName == "eia_608" }) else {
-            throw FFmpegError(-1, "\(url.lastPathComponent) has no captions")
+            throw FFmpegError(-1, "\(url.shownName) has no captions")
         }
         let isSCC = demuxer.info.container == "scc"
         let timeBase = demuxer.timeBase(stream.index)

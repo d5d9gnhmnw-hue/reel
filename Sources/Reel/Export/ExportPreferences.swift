@@ -57,7 +57,7 @@ final class ExportPreferences {
     /// ~/Movies/Reel unless the owner chose another folder.
     nonisolated static var defaultRecordingFolder: URL {
         (FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first ?? FileManager.default.homeDirectoryForCurrentUser)
-            .appendingPathComponent("Reel", isDirectory: true)
+            .appendingPathComponent(TrialCopy.name("Reel"), isDirectory: true)
     }
 
     /// The folder as Settings names it: the stored path. The bookmark is not resolved here, because that asks the drive and can take long.

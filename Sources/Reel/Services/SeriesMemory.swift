@@ -246,7 +246,9 @@ enum SeriesFolderKey {
     }
 
     /// A hash of the folder's path: the store never holds a folder or file name. Files only (a stream has no folder); nil otherwise.
+    /// A title of a source has the key its source gives the show, under the address of the source (so that signing out can forget it: `Preferences.forgetEntries`).
     static func key(for url: URL) -> String? {
+        if let show = SourceItems.provider(for: url)?.seriesKey(url) { return "\(PlexItemAddress.scheme)://series/\(show)" }
         guard url.isFileURL else { return nil }
         let folder = url.deletingLastPathComponent().standardizedFileURL.path
         guard !folder.isEmpty else { return nil }

@@ -215,7 +215,8 @@ enum ShortcutEditing {
             settled = true
             // Who holds each shortcut when every changed command has its new one and every other command its own.
             var holders: [String: [ShortcutBinding: String]] = [:]
-            for entry in all where accepted[entry.id] == nil && !entry.defaultBinding.isNone { holders[entry.scope, default: [:]][entry.defaultBinding] = entry.id }
+            // (A command that came later than the file gives its key up: see `ShortcutOverrides.newDefaults`.)
+            for entry in all where accepted[entry.id] == nil && !entry.defaultBinding.isNone && !ShortcutOverrides.yields(entry.id, entry.defaultBinding) { holders[entry.scope, default: [:]][entry.defaultBinding] = entry.id }
             for id in order {
                 guard let binding = accepted[id], let entry = known[id], !binding.isNone else { continue }
                 var owner = holders[entry.scope]?[binding]

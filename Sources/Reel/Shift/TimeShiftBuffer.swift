@@ -56,7 +56,7 @@ struct ShiftPolicy {
 /// stream closes and again when the app quits; folders of a process that crashed are swept at the next start.
 enum TimeShiftFolders {
     nonisolated(unsafe) static var baseOverride: URL?
-    static var base: URL { baseOverride ?? FileManager.default.temporaryDirectory.appendingPathComponent("ReelTimeShift", isDirectory: true) }
+    static var base: URL { baseOverride ?? FileManager.default.temporaryDirectory.appendingPathComponent(TrialCopy.name("ReelTimeShift"), isDirectory: true) }
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var mine = Set<URL>()

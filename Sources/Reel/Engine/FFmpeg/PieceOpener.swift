@@ -63,9 +63,15 @@ final class PieceOpener: @unchecked Sendable {
     /// First pieces that did not come while the address was being opened.
     private var missingAtStart = 0
 
+    /// For one file on a server that was asked for: whatever the answer turns out to be, nothing else is opened because of it (the parts of a list can name other hosts).
+    private let refusesParts: Bool
+    /// It asked for one.
+    private(set) var refusedParts = false
+
     /// Has to outlive `context`. `isPlayer`: the player makes its own tries afterward, so one piece must not hold the picture for as long as a job may wait.
-    init(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?, mode: NetworkCacheMode, isPlayer: Bool, isRetry: Bool = false) {
+    init(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?, mode: NetworkCacheMode, isPlayer: Bool, isRetry: Bool = false, refusesParts: Bool = false) {
         self.session = session
+        self.refusesParts = refusesParts
         self.isRetry = isRetry
         patience = isPlayer ? min(10, Double(mode.ffmpegTotalDelay)) : Double(mode.ffmpegTotalDelay)
         ffmpegOpen = context.pointee.io_open
@@ -109,6 +115,7 @@ final class PieceOpener: @unchecked Sendable {
                       _ options: UnsafeMutablePointer<OpaquePointer?>?) -> Int32 {
         // The address itself (its kind is not known yet), and everything that is no list.
         guard let ffmpegOpen else { return Self.failed }
+        if refusesParts, s.pointee.iformat != nil { refusedParts = true; return NetworkError.protocolNotFound }
         guard let format = s.pointee.iformat?.pointee.name, strcmp(format, "hls") == 0, let pb else { return ffmpegOpen(s, pb, url, flags, options) }
         if gaveUp { return Self.failed }
         let isFilm = s.pointee.duration > 0, kind = kind(of: pb, options?.pointee), began = Self.now()

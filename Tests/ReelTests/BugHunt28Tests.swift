@@ -715,7 +715,7 @@ final class BugHunt28RealLifecycleTests: RealServiceTestCase {
             return first
         }
         if !answered {
-            throw reelSkip("the system translation service did not answer within 120 s (busy with other work)")
+            throw reelSkip("the system translation service did not answer within 120 s (busy with other work)\(RealServices.onceMore)")
         }
         do {
             // A stalled shared system service is not what this test is about (it skips, with the reason); an answer that ends the other run

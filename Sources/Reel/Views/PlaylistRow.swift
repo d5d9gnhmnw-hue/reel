@@ -120,6 +120,7 @@ struct PlaylistRow: View {
     }
 
     private var placeholderSymbol: String {
+        if url.isSourceItem { return "film" }
         if !url.isFileURL { return "globe" }
         if facts.isAudioOnly || MediaTypes.audio.contains(url.pathExtension.lowercased()) { return "music.note" }
         return "film"
@@ -131,7 +132,7 @@ struct PlaylistRow: View {
     }
 
     private var caption: String {
-        if isMissing { return "Missing: \(url.lastPathComponent)" }
+        if isMissing { return "Missing: \(url.shownName)" }
         if let resume { return "Resume at \(TimeFormatting.clock(resume))" }
         return Self.place(of: url)
     }
@@ -156,6 +157,7 @@ struct PlaylistRow: View {
 /// The words of a playlist row, free of the main thread (the search works them out for every row in the background).
 enum PlaylistText {
     nonisolated static func title(for url: URL) -> String {
+        if url.isSourceItem { return url.shownName }
         if let disc = OpticalTitles.shared.title(for: url) { return disc }
         let name = url.deletingPathExtension().lastPathComponent
         if !name.isEmpty, name != "/" { return name }
@@ -164,6 +166,6 @@ enum PlaylistText {
 
     nonisolated static func place(of url: URL) -> String {
         if url.isFileURL { return url.deletingLastPathComponent().lastPathComponent }
-        return url.host ?? ""
+        return url.isSourceItem ? PlexFeature.shortName : url.host ?? ""
     }
 }

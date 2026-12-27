@@ -1,0 +1,202 @@
+import SwiftUI
+
+/// What the search pages get from outside. Tests and captures put their own here.
+@MainActor
+enum PlexFind {
+    static var house: () -> PlexHouse = { .shared }
+    static var localFiles: @Sendable (String) async -> [URL] = PlexLocalFiles.shared.find
+    static var pause = PlexSearchModel.pause
+
+    private static var pages: [ObjectIdentifier: Weak] = [:]
+    private struct Weak { weak var model: PlexSearchModel? }
+
+    /// The model of the results page of one window, for the keys of its search field.
+    static func model(of navigation: PlexNavigation) -> PlexSearchModel? { pages[ObjectIdentifier(navigation)]?.model }
+    static func register(_ model: PlexSearchModel, for navigation: PlexNavigation) { pages[ObjectIdentifier(navigation)] = Weak(model: model) }
+
+    static func model(desk: PlexDesk) -> PlexSearchModel {
+        let made = PlexSearchModel(desk: desk, libraries: house().libraries)
+        made.localFiles = localFiles
+        made.pause = pause
+        return made
+    }
+
+    /// The window this is the navigation of.
+    static func window(of navigation: PlexNavigation) -> PlexWindow? { house().windows.first { $0.navigation === navigation } }
+
+    /// Return and a double-click: a film and a show as on the wall (their page, once it is written), an episode and a file play.
+    static func open(_ found: PlexFound, in window: PlexWindow, desk: PlexDesk) {
+        if case .title(let title) = found, title.kind == .movie || title.kind == .show { PlexCommands.open(title, in: window) } else { play(found, from: .resume, desk: desk) }
+    }
+
+    /// Command-Return, and Play in the menu of a result. A show does not play as a whole, as on its wall.
+    static func play(_ found: PlexFound, from start: PlexStart, desk: PlexDesk) {
+        switch found {
+        case .title(let title): if title.kind != .show { PlexPlayer.play([PlexCommands.playable(title)], from: start, server: desk.server.id) }
+        case .file(let url): WindowManager.shared.open([url])
+        }
+    }
+
+    /// The menu of a result: the words of the wall's menu, as far as they apply here.
+    static func menu(_ found: PlexFound, in window: PlexWindow, desk: PlexDesk) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ words: String, _ why: String? = nil, _ act: @escaping @MainActor () -> Void) {
+            let item = PlexResultMenuItem(words, act: act)
+            (item.isEnabled, item.toolTip) = (why == nil, why)
+            menu.addItem(item)
+        }
+        switch found {
+        case .title(let title):
+            if title.kind == .movie || title.kind == .show {
+                add("Open") { open(found, in: window, desk: desk) }
+                if PlexCommands.hasPage(title) { add("Open in New Window") { window.house.show(PlexCommands.page(of: title), inNewWindow: true) } }
+            }
+            if title.kind != .show {
+                let why = window.house.isStale ? MenuReasons.plexSleeps : nil
+                add("Play", why) { play(found, from: .resume, desk: desk) }
+                add("Start from Beginning", why) { play(found, from: .beginning, desk: desk) }
+            }
+        case .file: add("Play") { play(found, from: .resume, desk: desk) }
+        }
+        return menu
+    }
+
+    /// The heading of a group of films or shows: the whole wall of that kind, narrowed to the words.
+    static func openWall(_ library: PlexLibrary?, words: String, in navigation: PlexNavigation) {
+        guard let library else { return }
+        navigation.go(to: .library(library.id))
+        navigation.searchText = words
+    }
+
+    /// Failures that concern the whole window: its notice says them, with the one button. The others are about this one question.
+    static func concernsTheWindow(_ error: PlexError) -> Bool {
+        switch error {
+        case .notSignedIn, .signInExpired, .noNetwork, .localNetworkDenied, .unreachable, .starting, .certificateRefused, .certificateIncomplete, .encryptionUnavailable: true
+        case .busy, .refused, .ended, .gone, .tooLarge, .notUnderstood, .canceled: false
+        }
+    }
+}
+
+@MainActor
+private final class PlexResultMenuItem: NSMenuItem {
+    private let act: @MainActor () -> Void
+
+    init(_ words: String, act: @escaping @MainActor () -> Void) {
+        self.act = act
+        super.init(title: words, action: #selector(run), keyEquivalent: "")
+        target = self
+    }
+
+    required init(coder: NSCoder) { fatalError("not from a file") }
+
+    @objc private func run() { act() }
+}
+
+/// Results in groups, where no wall can narrow itself.
+struct PlexSearchPage: View {
+    let desk: PlexDesk
+    let navigation: PlexNavigation
+    let text: String
+    @State private var held: PlexSearchModel?
+    @State private var waits = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                if let model = held { results(model).padding(28) }
+            }
+            .onChange(of: held?.steps) { if let chosen = held?.chosen { proxy.scrollTo(chosen) } }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background { if let held { PlexResultKeys(model: held) } }
+        .task(id: text) {
+            let model = held ?? PlexFind.model(desk: desk)
+            held = model
+            PlexFind.register(model, for: navigation)
+            model.type(text)
+            waits = false
+            try? await Task.sleep(for: .seconds(1))
+            waits = !Task.isCancelled
+        }
+        // (A library that was still being read has brought titles.)
+        .task(id: versions) { held?.titlesChanged() }
+        // (Said where the window says such things: it moves nothing and has Try Again.)
+        .onChange(of: held?.error) { _, error in
+            guard let error, held?.mayAskAgain == true, PlexFind.concernsTheWindow(error) else { return }
+            Task { await PlexFind.house().failed(error, of: desk) }
+        }
+        .onChange(of: PlexFind.house().error) { _, error in if error == nil { held?.askAgain() } }
+    }
+
+    private var versions: [Int] { (held?.libraries ?? []).map { desk.catalog($0).version } }
+
+    @ViewBuilder private func results(_ model: PlexSearchModel) -> some View {
+        VStack(alignment: .leading, spacing: 32) {
+            ForEach(model.groups) { group in
+                VStack(alignment: .leading, spacing: 12) {
+                    heading(group.kind, model)
+                    if group.kind.isPosters {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: PlexResultCard.width, maximum: PlexResultCard.width), spacing: PlexResultCard.space, alignment: .top)], alignment: .leading, spacing: PlexResultCard.space) {
+                            ForEach(group.items) { item in cell(item, model) { PlexResultCard(desk: desk, found: item, isOn: isOn(item, model)) } }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(group.items) { item in cell(item, model) { PlexResultRow(desk: desk, found: item, isOn: isOn(item, model)) } }
+                        }
+                        .frame(maxWidth: 620, alignment: .leading)
+                    }
+                }
+            }
+            // (The slot of the spinner is always there: nothing moves when it comes, or when a sentence does.)
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small).tint(HDRForeground(.white)).opacity(model.isAsking && waits ? 1 : 0)
+                Text(Self.lastLine(model)).font(.system(size: 13)).foregroundStyle(.hdrSecondary).lineLimit(2)
+            }
+            .frame(height: 36)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: Int.self) { PlexResultCard.columns(in: $0.size.width) } action: { model.columns = $0 }
+    }
+
+    /// Under the results: that there are none, or that the server could not be asked (when the window does not say so already).
+    static func lastLine(_ model: PlexSearchModel) -> String {
+        guard let error = model.error else { return model.isEmpty ? "Nothing found for “\(model.text)”." : "" }
+        let notAsked = "Your server could not be asked."
+        if model.isEmpty { return "Nothing here for “\(model.text)”. " + notAsked }
+        return model.mayAskAgain && PlexFind.concernsTheWindow(error) ? "" : notAsked
+    }
+
+    @ViewBuilder private func heading(_ kind: PlexFoundGroup.Kind, _ model: PlexSearchModel) -> some View {
+        let words = Text(kind.rawValue).font(.system(size: 17, weight: .semibold)).foregroundStyle(.hdrPrimary)
+        if kind.isPosters {
+            Button { PlexFind.openWall(model.library(of: kind), words: model.text, in: navigation) } label: {
+                HStack(spacing: 6) {
+                    words
+                    Image(systemName: "chevron.forward").hdrSymbol().font(.system(size: 12, weight: .semibold)).foregroundStyle(.hdrSecondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Show All on the Wall")
+        } else {
+            words
+        }
+    }
+
+    private func isOn(_ item: PlexFound, _ model: PlexSearchModel) -> Bool { model.chosen == item.id }
+
+    /// A click selects and gives the page the keys, a double-click opens, as on the wall (design 4.3).
+    private func cell<Content: View>(_ item: PlexFound, _ model: PlexSearchModel, @ViewBuilder content: () -> Content) -> some View {
+        content().overlay {
+            PlexDragHandle(found: item) { window in
+                model.choose(item)
+                PlexSearchKeys.giveKeys(in: window, model: model)
+            } open: { window in
+                PlexFind.open(item, in: window, desk: desk)
+            } menu: { window in
+                PlexFind.menu(item, in: window, desk: desk)
+            }
+        }
+        .id(item.id)
+    }
+}

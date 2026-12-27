@@ -64,6 +64,7 @@ list of what has not been checked on real devices (by eye, by ear, or with hardw
 - Subtitles: text and bitmap tracks, a second track, text-encoding detection, closed captions (CEA-608 and CEA-708), Teletext level 1, SCC and MCC files, online search with your own OpenSubtitles key, and on-device Generate, Translate and Sync.
 - Sources: files, folders, playlists (M3U, PLS, XSPF), web video and HLS, internet radio, RTSP, FTP, RTMP, UDP, podcasts, a network browser (UPnP/DLNA, Bonjour, SMB/NFS/AFP mounts), DVD-Video and Blu-ray from unencrypted folders, images and drives, Audio CD, Video CD, camera, capture card, microphone and screen capture, a rewind buffer for live streams.
 - Output: Convert (VideoToolbox encoders), Export Clip, Extract Audio, animated GIF, Record, Stream to Network, Cast to Chromecast, send to a DLNA TV, AirPlay.
+- Xelp Streaming: the films and shows of your own Plex media server, or of a friend's, in a native window: a wall of posters, a Watch page that opens with what you stopped last, film and show pages, search, and every film played as the original file, never converted by the server.
 - Library with smart folders, Media Info with JSON export, Edit Details for tags and chapters, a shortcut editor, a log window and a diagnostic report.
 - Automation: command-line options, Shortcuts actions, AppleScript, `reel://` links, a Services entry, Handoff, Spotlight and Quick Look for formats the system cannot show.
 
@@ -265,9 +266,9 @@ track that starts late, ends early or has a gap, do not count). The idle-restart
 
 ## Privacy
 
-Reel has no account, no analytics and no crash reporter. Apart from the daily update check of a released copy
+Reel has no account of its own, no analytics and no crash reporter. Apart from the daily update check of a released copy
 ([Updates](#updates) above; it can be turned off), nothing is sent anywhere unless you ask for something that needs
-the network.
+the network. If you do not sign in to Xelp Streaming, none of its connections exist.
 
 What goes on the network, and when:
 
@@ -276,6 +277,9 @@ What goes on the network, and when:
 - Cast to Chromecast: while the sheet is open Reel browses Bonjour for Chromecasts and connects to the one you choose. Send to a TV (DLNA) sends only when you press Send.
 - Stream to Network: a small HTTP server on the address you choose, with a random token, only after you press Start, closed when you stop or quit.
 - Find Subtitles Online: only when you have entered your own OpenSubtitles API key. It talks to `api.opensubtitles.com` over HTTPS and sends a fingerprint of the file and a title taken from its name; the sheet says so before the first search, and downloading also needs your account.
+- Xelp Streaming, signing in: your own web browser opens Plex's sign-in page (`app.plex.tv`); Reel never sees the password. Reel asks `plex.tv` and `clients.plex.tv` whether you are done, and for the list of your servers: when you sign in, when you first open the window, when a sign-in was refused, and at most once a minute while a server that you are using cannot be reached. Sent along: a random number made on this Mac for this purpose, "Reel" and its version, "macOS" and its version, and the device name "Reel on a Mac". Never the name of your computer.
+- Xelp Streaming, your server: while its window is open or one of its titles plays, Reel connects to your server for titles, pictures and films, and tells it what you play, where you stopped and what you mark. Plex's relay is used only if the server cannot be reached any other way. Reel prefers encrypted connections; without encryption it connects only inside your home network and only after you allow it for that server. The names Plex gives to servers (`plex.direct`) contain the server's address in your home network and are looked up at your name server; that is how Plex builds them.
+- Someone who runs the server you use can see what you play there.
 - Looking for closed captions inside a network stream opens a second connection to the same address; it is off by default.
 - Generate, Translate and Sync Subtitles use Apple's on-device speech and translation frameworks. Reel sends nothing; the system itself may offer to download language data.
 - Camera, microphone and screen capture ask macOS for permission only when you open that device.
@@ -285,13 +289,17 @@ What is stored, and where:
 - Settings, saved positions, per-video choices (tracks, delays, adjustments, projection), bookmarks and recents are in Reel's preferences (UserDefaults) and macOS's recent-documents list.
 - The Library's lists, smart folders and history are in `~/Library/Application Support/<Reel bundle id>/Library`; poster images and the Continue Watching cache are in `~/Library/Caches/<Reel bundle id>`. Generated and downloaded subtitles are saved in Reel's own folder under Application Support, never beside your video.
 - Recordings go to `~/Movies/Reel` unless you pick another folder in Settings (Convert and Record); a conversion is saved where you choose in its save panel. The live rewind buffer is in the system temp folder (`ReelTimeShift`), private to the run and removed when you stop or quit.
-- Keychain items (generic passwords): `local.reel.network` (server logins you ticked Remember for, and the addresses of private podcasts), `local.reel.network.tokens` (the secret part of recent stream and private podcast addresses, so the saved lists hold no secrets) and `local.reel.app.opensubtitles` (your OpenSubtitles key and login). Settings has Forget Saved Logins and Clear Stream History; the OpenSubtitles pane has Remove All.
+- Xelp Streaming: titles and posters you have seen are in Reel's caches folder, private to your user account and left out of backups; what could not be passed on to the server yet is in a small file under Application Support. Neither holds a sign-in or an address. The certificate that names your server (its `plex.direct` name) is kept in the caches folder too, and where macOS brings windows back, Reel's preferences keep the last windows with the server's name and what was searched for. Signing out removes all of it; Settings can clear the titles and posters at any time.
+- Keychain items (generic passwords): `local.reel.plex` (your Xelp Streaming sign-in; removed when you sign out), `local.reel.network` (server logins you ticked Remember for, and the addresses of private podcasts), `local.reel.network.tokens` (the secret part of recent stream and private podcast addresses, so the saved lists hold no secrets) and `local.reel.app.opensubtitles` (your OpenSubtitles key and login). Settings has Forget Saved Logins and Clear Stream History; the OpenSubtitles pane has Remove All.
 - The title, path and place of the local video you are watching are offered to macOS for Handoff (your own devices) and Spotlight; `defaults write local.reel.app donateActivity -bool false` turns this off. Open Recent ▸ Clear Menu also asks macOS to forget what it kept of them.
 - Logs hide logins and secret query values in addresses; Export Log leaves file names out unless you include them; Copy Diagnostic Report contains no file names.
 - The headless flags and the tests use an in-memory settings store and private temp folders, so they never read or change the above.
 
+Reel is independent and not made or supported by Plex.
+
 ## Known limits
 
+- Xelp Streaming plays films, shows and home videos. Music, photos and live TV of a server are not shown, a film that the server could only send converted is not played, and the users of a Plex Home cannot be switched.
 - Live network streams carry no caption channels unless "Look for closed captions in streams" is on, and then only for what a second connection to the same address returns.
 - Teletext: level 1 pages in Latin text only; no ARIB captions.
 - Blu-ray menus (HDMV and BD-J) are not supported; DVD menus are. Encrypted discs are refused; no decryption library is bundled. Multi-angle switching is built but untested on real data.

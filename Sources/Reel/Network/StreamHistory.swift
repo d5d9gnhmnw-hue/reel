@@ -37,7 +37,7 @@ final class StreamHistory: @unchecked Sendable {
     }
 
     func note(_ url: URL) {
-        guard !url.isFileURL else { return }
+        guard !url.isFileURL, !url.isSourceItem else { return }
         let shown = NetworkSource.redacted(url)
         lock.lock(); defer { lock.unlock() }
         var list = ((defaults.array(forKey: key) as? [String]) ?? []).filter { $0 != shown }
@@ -125,7 +125,7 @@ final class MemoryTokenStore: TokenStore, @unchecked Sendable {
 
 /// Generic passwords of service `local.reel.network.tokens` in the login Keychain, one per remembered address.
 struct KeychainTokenStore: TokenStore {
-    static let service = "local.reel.network.tokens"
+    static let service = TrialCopy.identifier("local.reel.network.tokens")
     var items = KeychainItems()
 
     private func query(_ account: String) -> [String: Any] {
