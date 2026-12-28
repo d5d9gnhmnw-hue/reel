@@ -37,34 +37,6 @@ struct WelcomeView: View {
         .onReceive(NotificationCenter.default.publisher(for: .reelWatchMarksChanged)) { _ in continueWatching.refresh() }
     }
 
-    private func buttons(spacing: CGFloat, minimumWidth: CGFloat, icons: Bool) -> some View {
-        HStack(spacing: spacing) {
-            Button { WindowManager.shared.showOpenPanel() } label: { label("Open…", "folder", minimumWidth, icons) }
-                .buttonStyle(.hdrGlassProminent)
-                .controlSize(.large)
-            Button { WindowManager.shared.showOpenURLSheet() } label: { label("Open URL…", "link", minimumWidth, icons) }
-                .buttonStyle(.hdrGlass)
-                .controlSize(.large)
-            Button { LibraryWindow.show() } label: { label("Library", "books.vertical", minimumWidth, icons) }
-                .buttonStyle(.hdrGlass)
-                .controlSize(.large)
-            // Once somebody has signed in here: neither the Keychain nor the server is asked before the window opens.
-            if PlexFeature.isShown, PlexHouse.shared.wasSignedIn {
-                Button { PlexHouse.shared.show() } label: { label(PlexFeature.shortName, "play.rectangle.on.rectangle", minimumWidth, icons) }
-                    .buttonStyle(.hdrGlass)
-                    .controlSize(.large)
-            }
-        }
-    }
-
-    @ViewBuilder private func label(_ title: String, _ symbol: String, _ minimumWidth: CGFloat, _ icons: Bool) -> some View {
-        if icons {
-            Label(title, systemImage: symbol).frame(minWidth: minimumWidth)
-        } else {
-            Text(title)
-        }
-    }
-
     private func content(icon: Bool, recentCount: Int, cards: Bool = true, sentence: Bool = true) -> some View {
         VStack(spacing: 22) {
             if icon {
@@ -85,10 +57,9 @@ struct WelcomeView: View {
                         .multilineTextAlignment(.center)
                 }
             }
-            // One row in the widest form the window has room for; the narrowest windows get the same buttons without their pictures.
+            // One row in the widest form the window has room for; narrow windows get the same buttons without their pictures, the narrowest in two rows.
             ViewThatFits(in: .horizontal) {
-                buttons(spacing: 12, minimumWidth: 120, icons: true)
-                buttons(spacing: 8, minimumWidth: 0, icons: false)
+                ForEach(WelcomeButtons.forms, id: \.self) { WelcomeButtons(form: $0) }
             }
             if cards { ContinueWatchingSection(model: model, store: continueWatching) }
             if recentCount > 0, !recents.existingURLs.isEmpty {
@@ -126,6 +97,50 @@ struct WelcomeView: View {
                 .padding(10)
                 .reelGlass(cornerRadius: 14)
             }
+        }
+    }
+}
+
+/// The buttons of the start page. Four in a row do not fit into the smallest window with their words whole ("Open URL…" became a second "Open…"): there they are two by two.
+struct WelcomeButtons: View {
+    enum Form { case wide, compact, twoRows }
+    /// The widest first; the page takes the first that fits.
+    static let forms: [Form] = [.wide, .compact, .twoRows]
+    let form: Form
+
+    var body: some View {
+        Group {
+            switch form {
+            case .wide: HStack(spacing: 12) { opening; places }
+            case .compact: HStack(spacing: 8) { opening; places }
+            case .twoRows: VStack(spacing: 8) { HStack(spacing: 8) { opening }; HStack(spacing: 8) { places } }
+            }
+        }
+        .controlSize(form == .twoRows ? .regular : .large)
+    }
+
+    @ViewBuilder private var opening: some View {
+        Button { WindowManager.shared.showOpenPanel() } label: { label("Open…", "folder") }
+            .buttonStyle(.hdrGlassProminent)
+        Button { WindowManager.shared.showOpenURLSheet() } label: { label("Open URL…", "link") }
+            .buttonStyle(.hdrGlass)
+    }
+
+    @ViewBuilder private var places: some View {
+        Button { LibraryWindow.show() } label: { label("Library", "books.vertical") }
+            .buttonStyle(.hdrGlass)
+        // Always there: for somebody who is not signed in, its window opens with the sign-in page. Neither the Keychain nor a server is asked before that.
+        if PlexFeature.isShown {
+            Button { PlexHouse.shared.show() } label: { label(PlexFeature.shortName, "play.rectangle.on.rectangle") }
+                .buttonStyle(.hdrGlass)
+        }
+    }
+
+    @ViewBuilder private func label(_ title: String, _ symbol: String) -> some View {
+        switch form {
+        case .wide: Label(title, systemImage: symbol).frame(minWidth: 120)
+        case .compact: Text(title)
+        case .twoRows: Text(title).frame(minWidth: 84)
         }
     }
 }

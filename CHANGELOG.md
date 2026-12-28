@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 2.0.1 — 2026-12-27
+
+- Changed: The Xelp button is always on the start page. If you are not signed in yet, it opens the sign-in page.
+- Fixed: In the smallest window the start page shows its buttons in two rows, so that every name can be read in full.
+
 ## 2.0.0 — 2026-12-27
 
 - Added: Xelp Streaming. Sign in with your Plex account and play the films and shows of your own media server, or of a friend's, in a window made for the Mac.

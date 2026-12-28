@@ -846,25 +846,6 @@ final class PlexHouseCureTests: PlexHouseCase {
         XCTAssertLessThan(measured[1], 0.6)
         XCTAssertGreaterThan(measured[1], 0.4)
     }
-
-    func testTheWelcomePageHasTheWayInOnlyForSomebodyWhoIsSignedIn() async throws {
-        let shared = PlexHouse.shared, old = shared.wasSignedIn
-        defer { shared.wasSignedIn = old }
-        func width(_ wasSignedIn: Bool) async -> CGFloat {
-            shared.wasSignedIn = wasSignedIn
-            let host = NSHostingView(rootView: WelcomeView(model: PlayerModel(preferences: Preferences.shared)).reelHDREnvironment().frame(width: 1200, height: 700))
-            host.frame = NSRect(x: 0, y: 0, width: 1200, height: 700)
-            host.layoutSubtreeIfNeeded()
-            await pause(0.2)
-            var words = 0
-            func walk(_ view: NSView) { words += 1; view.subviews.forEach(walk) }
-            walk(host)
-            return CGFloat(words)
-        }
-        let out = await width(false), signedIn = await width(true), again = await width(false)
-        XCTAssertEqual(out, again)
-        XCTAssertNotEqual(out, signedIn)
-    }
 }
 
 private extension HDRMath {
