@@ -123,7 +123,7 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 - Window ▸ Xelp Streaming (⇧⌘P), also under File ▸ Open Other and the Xelp button of the start page: the films and shows of a Plex media server you have access to. You sign in with your own web browser; Reel finds your servers and connects by itself, at home first.
 - Watch: the film or episode you stopped last, ready for Return; the others you started; what is new since your last visit.
-- A library is a wall of posters in four sizes. The menu's Arrange sorts and narrows it. Space gives a quick look, the arrow keys go on, Return opens.
+- A library is a wall of posters in four sizes. The menu's Arrange sorts it (also by quality) and narrows it to what is unwatched or in progress and to 4K, 1080p, 720p or SD. A film that the server has in several versions counts for each of them, a show for what its episodes are there in. Space gives a quick look, the arrow keys go on, Return opens.
 - A film's page: Play or Resume, From the Beginning, what the file is and what this Mac does with it, the versions the server has. A show's page: all episodes in one list, opened at the next one.
 - The Xelp menu: Look, Open, Open in New Window, Play, Start from Beginning, Mark as Watched and Unwatched, Arrange, Load Again (⌘R), Search. View ▸ Show Sidebar (⌃⌘S).
 - Films play as the original file in the same player as everything else, with its subtitles, chapters, statistics and picture in picture. Places and watched marks go to the server, later if it was away.

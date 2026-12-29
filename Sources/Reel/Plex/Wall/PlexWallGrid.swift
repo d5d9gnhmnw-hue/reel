@@ -24,7 +24,7 @@ final class PlexWallGrid: NSView {
     private var panel: NSHostingView<PlexPanelHost>?
     private(set) var playButton: NSHostingView<PlexWallPlayButton>?
     private var environment = EnvironmentValues()
-    private var shown: (version: Int, sort: PlexSort, show: PlexShow, search: String)?
+    private var shown: (version: Int, sort: PlexSort, show: PlexShow, quality: PlexQuality?, search: String)?
     /// The words of the search changed: its results start at the top, also when they come a moment later.
     private var searched = false
     private var typing = PlexTypeAhead()
@@ -124,15 +124,15 @@ final class PlexWallGrid: NSView {
         self.pictures = pictures
         if other { selection.clear(); shown = nil }
         if let shown, shown.search != search { searched = true }
-        let now = (catalog.version, catalog.sort, catalog.show)
-        if shown.map({ ($0.version, $0.sort, $0.show) != now }) ?? true {
-            let fromTheTop = searched || shown.map { $0.sort != now.1 || $0.show != now.2 } ?? true
+        let now = (catalog.version, catalog.sort, catalog.show, catalog.quality)
+        if shown.map({ ($0.version, $0.sort, $0.show, $0.quality) != now }) ?? true {
+            let fromTheTop = searched || shown.map { $0.sort != now.1 || $0.show != now.2 || $0.quality != now.3 } ?? true
             searched = false
             reload(fromTheTop: fromTheTop)
         } else if restyle {
             refill()
         }
-        shown = (now.0, now.1, now.2, search)
+        shown = (now.0, now.1, now.2, now.3, search)
         if restyle { placeButton() }
     }
 
@@ -375,7 +375,7 @@ final class PlexWallGrid: NSView {
     private func refill() { quietly { for (index, cell) in cells { fill(cell, index) } }; writeWords() }
 
     private func mark(_ cell: PlexWallCell, _ index: Int) {
-        cell.set(.init(selected: cell.title.map { selection.ids.contains($0.id) } ?? false, hovered: hovered == index, front: window?.isKeyWindow ?? false))
+        cell.set(.init(selected: cell.title.map { selection.ids.contains($0.id) } ?? false, hovered: hovered == index, front: window?.isKeyWindow ?? false, quality: catalog.sort == .quality))
     }
 
     private func marks() { quietly { for (index, cell) in cells { mark(cell, index) } }; writeWords() }

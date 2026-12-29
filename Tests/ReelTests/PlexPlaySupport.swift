@@ -21,9 +21,10 @@ final class PXPlay {
     private(set) var models: [PlayerModel] = []
 
     /// `long`: every film is the 40 second one with titled chapters; else the eight fixtures of the stand-in.
-    init(long: Bool = false, clock: Double = 0.5, realDurations: Bool = false) throws {
+    init(long: Bool = false, clock: Double = 0.5, realDurations: Bool = false, media: [URL] = []) throws {
         var options = PlexStandIn.Options()
         if long { options.media = [try PXSeam.fixture("chapters-titled.mkv")] }
+        if !media.isEmpty { options.media = media }
         options.realDurations = realDurations
         standIn = try PlexStandIn(options)
         let transport = transport, standIn = standIn

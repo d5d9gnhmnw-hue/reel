@@ -45,8 +45,8 @@ struct PlexResultCard: View {
         if case .title(let title) = found {
             VStack(alignment: .leading, spacing: 4) {
                 PlexResultPicture(desk: desk, title: title, size: CGSize(width: Self.width, height: 180)).modifier(PlexResultOutline(isOn: isOn))
-                Text(title.title).font(.system(size: 12)).foregroundStyle(isOn ? .hdrPrimary : .hdrSecondary).lineLimit(1).truncationMode(.tail)
-                Text(title.year > 0 ? String(title.year) : " ").font(.system(size: 11)).foregroundStyle(.hdrTertiary).monospacedDigit()
+                Text(title.title).font(.system(size: 12)).foregroundStyle(isOn ? AnyShapeStyle(.hdrPrimary) : AnyShapeStyle(PlexPosterWords(line: .title))).lineLimit(1).truncationMode(.tail)
+                Text(title.year > 0 ? String(title.year) : " ").font(.system(size: 11)).foregroundStyle(PlexPosterWords(line: .under)).monospacedDigit()
             }
             .frame(width: Self.width, alignment: .leading)
             .help(title.title)

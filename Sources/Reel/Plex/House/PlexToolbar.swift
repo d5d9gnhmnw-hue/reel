@@ -170,5 +170,10 @@ struct PlexArrangeChoices: View {
                 Toggle(show.words, isOn: Binding(get: { catalog.show == show }, set: { _ in catalog.arrange(catalog.sort, show: show) }))   // HDR-exempt: a menu item
             }
         }
+        Section(header: Text("Quality").hdrControl()) {
+            ForEach([nil] + PlexQuality.allCases, id: \.self) { quality in
+                Toggle(quality?.words ?? "Any Quality", isOn: Binding(get: { catalog.quality == quality }, set: { _ in catalog.arrange(catalog.sort, show: catalog.show, quality: quality) }))   // HDR-exempt: a menu item
+            }
+        }
     }
 }

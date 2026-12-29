@@ -145,6 +145,8 @@ final class NetworkSession: @unchecked Sendable {
         lock.unlock()
     }
 
+    func forgetReadAhead() { lock.lock(); lastPTS = nil; lock.unlock() }
+
     /// Seconds since the last data arrived; large while the server is silent.
     var secondsSinceData: Double { lock.lock(); defer { lock.unlock() }; return Date().timeIntervalSince(lastData) }
 

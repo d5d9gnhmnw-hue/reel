@@ -142,21 +142,23 @@ final class PlexWindow: NSWindow, WantsKeysBeforeMenu, ShowsOwnStatistics {
         case .watch: return (PlexPage.watch.isOffered ? "Watch" : PlexFeature.name, "")
         case .library(let id):
             guard let library = house.libraries.first(where: { $0.id == id }), let catalog = catalog(library) else { return (PlexFeature.name, "") }
-            return (library.title, catalog.version > 0 ? Self.count(catalog.count, kind: library.kind, show: catalog.show) : "")
+            // ("0 films in 4K" would be a claim while nobody knows yet.)
+            let isKnown = catalog.version > 0 && (catalog.count > 0 || catalog.quality == nil || catalog.qualities == .known)
+            return (library.title, isKnown ? Self.count(catalog.count, kind: library.kind, show: catalog.show, quality: catalog.quality) : "")
         case .film: return (navigation.pageTitle ?? "Film", navigation.pageCount ?? "")
         case .show: return (navigation.pageTitle ?? "Show", "")
         case .search: return ("Search", "")
         }
     }
 
-    static func count(_ count: Int, kind: PlexKind, show: PlexShow) -> String {
+    static func count(_ count: Int, kind: PlexKind, show: PlexShow, quality: PlexQuality? = nil) -> String {
         let what = (kind == .show ? "show" : "film") + (count == 1 ? "" : "s")
         let which = switch show {
         case .everything: ""
         case .unwatched: "unwatched "
         case .inProgress: "started "
         }
-        return "\(count.formatted(.number.locale(Locale(identifier: "en_US")))) \(which)\(what)"
+        return "\(count.formatted(.number.locale(Locale(identifier: "en_US")))) \(which)\(what)" + (quality.map { " in \($0.words)" } ?? "")
     }
 
     /// The list of a library as this window shows it. The titles are the same for all windows, and so is a mark; the order and the search are each window's own. The first window that

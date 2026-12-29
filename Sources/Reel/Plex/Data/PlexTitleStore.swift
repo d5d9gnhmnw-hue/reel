@@ -55,6 +55,7 @@ actor PlexTitleStore: PlexLiveStore {
     private var failure: PlexError?
 
     private var opened = false
+    private var hasReadFile = false
     private var loading: Task<PlexError?, Never>?
     private var waitingForFirst: [CheckedContinuation<Void, Never>] = []
     private var listeners: [UUID: AsyncStream<Void>.Continuation] = [:]
@@ -63,7 +64,22 @@ actor PlexTitleStore: PlexLiveStore {
     private var writing: Task<Void, Never>?
     private var unwritten = false
 
-    private struct Order: Hashable { let sort: PlexSort, show: PlexShow }
+    /// What the episodes of each show are there in. A list of shows does not say it, so the episodes are read, and only once somebody asks for it.
+    private var episodes: [PlexItemID: PlexQualities] = [:]
+    /// `changedAt` when they were read; nil: never.
+    private var episodesAt: Int?
+    private var readingEpisodes: Task<Void, Never>?
+    /// Asked for while the shows themselves were still coming.
+    private var wantsEpisodes = false
+    /// An arrangement went out that said so while the titles were being read.
+    private var saidLooking = false
+    /// The last reading failed at this moment: not tried again for a while, unless somebody asks for news.
+    private var episodesFailed: ContinuousClock.Instant?
+
+    private struct Order: Hashable {
+        let sort: PlexSort, show: PlexShow, quality: PlexQuality?
+        var needsQualities: Bool { sort == .quality || quality != nil }
+    }
 
     /// A mark set here, and what is known of it.
     private struct Held {
@@ -89,12 +105,17 @@ actor PlexTitleStore: PlexLiveStore {
     // MARK: What is shown
 
     /// Known from disk: at once. Never seen: when the first page is here (or the server could not be asked).
-    func arranged(_ sort: PlexSort, show: PlexShow) async -> PlexArrangement {
+    func arranged(_ sort: PlexSort, show: PlexShow) async -> PlexArrangement { await arranged(sort, show: show, quality: nil) }
+
+    func arranged(_ sort: PlexSort, show: PlexShow, quality: PlexQuality?) async -> PlexArrangement {
         open()
         if titles.isEmpty, loading != nil { await withCheckedContinuation { waitingForFirst.append($0) } }
-        let order = Order(sort: sort, show: show)
-        if let kept = made[order], kept.revision == revision { return kept.arrangement }
-        let arrangement = arrange(order)
+        let order = Order(sort: sort, show: show, quality: quality)
+        let known = order.needsQualities ? lookForQualities() : .known
+        if known == .looking, loading != nil { saidLooking = true }
+        if let kept = made[order], kept.revision == revision, kept.arrangement.qualities == known { return kept.arrangement }
+        var arrangement = arrange(order)
+        arrangement.qualities = known
         // (The last two: the one that is shown and the one before it.)
         if made.count >= 2, made[order] == nil, let old = made.min(by: { $0.value.revision < $1.value.revision })?.key { made[old] = nil }
         made[order] = (revision, arrangement)
@@ -102,8 +123,9 @@ actor PlexTitleStore: PlexLiveStore {
     }
 
     private func arrange(_ order: Order) -> PlexArrangement {
-        var left = order.show == .everything ? byName : byName.filter { index in
+        var left = order.show == .everything && order.quality == nil ? byName : byName.filter { index in
             let title = titles[index]
+            if let quality = order.quality, !title.quality.has(quality) { return false }
             switch order.show {
             case .everything: return true
             case .unwatched:
@@ -123,6 +145,7 @@ actor PlexTitleStore: PlexLiveStore {
                 case .added: return (b.addedAt, one.offset) < (a.addedAt, other.offset)
                 case .year: return (b.year, one.offset) < (a.year, other.offset)
                 case .duration: return (a.duration, one.offset) < (b.duration, other.offset)
+                case .quality: return (b.quality.rank, one.offset) < (a.quality.rank, other.offset)
                 case .title: return one.offset < other.offset
                 }
             }.map(\.element)
@@ -157,19 +180,29 @@ actor PlexTitleStore: PlexLiveStore {
 
     /// Once: what is on disk, and then the server only when it says that something is new.
     private func open() {
+        readFile()
         guard !opened else { return }
         opened = true
+        // (The list of libraries may itself be the one of last time: a lower number is no news, `check` asks. 0: the server does not say.)
+        if !complete || changedAt < library.changedAt || library.changedAt == 0 { _ = load(as: library.changedAt) }
+    }
+
+    /// Once: what is on disk. Asks nobody.
+    private func readFile() {
+        guard !hasReadFile else { return }
+        hasReadFile = true
         if let data = disk.read(client.server, fileName, .titles, limit: PlexDisk.titlesLimitEach, seen: true) {
             if let content = PlexTitleFile.read(data, owner: fileName) {
                 marks = content.marks.mapValues { Held(mark: $0) }
+                // (Of a server that does not say when it changed nobody knows whether they still hold.)
+                episodesAt = content.changedAt == 0 ? nil : content.qualitiesAt
+                if library.kind == .show { episodes = Dictionary(content.titles.map { ($0.id, $0.quality) }, uniquingKeysWith: { first, _ in first }) }
                 take(content.titles)
                 (changedAt, complete, marksMayBeOld) = (content.changedAt, content.complete, true)
             } else {
                 disk.remove(client.server, fileName, .titles)
             }
         }
-        // (The list of libraries may itself be the one of last time: a lower number is no news, `check` asks. 0: the server does not say.)
-        if !complete || changedAt < library.changedAt || library.changedAt == 0 { _ = load(as: library.changedAt) }
     }
 
     /// The titles as a whole, with everything worked out that goes with them.
@@ -211,6 +244,7 @@ actor PlexTitleStore: PlexLiveStore {
 
     func loadAgain() async throws(PlexError) {
         open()
+        (episodesAt, episodesFailed) = (nil, nil)
         if let error = await load(as: changedAt == 0 ? library.changedAt : changedAt).value { throw error }
     }
 
@@ -220,6 +254,8 @@ actor PlexTitleStore: PlexLiveStore {
         do {
             let answer = try await client.send(PlexRequest<PlexAnswer>(path: "/library/sections/all"))
             failure = nil
+            // (The server answers again: whoever waits for the qualities asks once more.)
+            if episodesFailed != nil { episodesFailed = nil; publish() }
             guard let now = answer.MediaContainer.directories.items.first(where: { $0.key == library.id }) else { return }
             // (0: the server does not say when it changed, so only reading again can tell.)
             if now.changedAt != changedAt || now.changedAt == 0 || !complete {
@@ -243,10 +279,77 @@ actor PlexTitleStore: PlexLiveStore {
             wake()
             // (Also when it failed: whoever shows nothing learns why.)
             if error != nil { publish() }
+            if wantsEpisodes, error == nil { _ = lookForQualities() }
+            // Whoever was told that it is being looked for hears how it ended, also when nothing is new.
+            if saidLooking { saidLooking = false; publish() }
             return error
         }
         loading = task
         return task
+    }
+
+    // MARK: Qualities
+
+    /// Films say it in their list. For shows the episodes are read when somebody first asks, and again when the library has changed since.
+    private func lookForQualities() -> PlexArrangement.Qualities {
+        guard library.kind == .show else {
+            // (Not whole: a first reading, or the file of an older Reel.)
+            return complete ? .known : loading != nil ? .looking : .unknown
+        }
+        if readingEpisodes != nil { return .looking }
+        if loading != nil { wantsEpisodes = true; return .looking }
+        if complete, episodesAt == changedAt { return .known }
+        if !complete { return .unknown }
+        if let failed = episodesFailed, failed.duration(to: .now) < .seconds(30) { return .unknown }
+        wantsEpisodes = false
+        episodesFailed = nil
+        readingEpisodes = Task {
+            let isWhole = await readEpisodes(as: changedAt)
+            readingEpisodes = nil
+            if !isWhole { episodesFailed = .now }
+            publish()
+        }
+        return .looking
+    }
+
+    /// Page by page; each page is shown as it comes. false: it broke off.
+    private func readEpisodes(as stamp: Int) async -> Bool {
+        var found: [PlexItemID: PlexQualities] = [:], ids: Set<PlexItemID> = []
+        var start = 0, requests = 0, wasFull = false
+        while requests < 400 {
+            guard disk.generation(client.server) == generation else { return false }
+            requests += 1
+            var request = PlexRequest<PlexAnswer>(path: "/library/sections/\(library.id)/all", maxBytes: 16 << 20, seconds: 30)
+            request.query = [("type", "4"), ("sort", "titleSort"), ("excludeElements", "Genre,Country,Director,Writer,Role"), ("excludeFields", "summary,tagline")]
+            guard let container = try? await client.send(request.page(start: start, size: Self.page)).MediaContainer else { return false }
+            let came = container.items.items.count + container.items.leftOut
+            var isNew = false, changed: Set<PlexItemID> = []
+            for one in container.items.items where ids.insert(one.title.id).inserted {
+                isNew = true
+                guard let show = one.episode?.show, !one.title.quality.isEmpty else { continue }
+                found[show, default: []].formUnion(one.title.quality)
+                if episodes[show]?.isSuperset(of: one.title.quality) != true { episodes[show, default: []].formUnion(one.title.quality); changed.insert(show) }
+            }
+            start += came
+            if !changed.isEmpty { put(changed); publish() }
+            // (As with the titles: nothing after a full page is a hole; after a short one the stated total was too high.)
+            if came == 0, wasFull, let total = container.totalSize, start < total { return false }
+            wasFull = came >= Self.page
+            if came == 0 || (!isNew && !container.items.items.isEmpty) { break }
+            if let total = container.totalSize, start >= total, came < Self.page { break }
+        }
+        guard disk.generation(client.server) == generation else { return false }
+        // What is not there any more goes only now.
+        let old = episodes
+        episodes = found
+        put(Set(old.keys).union(found.keys).filter { old[$0] != found[$0] })
+        episodesAt = stamp
+        write()
+        return true
+    }
+
+    private func put(_ shows: Set<PlexItemID>) {
+        for show in shows { if let index = place(show) { titles[index].quality = episodes[show] ?? [] } }
     }
 
     private func read(_ stamp: Int) async -> PlexError? {
@@ -263,8 +366,8 @@ actor PlexTitleStore: PlexLiveStore {
             let size = requests == 0 ? Self.firstPage : Self.page
             requests += 1
             var request = PlexRequest<PlexAnswer>(path: "/library/sections/\(library.id)/all", maxBytes: 16 << 20, seconds: 30)
-            // (A wish, not a promise (api.md 3.5): what a wall does not show is left out.)
-            request.query = [("type", library.kind == .show ? "2" : "1"), ("sort", "titleSort"), ("excludeElements", "Media,Genre,Country,Director,Writer,Role"),
+            // (A wish, not a promise (api.md 3.5): what a wall does not show is left out. `Media` says the quality of a film.)
+            request.query = [("type", library.kind == .show ? "2" : "1"), ("sort", "titleSort"), ("excludeElements", "Genre,Country,Director,Writer,Role"),
                              ("excludeFields", "summary,tagline")]
             let container: PlexAnswer.Container, asked = turn
             do {
@@ -287,6 +390,7 @@ actor PlexTitleStore: PlexLiveStore {
             for item in container.items.items where ids.insert(item.title.id).inserted {
                 var title = item.title
                 title.ground = title.picture.flatMap { grounds[$0] } ?? 0
+                if library.kind == .show { title.quality = episodes[title.id] ?? [] }
                 if marks[title.id] != nil { viewed[title.id] = item.lastViewedAt }
                 new.append(title)
             }
@@ -306,6 +410,8 @@ actor PlexTitleStore: PlexLiveStore {
         }
         guard disk.generation(client.server) == generation else { return .canceled }
         for index in found.indices where marks[found[index].id] != nil { apply(&found[index], viewed: viewed[found[index].id], asked: turns[index]) }
+        // (The episodes may have been read meanwhile: what they said last counts, not what was known when the page came.)
+        if library.kind == .show { for index in found.indices { found[index].quality = episodes[found[index].id] ?? [] } }
         // Everything is left alone when nothing changed.
         var same = false
         if !progressive, found.count == titles.count { same = found.allSatisfy { title in place(title.id).map { titles[$0] } == title } }
@@ -343,6 +449,8 @@ actor PlexTitleStore: PlexLiveStore {
                 guard let index = place(item.title.id) else { continue }
                 var title = item.title
                 title.ground = titles[index].picture == title.picture ? titles[index].ground : 0
+                // (Not asked for here: this is about the marks.)
+                title.quality = titles[index].quality
                 apply(&title, viewed: item.lastViewedAt, asked: asked)
                 // (The name stays: its place in the order comes with the next whole reading.)
                 title.title = titles[index].title
@@ -365,7 +473,8 @@ actor PlexTitleStore: PlexLiveStore {
     // MARK: Marks and colors
 
     func set(_ watched: PlexWatched, place where_: Float, of items: [PlexItemID]) async {
-        open()
+        // (A mark from the Watch page is no reason to read a whole library that nobody has opened.)
+        readFile()
         turn += 1
         var changed = false
         for id in items {
@@ -451,7 +560,8 @@ actor PlexTitleStore: PlexLiveStore {
 
     private func write() {
         unwritten = false
-        let content = PlexTitleFile.Content(changedAt: changedAt, complete: complete, titles: titles, marks: marks.filter { !$0.value.isTaken }.mapValues(\.mark))
+        let content = PlexTitleFile.Content(changedAt: changedAt, complete: complete, titles: titles, marks: marks.filter { !$0.value.isTaken }.mapValues(\.mark),
+                                           qualitiesAt: episodesAt)
         disk.write(PlexTitleFile.data(content, owner: fileName), client.server, fileName, .titles, generation: generation)
     }
 }

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 2.0.2 — 2026-12-28
+
+- Added: A Xelp library can be sorted by quality, and each poster then says its own: 4K, 1080p, 720p or SD.
+- Added: A Xelp library can be narrowed to one quality, also together with Unwatched or In Progress. A film in several versions counts for each of them, a show for what its episodes have.
+- Changed: The titles and years under the posters of Xelp Streaming follow the interface brightness you chose. Until now they stayed quiet.
+- Fixed: Some HDR films from a server were called SDR in the controls and in Media Information, though they played in HDR. They now say HDR10, HLG or Dolby Vision, like the same file on disk.
+- Fixed: A paused film that you mark as watched or unwatched no longer comes back into Continue Watching when a report of its place was just on its way to the server.
+- Fixed: Marking a film as watched on the Watch page no longer reads a whole library that you have not opened.
+- Fixed: A film's page gives an upright video its proper size. A phone video of 1080 by 1920 was called 4K.
+
 ## 2.0.1 — 2026-12-27
 
 - Changed: The Xelp button is always on the start page. If you are not signed in yet, it opens the sign-in page.

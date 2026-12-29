@@ -12,7 +12,9 @@ struct PlexHandMark: Sendable, Equatable {
 /// The titles of one library as a file: what a wall needs and nothing else, so that 20,000 are read in a moment. Anything that is not exactly
 /// what was written here (damaged, of another library, of an older Reel) reads as nothing.
 enum PlexTitleFile {
-    static let version: UInt16 = 1
+    /// 2: with the qualities. Version 1 is still read: its titles and marks stand, and the server is asked for the rest.
+    static let version: UInt16 = 2
+    static let oldest: UInt16 = 1
     private static let magic: UInt32 = 0x5258_5054   // "RXPT"
     static let most = 100_000
 
@@ -22,6 +24,8 @@ enum PlexTitleFile {
         var complete = true
         var titles: [PlexTitle] = []
         var marks: [PlexItemID: PlexHandMark] = [:]
+        /// `changedAt` of the library when the qualities of its shows were read; nil: never.
+        var qualitiesAt: Int?
     }
 
     static func data(_ content: Content, owner: String) -> Data {
@@ -32,6 +36,7 @@ enum PlexTitleFile {
         out.add(owner)
         out.add(Int64(content.changedAt))
         out.add(UInt8(content.complete ? 1 : 0))
+        out.add(Int64(content.qualitiesAt ?? -1))
         out.add(UInt32(content.titles.count))
         for title in content.titles { out.add(title) }
         out.add(UInt32(content.marks.count))
@@ -49,13 +54,13 @@ enum PlexTitleFile {
         let checkLength = SHA256.byteCount
         guard data.count > checkLength, Data(SHA256.hash(data: data.dropLast(checkLength))) == data.suffix(checkLength) else { return nil }
         var from = PlexByteReader(data.dropLast(checkLength))
-        guard from.integer(UInt32.self) == magic, from.integer(UInt16.self) == version, from.text() == owner,
-              let changed = from.integer(Int64.self), let complete = from.integer(UInt8.self),
+        guard from.integer(UInt32.self) == magic, let version = from.integer(UInt16.self), (oldest...Self.version).contains(version), from.text() == owner,
+              let changed = from.integer(Int64.self), let complete = from.integer(UInt8.self), let qualitiesAt = version > 1 ? from.integer(Int64.self) : -1,
               let count = from.integer(UInt32.self), count <= most else { return nil }
-        var content = Content(changedAt: Int(changed), complete: complete == 1)
+        var content = Content(changedAt: Int(changed), complete: complete == 1 && version > 1, qualitiesAt: qualitiesAt < 0 ? nil : Int(qualitiesAt))
         content.titles.reserveCapacity(Int(count))
         for _ in 0..<count {
-            guard let title = from.title() else { return nil }
+            guard let title = from.title(version) else { return nil }
             content.titles.append(title)
         }
         guard let marked = from.integer(UInt32.self), marked <= most else { return nil }
@@ -99,6 +104,7 @@ struct PlexBytes {
         add(title.watched)
         add(title.picture ?? "")
         add(title.ground)
+        add(title.quality.rawValue)
     }
 }
 
@@ -137,12 +143,13 @@ struct PlexByteReader {
         }
     }
 
-    mutating func title() -> PlexTitle? {
+    mutating func title(_ version: UInt16 = PlexTitleFile.version) -> PlexTitle? {
         guard let id = text().flatMap(PlexItemID.init), let kind = integer(UInt8.self), kind < 4, let name = text(), let sortName = text(),
               let year = integer(Int16.self), let added = integer(UInt32.self), let updated = integer(UInt32.self), let duration = integer(UInt32.self),
-              let place = integer(UInt32.self), let watched = watched(), let picture = text(), let ground = integer(UInt32.self) else { return nil }
+              let place = integer(UInt32.self), let watched = watched(), let picture = text(), let ground = integer(UInt32.self),
+              let quality = version > 1 ? integer(UInt8.self) : 0 else { return nil }
         return PlexTitle(id: id, kind: [.movie, .show, .season, .episode][Int(kind)], title: name, sortTitle: sortName.isEmpty ? name : sortName, year: year,
                          addedAt: added, updatedAt: updated, duration: Float(bitPattern: duration), place: Float(bitPattern: place), watched: watched,
-                         picture: PlexClean.path(picture), ground: ground)
+                         picture: PlexClean.path(picture), ground: ground, quality: PlexQualities(rawValue: quality))
     }
 }

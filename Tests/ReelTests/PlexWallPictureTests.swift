@@ -131,7 +131,8 @@ final class PlexWallPictureTests: XCTestCase {
             guard cell.title == title else { say("title \(cell.title?.title ?? "nil") for \(title.title)"); continue }
             if cell.box.frame != grid.geometry.frame(at) || cell.box.isHidden { say("at another place") }
             let selected = grid.selection.ids.contains(title.id), hovered = grid.hovered == at, seen = grid.visible.contains(at)
-            let lines = PlexWallLines(title: title.title, second: PlexWallWords.second(title), titleColor: selected || hovered ? style.primary : style.secondary, secondColor: style.tertiary,
+            let lines = PlexWallLines(title: title.title, second: PlexWallWords.second(title, quality: wall.catalog.sort == .quality), titleColor: selected || hovered || style.raised ? style.primary : style.secondary,
+                                      secondColor: style.raised ? style.secondary : style.tertiary,   // (with a brightness chosen both lines are ordinary text)
                                       width: grid.geometry.posterWidth, scale: scale, raised: style.raised)
             if cell.lines != lines { say("words \(cell.lines?.title ?? "nil"), or their color, width or scale") }
             if there || seen {
@@ -241,7 +242,7 @@ final class PlexWallPictureTests: XCTestCase {
             case 7: name = "jump"; grid.scroll(to: CGFloat(random(Int(max(1, grid.geometry.contentHeight)))))
             case 8: name = "key"; grid.go(one(of: [.home, .end, .pageDown, .pageUp, .down, .up, .left, .right]), shift: random(3) == 0)
             case 9: name = "pinch"; grid.pinch(by: one(of: [0.3, -0.3]), at: CGPoint(x: 300, y: grid.offset + 200))
-            case 10: name = "order"; wall.catalog.arrange(one(of: [.year, .title]), show: one(of: [.everything, .everything, .unwatched, .inProgress])); wait = 0.25
+            case 10: name = "order"; wall.catalog.arrange(one(of: [.year, .title, .quality]), show: one(of: [.everything, .everything, .unwatched, .inProgress]), quality: one(of: [nil, nil, .uhd])); wait = 0.25
             case 11: name = "search"; let text = one(of: ["", "", "harbor", "12", "nothing at all"]); wall.catalog.narrow(text); wall.search.text = text; wait = 0.08
             case 12: name = "resize"; window.setContentSize(NSSize(width: 700 + random(700), height: 400 + random(500)))
             case 13: name = "display"; window.scaleNow = one(of: [1, 2]); tellScale(window)

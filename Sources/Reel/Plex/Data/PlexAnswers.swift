@@ -168,6 +168,7 @@ struct PlexItemAnswer: Decodable, Sendable {
             episode = PlexEpisodePlace(show: show, showTitle: box.text(.grandparentTitle) ?? "", season: Int(box.number(.parentIndex, at: 1e5)), number: Int(box.number(.index, at: 1e6)))
         }
         media = box.list(PlexMediaAnswer.self, .Media)
+        title.quality = media.reduce(into: []) { found, one in if let quality = one.quality { found.insert(PlexQualities(quality)) } }
         chapters = box.list(PlexSpanAnswer.self, .Chapter).prefix(500).compactMap { $0.end > $0.start ? PlexChapter(start: $0.start, end: $0.end, title: $0.tag) : nil }
         markers = box.list(PlexSpanAnswer.self, .Marker).prefix(100).compactMap { span in
             // (The documentation writes "credit" in its list and "credits" in its example.)
@@ -250,13 +251,15 @@ struct PlexPartAnswer: Decodable, Sendable {
 
 struct PlexMediaAnswer: Decodable, Sendable {
     var id = 0, container = "", width = 0, height = 0, bitrate = 0, videoCodec = "", profile = "", audioCodec = "", audioChannels = 0, parts: [PlexPartAnswer] = []
-    private enum Key: String, CodingKey { case id, container, width, height, bitrate, videoCodec, videoProfile, audioCodec, audioChannels, Part }
+    var quality: PlexQuality?
+    private enum Key: String, CodingKey { case id, container, width, height, videoResolution, bitrate, videoCodec, videoProfile, audioCodec, audioChannels, Part }
     init(from decoder: any Decoder) throws {
         let box = try decoder.container(keyedBy: Key.self)
         id = Int(box.number(.id))
         container = box.text(.container, 40) ?? ""
         width = Int(box.number(.width, at: 1e5))
         height = Int(box.number(.height, at: 1e5))
+        quality = PlexQuality(width: width, height: height) ?? box.words(.videoResolution).flatMap { PlexQuality(word: $0) }
         bitrate = Int(box.number(.bitrate, at: 1e9))
         videoCodec = box.text(.videoCodec, 40) ?? ""
         profile = box.text(.videoProfile, 40) ?? ""

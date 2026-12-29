@@ -150,8 +150,8 @@ struct PlexNewPoster: View {
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(isSelected ? AnyShapeStyle(.hdr(.accentColor)) : AnyShapeStyle(.hdrWhite(0.12)), lineWidth: isSelected ? 3 : 1))
                 .padding(.bottom, 2)
-            Text(title.title).font(.system(size: 12)).foregroundStyle(isSelected ? .hdrPrimary : .hdrSecondary).lineLimit(1)
-            Text(Self.line(title)).font(.system(size: 11)).monospacedDigit().foregroundStyle(.hdrTertiary).lineLimit(1)
+            Text(title.title).font(.system(size: 12)).foregroundStyle(isSelected ? AnyShapeStyle(.hdrPrimary) : AnyShapeStyle(PlexPosterWords(line: .title))).lineLimit(1)
+            Text(Self.line(title)).font(.system(size: 11)).monospacedDigit().foregroundStyle(PlexPosterWords(line: .under)).lineLimit(1)
         }
         .frame(width: Self.width, alignment: .leading)
         .contentShape(Rectangle())

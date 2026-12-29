@@ -29,10 +29,8 @@ enum PlexFilmWords {
     }
 
     static func resolution(width: Int, height: Int) -> String {
-        if width >= 3200 || height >= 1800 { return "4K" }
-        if width >= 1800 || height >= 1000 { return "1080p" }
-        if width >= 1200 || height >= 700 { return "720p" }
-        return height > 0 ? "\(height)p" : ""
+        guard let quality = PlexQuality(width: width, height: height), quality != .sd else { return height > 0 ? "\(width > 0 ? min(width, height) : height)p" : "" }
+        return quality.words
     }
 
     static func range(_ range: HDRFormat) -> String {

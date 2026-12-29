@@ -11,6 +11,10 @@ final class PlexCatalog {
     private(set) var version = 0
     private(set) var sort = PlexSort.title
     private(set) var show = PlexShow.everything
+    /// Only what is there in this one; nil: all.
+    private(set) var quality: PlexQuality?
+    /// Whether the qualities are known, when they matter for this order.
+    private(set) var qualities = PlexArrangement.Qualities.known
     /// Why there may be nothing, or nothing new: the last asking failed.
     private(set) var failure: PlexError?
 
@@ -56,9 +60,13 @@ final class PlexCatalog {
         Task { await live.seen(new) }
     }
 
-    func arrange(_ sort: PlexSort, show: PlexShow) {
+    /// The quality stays what it is.
+    func arrange(_ sort: PlexSort, show: PlexShow) { arrange(sort, show: show, quality: quality) }
+
+    func arrange(_ sort: PlexSort, show: PlexShow, quality: PlexQuality?) {
         self.sort = sort
         self.show = show
+        self.quality = quality
         make()
     }
 
@@ -119,18 +127,19 @@ final class PlexCatalog {
             // (Listening starts before the first asking, so that nothing is missed in between.)
             if listener == nil { listen(to: await store.changes()) }
             while done != asked {
-                let now = (asked: asked, sort: sort, show: show, text: text)
-                let made = await store.arranged(now.sort, show: now.show)
+                let now = (asked: asked, sort: sort, show: show, quality: quality, text: text)
+                let made = await store.arranged(now.sort, show: now.show, quality: now.quality)
                 let left = await Self.places(in: made, matching: now.text)
                 let failed = await (store as? any PlexLiveStore)?.trouble()
                 done = now.asked
                 // Something else is wanted meanwhile: it is made next. New titles alone do not hold this one back.
-                guard sort == now.sort, show == now.show, text == now.text else { continue }
+                guard sort == now.sort, show == now.show, quality == now.quality, text == now.text else { continue }
                 failure = failed
                 // (Nothing at all and a reason for it is no empty library.)
                 if made.titles.isEmpty, failed != nil, version == 0 { continue }
                 arrangement = made
                 narrowed = left
+                if qualities != made.qualities { qualities = made.qualities }
                 count = left?.count ?? made.titles.count
                 version += 1
             }

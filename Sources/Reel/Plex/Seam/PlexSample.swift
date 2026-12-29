@@ -34,12 +34,14 @@ enum PlexSample {
         return PlexTitle(id: id(1_000 + number), kind: .movie, title: name, sortTitle: name.replacingOccurrences(of: "The ", with: "").replacingOccurrences(of: "A ", with: ""),
                          year: Int16(1950 + number * 13 % 75), addedAt: UInt32(1_760_000_000 + number * 3_600), updatedAt: UInt32(1_760_000_000 + number * 3_600),
                          duration: duration, place: number % 7 == 0 && number % 3 != 0 ? duration / 3 : 0, watched: watched,
-                         picture: "/library/metadata/\(1_000 + number)/thumb/1", ground: UInt32(number &* 2_654_435 & 0xFFFFFF))
+                         picture: "/library/metadata/\(1_000 + number)/thumb/1", ground: UInt32(number &* 2_654_435 & 0xFFFFFF),
+                         quality: number % 11 == 0 ? [PlexQualities(.uhd), PlexQualities(.hd1080)] : PlexQualities(PlexQuality.allCases[number % 4]))
     }
 
     static func show(_ number: Int) -> PlexTitle {
         PlexTitle(id: id(900_000 + number), kind: .show, title: "\(seconds[number % 10]) Street", sortTitle: "\(seconds[number % 10]) Street", year: Int16(2010 + number % 15),
-                  addedAt: UInt32(1_760_000_000 + number * 7_200), watched: .partly(left: 9), picture: "/library/metadata/\(900_000 + number)/thumb/1")
+                  addedAt: UInt32(1_760_000_000 + number * 7_200), watched: .partly(left: 9), picture: "/library/metadata/\(900_000 + number)/thumb/1",
+                  quality: number % 2 == 0 ? [PlexQualities(.hd1080), PlexQualities(.hd720)] : PlexQualities(.uhd))
     }
 
     static func titles(in library: PlexLibrary, films count: Int) -> [PlexTitle] { library.kind == .show ? (0..<12).map(show) : (0..<count).map(film) }
@@ -69,6 +71,7 @@ actor PlexSampleStore: PlexTitleStoring {
             case .added: ($1.addedAt, $0.id.raw) < ($0.addedAt, $1.id.raw)
             case .year: ($1.year, $0.sortTitle) < ($0.year, $1.sortTitle)
             case .duration: ($0.duration, $0.id.raw) < ($1.duration, $1.id.raw)
+            case .quality: ($1.quality.rank, $0.sortTitle, $0.id.raw) < ($0.quality.rank, $1.sortTitle, $1.id.raw)
             }
         }
         return PlexArrangement(titles: sorted, keys: sorted.map { PlexArrangement.folded($0.title) })

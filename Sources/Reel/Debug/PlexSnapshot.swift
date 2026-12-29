@@ -355,6 +355,11 @@ extension DebugCommands {
         house.forgetRefusedMark()
         await shot("library-gone", window)
 
+        // A small library with nothing started in 4K.
+        window = await fresh(PlexFakeWorld(films: 3), place: .library("1"))
+        window.flatMap(PlexCommands.catalog)?.arrange(.title, show: .inProgress, quality: .uhd)
+        await shot("wall-4k-nothing", window)
+
         // The server's pages.
         world = PlexFakeWorld(films: 1_204)
         window = await fresh(world, place: .library("1"))
@@ -363,6 +368,13 @@ extension DebugCommands {
         window?.navigation.searchText = "harbor"
         await shot("wall-search", window)
         window?.navigation.searchText = ""
+        // Sorted by quality; only what is there in 4K.
+        let films = window.flatMap(PlexCommands.catalog)
+        films?.arrange(.quality, show: .everything)
+        await shot("wall-by-quality", window)
+        films?.arrange(.title, show: .unwatched, quality: .uhd)
+        await shot("wall-4k", window)
+        films?.arrange(.title, show: .everything, quality: nil)
         window?.navigation.go(to: .watch)
         await shot("watch", window)
         window?.navigation.go(to: .library("2"))

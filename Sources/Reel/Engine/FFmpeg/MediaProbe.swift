@@ -27,7 +27,8 @@ enum MediaProbe {
     /// Containers often omit color tags (Matroska Colour elements are optional; VP9 has no
     /// transfer field at all), while the codec bitstream carries them. When the container
     /// leaves the primary video's transfer or primaries unspecified, decode its first
-    /// keyframe and take the color tags and HDR metadata from the frame.
+    /// keyframe and take the color tags and HDR metadata from the frame. A finished film on a server is looked at like a file when its
+    /// format can be HDR (it was called SDR while its picture was HDR); any other is opened without a detour, and a station or a broadcast cannot be read twice.
     static func refined(_ info: MediaInfo, using demuxer: Demuxer) -> MediaInfo {
         // A raw audio stream with no length (MLP, TrueHD): find it by reading the packets (Music/MusicDuration.swift).
         if info.duration <= 0 || demuxer.isChainedAudioOgg, info.isAudioOnly, let scanned = MusicDuration.scan(demuxer.url) {
@@ -35,7 +36,9 @@ enum MediaProbe {
             measured.duration = scanned
             return measured
         }
-        guard let video = info.primaryVideo, demuxer.url.isFileURL else { return info }
+        guard let video = info.primaryVideo else { return info }
+        let canBeHDR = ["hevc", "av1", "vp9"].contains(video.codecName) || video.hdr.primaries == "bt2020"
+        guard demuxer.url.isFileURL || canBeHDR && demuxer.isFilmFromServer else { return info }
         let missingTags = video.hdr.transfer == nil || video.hdr.primaries == nil
         // HDR10 streams often carry mastering/light-level SEI that the container does not repeat.
         let missingMetadata = video.hdr.format == .hdr10 && !video.hdr.hasStaticMetadata && ["hevc", "av1"].contains(video.codecName)
@@ -63,7 +66,7 @@ enum MediaProbe {
     /// Decodes one keyframe (VideoToolbox when possible) and reports what the frame says
     /// about itself. Rewinds the demuxer afterwards.
     private static func firstFrameColor(streamIndex: Int, demuxer: Demuxer) -> HDRMetadata? {
-        defer { try? demuxer.rewind() }
+        defer { try? demuxer.rewind(); demuxer.forgetReadAhead() }
         guard let decoder = try? VideoDecoder(parameters: demuxer.codecParameters(streamIndex), timeBase: demuxer.timeBase(streamIndex),
                                               frameRate: demuxer.averageFrameRate(streamIndex),
                                               startOffsetSeconds: demuxer.startOffsetSeconds, hardware: true) else { return nil }

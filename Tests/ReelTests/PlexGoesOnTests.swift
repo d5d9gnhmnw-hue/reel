@@ -269,6 +269,28 @@ final class PlexGoesOnTests: XCTestCase {
         XCTAssertFalse(try isStarted("100000"))
     }
 
+    /// A report that is on its way when the mark is set reached the server after it, and the film was back in Continue Watching (once in ten full runs, Dec 28 2026).
+    func testAReportOnItsWayDoesNotUndoAMark() throws {
+        for watched in [true, false] {
+            px = try PXPlay(long: true)
+            let model = px.play(["100000"], from: .beginning)
+            K6.spin(1)
+            try px.standIn.fault("slow", ["delay": "700", "path": "/:/timeline"])
+            let before = try px.reports("100000").count
+            model.pause()
+            K6.spin(5) { (try? px.reports("100000").count) ?? 0 > before }
+            let reporter = px.reporter
+            try PXPlay.finish { try await reporter.mark([PlexItemID("100000")!], watched: watched, when: Date()) }
+            K6.spin(1.5)
+            XCTAssertFalse(try isStarted("100000"), "watched \(watched)")
+            XCTAssertEqual(try px.item("100000")["viewCount"] as? Int, watched ? 1 : nil)
+            try px.standIn.faultsOff()
+            closed(model)
+            XCTAssertFalse(try isStarted("100000"), "after closing, watched \(watched)")
+            px.end()
+        }
+    }
+
     // MARK: The next episode
 
     func testFourEpisodesAskOnceWhoIsThere() throws {

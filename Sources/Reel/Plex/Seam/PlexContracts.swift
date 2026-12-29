@@ -154,6 +154,8 @@ struct PlexTitle: Sendable, Identifiable, Hashable {
     var picture: String?
     /// The poster's average color (0x00RRGGBB), worked out when it was first decoded; 0: not known.
     var ground: UInt32 = 0
+    /// The sizes its files have; empty: not known (for a show until somebody asks, `PlexTitleStore`).
+    var quality: PlexQualities = []
 }
 
 /// A film, an episode or a show with everything its page shows.
@@ -252,13 +254,14 @@ protocol PlexQuerying: Sendable {
 // MARK: - Titles and pictures
 
 enum PlexSort: String, Sendable, Codable, CaseIterable, Hashable {
-    case title, added, year, duration
+    case title, added, year, duration, quality
     var words: String {
         switch self {
         case .title: "Title"
         case .added: "Date Added"
         case .year: "Year"
         case .duration: "Duration"
+        case .quality: "Quality"
         }
     }
 }
@@ -279,6 +282,10 @@ struct PlexArrangement: Sendable {
     let titles: [PlexTitle]
     /// What a search compares, folded beforehand (`folded`), one for each title.
     let keys: [String]
+    /// Whether the qualities are known, when it was asked for one or ordered by them.
+    var qualities = Qualities.known
+    enum Qualities: Sendable { case known, looking, unknown }
+
     static let empty = PlexArrangement(titles: [], keys: [])
 
     static func folded(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US")) }
@@ -288,12 +295,23 @@ struct PlexArrangement: Sendable {
 protocol PlexTitleStoring: Sendable {
     /// What is known now: from disk at once, later with what the server added.
     func arranged(_ sort: PlexSort, show: PlexShow) async -> PlexArrangement
+    /// The same with only what is there in `quality` (nil: all).
+    func arranged(_ sort: PlexSort, show: PlexShow, quality: PlexQuality?) async -> PlexArrangement
     /// Each time there is something new to show. Ends with its task.
     func changes() async -> AsyncStream<Void>
     /// Load Again.
     func loadAgain() async throws(PlexError)
     /// A mark set by hand shows at once (and is taken back the same way).
     func set(_ watched: PlexWatched, place: Float, of items: [PlexItemID]) async
+}
+
+extension PlexTitleStoring {
+    func arranged(_ sort: PlexSort, show: PlexShow, quality: PlexQuality?) async -> PlexArrangement {
+        let all = await arranged(sort, show: show)
+        guard let quality else { return all }
+        let left = all.titles.indices.filter { all.titles[$0].quality.has(quality) }
+        return PlexArrangement(titles: left.map { all.titles[$0] }, keys: left.map { all.keys[$0] }, qualities: all.qualities)
+    }
 }
 
 /// The sizes pictures are asked for in, in pixels: few, so that the server can use its work again.

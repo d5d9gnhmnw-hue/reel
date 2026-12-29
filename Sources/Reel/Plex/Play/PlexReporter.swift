@@ -8,6 +8,8 @@ actor PlexReporter: PlexReporting {
     private let ended: @Sendable (PlexServerKey, PlexItemID, String, String?) -> Void
     private var running: Task<Void, Never>?
     private var again = false
+    /// The title of the report that is on its way, and who waits until it is over.
+    private var onItsWay: String?, waitsForIt: [CheckedContinuation<Void, Never>] = []
     /// Sessions the server has ended: nothing more is asked about them.
     private var over: Set<String> = []
     /// Titles (`Entry.key`) the server could not answer for, and when: the others do not wait for them.
@@ -80,6 +82,8 @@ actor PlexReporter: PlexReporting {
         var passed: Set<String> = []
         while passed.count < Self.refusalsARound, let entry = outbox.next(server: client.server.raw, but: passed, refused: refused) {
             if over.contains(entry.session) { outbox.drop(entry); continue }
+            onItsWay = entry.item
+            defer { onItsWay = nil; waitsForIt.forEach { $0.resume() }; waitsForIt = [] }
             do throws(PlexError) {
                 try await send(entry)
                 refused[entry.key] = nil
@@ -203,6 +207,9 @@ actor PlexReporter: PlexReporting {
         for item in items {
             // (Before the server is asked: the clock of a paused film goes on meanwhile.)
             let mark = PlexSessions.known(client.server, item).flatMap { outbox.mark(server: client.server.raw, item: item.raw, session: $0) }
+            // A report that is on its way would reach the server after the mark and undo it. (Whatever comes later knows of the mark.
+            // Each report ends within the time limits of its requests.)
+            while onItsWay == item.raw { await withCheckedContinuation { waitsForIt.append($0) } }
             do {
                 try await scrobble(item.raw, watched)
             } catch {

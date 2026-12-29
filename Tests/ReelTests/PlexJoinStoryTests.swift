@@ -322,7 +322,11 @@ final class PlexJoinStoryTests: XCTestCase {
         house.show(.library("1"), inNewWindow: true)
         let two = try XCTUnwrap(house.windows.last)
         await wait("the second wall") { PlexCommands.catalog(two)?.count == 20_000 }
-        PlexCommands.catalog(two)?.arrange(.year, show: .everything)
+        let orders = PlexCommands.catalog(two)?.version ?? 0
+        PlexCommands.catalog(two)?.arrange(.year, show: .everything, quality: .hd720)
+        await wait("what is there in 720p") { PlexCommands.catalog(two)?.version ?? 0 > orders }
+        let in720 = PlexCommands.catalog(two)?.count ?? 0
+        XCTAssertGreaterThan(in720, 0)
         await wait("the titles on disk", 20) { PlexDisk.shared.bytes(.titles) > 500_000 }
         await pause(0.5)
         let narrowed = films.count
@@ -342,7 +346,9 @@ final class PlexJoinStoryTests: XCTestCase {
         await wait("both walls") { next.windows.allSatisfy { PlexCommands.catalog($0)?.version ?? 0 > 0 } }
         let searching = try XCTUnwrap(next.windows.first { $0.navigation.searchText == "harbor" }), whole = try XCTUnwrap(next.windows.first { $0.navigation.searchText.isEmpty })
         await wait("the search of the first") { PlexCommands.catalog(searching)?.count == narrowed }
-        await wait("the order of the second") { PlexCommands.catalog(whole)?.count == 20_000 && PlexCommands.catalog(whole)?.sort == .year }
+        await wait("the order of the second") { PlexCommands.catalog(whole)?.count == in720 && PlexCommands.catalog(whole)?.sort == .year }
+        XCTAssertEqual(PlexCommands.catalog(whole)?.quality, .hd720)
+        XCTAssertNil(PlexCommands.catalog(searching)?.quality)
         XCTAssertEqual(PlexCommands.catalog(searching)?.sort, .title)
         try standIn.faultsOff()
         next.tryAgain()

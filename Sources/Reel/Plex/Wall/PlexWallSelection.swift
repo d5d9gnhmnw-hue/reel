@@ -92,7 +92,14 @@ struct PlexTypeAhead: Sendable {
 
 /// The words of a wall: under a poster, beside the scroll bar, and when there is nothing.
 enum PlexWallWords {
-    /// The second line of a cell.
+    /// The second line of a cell. `quality`: with the best one in front, "4K · 1998". (Short for shows: it has to fit under the smallest poster.)
+    static func second(_ title: PlexTitle, quality: Bool) -> String {
+        var line = second(title)
+        guard quality, let best = title.quality.best else { return line }
+        if title.kind == .show, case .partly(let left) = title.watched, left > 0 { line = "\(left) left" }
+        return line.isEmpty ? best.words : "\(best.words) · \(line)"
+    }
+
     static func second(_ title: PlexTitle) -> String {
         if title.kind == .show, case .partly(let left) = title.watched, left > 0 { return "\(left) unwatched" }
         let year = title.year > 0 ? String(title.year) : ""
@@ -121,12 +128,22 @@ enum PlexWallWords {
         case .duration:
             let minutes = Int(title.duration) / 60
             return minutes < 60 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+        case .quality: return title.quality.best?.words ?? "—"
         }
     }
 
     /// A search that finds nothing says so: the library itself is not empty.
-    static func nothing(_ show: PlexShow, search: String = "") -> String {
+    static func nothing(_ show: PlexShow, search: String = "", quality: PlexQuality? = nil, known: PlexArrangement.Qualities = .known) -> String {
+        if let quality, known == .looking { return "Looking for titles in \(quality.words)…" }
+        if quality != nil, known == .unknown { return "The quality could not be read from the server." }
         if !PlexArrangement.folded(search).isEmpty { return "Nothing found." }
+        if let quality {
+            return switch show {
+            case .everything: "Nothing in \(quality.words) here."
+            case .unwatched: "Nothing unwatched in \(quality.words) here."
+            case .inProgress: "Nothing in progress in \(quality.words)."
+            }
+        }
         return switch show {
         case .everything: "This library is empty."
         case .unwatched: "Nothing unwatched here."

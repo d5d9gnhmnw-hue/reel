@@ -6,6 +6,9 @@ struct PlexWallStyle: Equatable {
     var primary: CGColor
     var secondary: CGColor
     var tertiary: CGColor
+    /// The two lines under a poster that is neither under the pointer nor selected.
+    var title: CGColor
+    var under: CGColor
     var idle: CGColor
     var hover: CGColor
     var selected: CGColor
@@ -34,6 +37,7 @@ struct PlexWallStyle: Equatable {
         let accent = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue   // HDR-exempt: raised two lines down
         let outline = color(.hdr(Color(red: accent.redComponent, green: accent.greenComponent, blue: accent.blueComponent)))
         return PlexWallStyle(primary: color(.hdrPrimary), secondary: color(.hdrSecondary), tertiary: color(.hdrTertiary),
+                             title: color(PlexPosterWords.style(.title, in: hdr)), under: color(PlexPosterWords.style(.under, in: hdr)),
                              idle: color(.hdrWhite(0.12)), hover: color(.hdrWhite(0.4)), selected: outline, selectedBehind: color(.hdrWhite(0.5)),
                              box: color(.hdrWhite(0.08)), bar: color(.hdr(Color(red: 0.35, green: 0.7, blue: 1))), barGround: CGColor(gray: 0, alpha: 0.5),
                              raised: hdr.isActive)
@@ -87,7 +91,8 @@ struct PlexWallLines: Equatable, @unchecked Sendable {   // (CGColor does not ch
 /// One title on the wall: the picture, the words, the outline. Layers only, no view: the wall keeps them in a pool and uses them again.
 @MainActor
 final class PlexWallCell {
-    struct Mark: Equatable { var selected = false, hovered = false, front = false }
+    /// `quality`: the wall is sorted by it, so each poster says its own.
+    struct Mark: Equatable { var selected = false, hovered = false, front = false, quality = false }
 
     /// All of it, at its place on the wall.
     let box = CALayer()
@@ -182,8 +187,9 @@ final class PlexWallCell {
     /// The words this cell should have now. Those of another title go at once; the same ones in another color or width stay until the new ones are drawn.
     private func write() {
         guard let style, let mark, box.bounds.width > 0 else { return }
-        let new = PlexWallLines(title: title?.title ?? "", second: title.map(PlexWallWords.second) ?? "", titleColor: mark.selected || mark.hovered ? style.primary : style.secondary,
-                                secondColor: style.tertiary, width: box.bounds.width, scale: scale, raised: style.raised)
+        let new = PlexWallLines(title: title?.title ?? "", second: title.map { PlexWallWords.second($0, quality: mark.quality) } ?? "",
+                                titleColor: mark.selected || mark.hovered ? style.primary : style.title,
+                                secondColor: style.under, width: box.bounds.width, scale: scale, raised: style.raised)
         guard new != lines else { return }
         lines = new
         if let drawn, drawn.title != new.title || drawn.second != new.second { self.drawn = nil; words.contents = nil }

@@ -147,10 +147,10 @@ struct PlexQueries: PlexQuerying, PlexRemembering {
 
     private static func unpack(_ data: Data) -> [PlexDetails]? {
         var from = PlexByteReader(data)
-        guard from.integer(UInt16.self) == PlexTitleFile.version, let count = from.integer(UInt32.self), count <= 500 else { return nil }
+        guard let version = from.integer(UInt16.self), (PlexTitleFile.oldest...PlexTitleFile.version).contains(version), let count = from.integer(UInt32.self), count <= 500 else { return nil }
         var found: [PlexDetails] = []
         for _ in 0..<count {
-            guard let title = from.title(), let summary = from.text(), let wide = from.text(), let show = from.text(), let showTitle = from.text(),
+            guard let title = from.title(version), let summary = from.text(), let wide = from.text(), let show = from.text(), let showTitle = from.text(),
                   let season = from.integer(UInt32.self), let number = from.integer(UInt32.self) else { return nil }
             var one = PlexDetails(title: title, summary: summary, wide: PlexClean.path(wide))
             if let show = PlexItemID(show) { one.episode = PlexEpisodePlace(show: show, showTitle: showTitle, season: Int(season), number: Int(number)) }

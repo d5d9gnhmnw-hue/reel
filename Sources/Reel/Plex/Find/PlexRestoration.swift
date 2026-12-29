@@ -27,6 +27,8 @@ enum PlexRestoration {
         var anchorTop = 0.0
         var sort = PlexSort.title
         var show = PlexShow.everything
+        /// (Optional, so that windows an older Reel saved can still be read.)
+        var quality: PlexQuality?
     }
 
     static var house: () -> PlexHouse = { .shared }
@@ -83,7 +85,7 @@ enum PlexRestoration {
         var state = Window(frame: window.styleMask.contains(.fullScreen) ? "" : NSStringFromRect(window.frame), place: navigation.place, library: navigation.library, search: navigation.searchText,
                            sidebarHidden: window.sidebar.isCollapsed)
         if let catalog = PlexCommands.catalog(window) ?? navigation.library.flatMap({ id in window.house.libraries.first { $0.id == id } }).flatMap(window.catalog) {
-            (state.sort, state.show) = (catalog.sort, catalog.show)
+            (state.sort, state.show, state.quality) = (catalog.sort, catalog.show, catalog.quality)
             if let grid = PlexCommands.wall(in: window.contentView, of: catalog), let first = grid.visible.first, grid.offset > 0, let title = catalog.title(at: first) {
                 state.anchor = title.id.raw
                 state.anchorTop = Double(grid.geometry.frame(first).minY - grid.offset)
@@ -201,7 +203,7 @@ enum PlexRestoration {
         }
         house.show(start, inNewWindow: true)
         guard house.windows.count > shown, let window = house.windows.last else { return }
-        if let library = state.library.flatMap({ id in house.libraries.first { $0.id == id } }) { window.catalog(library)?.arrange(state.sort, show: state.show) }
+        if let library = state.library.flatMap({ id in house.libraries.first { $0.id == id } }) { window.catalog(library)?.arrange(state.sort, show: state.show, quality: state.quality) }
         if start != state.place, state.place.isOffered { window.navigation.go(to: state.place) }
         if !state.search.isEmpty, window.navigation.place == state.place { window.navigation.searchText = state.search }
         let screens = NSScreen.screens.map(\.visibleFrame)

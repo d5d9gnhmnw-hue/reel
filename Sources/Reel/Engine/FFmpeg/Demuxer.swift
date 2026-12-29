@@ -558,7 +558,7 @@ final class Demuxer {
 
     /// A film of known length that a server sends in pieces as asked for; nil for stations, broadcasts, stream lists and everything local.
     private var filmFromServer: UnsafeMutablePointer<AVIOContext>? { isFilmFromServer ? context.pointee.pb : nil }
-    private lazy var isFilmFromServer: Bool = {
+    private(set) lazy var isFilmFromServer: Bool = {
         guard let network, disc == nil, shift == nil, growth == nil, !network.isLive, let pb = context.pointee.pb, pb.pointee.seekable & AVIO_SEEKABLE_NORMAL != 0,
               context.pointee.duration > 0, serverFilmSize > 1 else { return false }
         return !["hls", "dash"].contains(context.pointee.iformat?.pointee.name.map { String(cString: $0) } ?? "")
@@ -899,6 +899,9 @@ final class Demuxer {
         guard let name = context.pointee.iformat?.pointee.name else { return false }
         return Self.rawPictureFormats.contains(String(cString: name))
     }
+
+    /// What was read was only looked at, not read ahead for playing. (The system player reads for itself: Reel would take the film for stalled.)
+    func forgetReadAhead() { network?.forgetReadAhead() }
 
     /// Back to the first packet of the file. Byte position 0 for transport streams (exact, and independent of
     /// timestamps that start anywhere, such as 1.4 s or 10 hours; other containers keep an index or a header there that
