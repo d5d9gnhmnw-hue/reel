@@ -111,6 +111,7 @@ final class ShortcutOverrides: @unchecked Sendable {
     /// Commands of earlier versions, by the name they have since the menus were rearranged.
     static let movedCommands: [String: String] = {
         var map: [String: String] = [
+            "\(PlexFeature.shortName) ▸ Play or Pause": "\(PlexFeature.shortName) ▸ Play",
             "File ▸ Open from Clipboard": "File ▸ Open Other ▸ From Clipboard",
             "File ▸ Open Playlist…": "File ▸ Open Other ▸ Playlist File…",
             "File ▸ Open Podcast Feed…": "File ▸ Open Other ▸ Podcast Feed…",

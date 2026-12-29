@@ -178,7 +178,7 @@ final class ShortcutListAgainstTheMenuBarTests: XCTestCase {
         let menus = try ReelCLI.menus().filter { $0.shortcut != "-" && $0.title != "Emoji & Symbols" }
         let listed = try ReelCLI.shortcuts().filter { $0.kind == "menu" }
         for line in menus {
-            let found = listed.filter { $0.group == line.menu && $0.dump == line.shortcut && $0.action == (ShortcutCatalog.fullNames[line.path] ?? MenuTitles.stableName(of: line.title)) }
+            let found = listed.filter { $0.group == line.menu && $0.dump == line.shortcut && $0.action == (ShortcutCatalog.fullNames[line.path] ?? MenuTitles.stableName(of: line.title, in: line.menu)) }
             XCTAssertEqual(found.count, 1, "\(line.path) \(line.shortcut) is listed \(found.count) times")
         }
         XCTAssertEqual(listed.count, menus.count, "the list has rows that are not in the menu bar, or lacks some")

@@ -185,6 +185,7 @@ final class Demuxer {
         info = MediaProbe.info(from: opened, url: url)
         activeStreams = Set(0..<Int(opened.pointee.nb_streams))
         startOffsetSeconds = Self.startOffset(of: opened, local: url.isFileURL)
+        opener?.clockStart = startOffsetSeconds
         opener?.isKnownGap = { [weak self] in self?.isMissingAgain() ?? false }
         if let gate, let policy, let session = network, Self.isShiftCandidate(opened, session: session) {
             gate.releaseOpener()

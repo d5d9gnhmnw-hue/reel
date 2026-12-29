@@ -208,6 +208,15 @@ enum NetworkSource {
         return out
     }
 
+    /// For an asset of AVFoundation: an item's own options (see `SourceItems.assetOptions`), and the same ones for a web address with a key or a login in it,
+    /// which the system player would otherwise leave in its list in the temporary folder, also after Reel has quit. What is a secret is judged by the same
+    /// function as for the log. nil for every file and every other web address.
+    static func assetOptions(for url: URL) -> [String: Any]? {
+        if let item = SourceItems.assetOptions(for: url) { return item }
+        guard !url.isFileURL, redactLogLine(url.absoluteString) != url.absoluteString else { return nil }
+        return ["AVURLAssetUsesNoPersistentCacheKey": true, "AVURLAssetDoNotLogURLsKey": true]
+    }
+
     /// A short name for titles and lists: host and last path component, never a secret.
     static func displayName(_ url: URL) -> String {
         let last = url.lastPathComponent

@@ -32,8 +32,48 @@ enum PlexFind {
     /// Command-Return, and Play in the menu of a result. A show does not play as a whole, as on its wall.
     static func play(_ found: PlexFound, from start: PlexStart, desk: PlexDesk) {
         switch found {
-        case .title(let title): if title.kind != .show { PlexPlayer.play([PlexCommands.playable(title)], from: start, server: desk.server.id) }
-        case .file(let url): WindowManager.shared.open([url])
+        case .title(let title):
+            if title.kind == .episode {
+                // The same one is on its way: pressing again does not make it wait longer.
+                if let waiting, waiting.item == title.id, waiting.start == start { return }
+                calledOff()
+                waiting = (title.id, start)
+                // A result has only the episode's own name. The player says the show too, and keeps its choices for the show.
+                let mine = asked
+                Task {
+                    let playable = await named(title, desk)
+                    guard mine == asked else { return }
+                    waiting = nil
+                    PlexPlayer.play([playable], from: start, server: desk.server.id)
+                }
+            } else if title.kind != .show {
+                calledOff()
+                PlexPlayer.play([PlexCommands.playable(title)], from: start, server: desk.server.id)
+            }
+        case .file(let url):
+            calledOff()
+            WindowManager.shared.open([url])
+        }
+    }
+
+    /// Of several presses while a name is asked for, the last one counts.
+    private static var asked = 0
+    /// The episode whose name is asked for.
+    private static var waiting: (item: PlexItemID, start: PlexStart)?
+    private static func calledOff() { asked += 1; waiting = nil }
+    /// How long Play waits for the name of a show.
+    static let patience = Duration.seconds(2)
+
+    /// The episode with its show's name, as its own page plays it; after `patience`, or without an answer, under its own name.
+    private static func named(_ title: PlexTitle, _ desk: PlexDesk) async -> PlexPlayable {
+        let plain = PlexCommands.playable(title)
+        let question = Task { try? await desk.queries.details(title.id) }
+        // (Not a group, which would wait for a question that does not hear that it is given up.)
+        return await withCheckedContinuation { done in
+            var waiting: CheckedContinuation<PlexPlayable, Never>? = done
+            func answer(_ playable: PlexPlayable) { waiting?.resume(returning: playable); waiting = nil }
+            Task { let details = await question.value; answer(details.map { PlexWords.playable($0) } ?? plain) }
+            Task { try? await Task.sleep(for: patience); question.cancel(); answer(plain) }
         }
     }
 

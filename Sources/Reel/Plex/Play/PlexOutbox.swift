@@ -23,8 +23,13 @@ final class PlexOutbox: @unchecked Sendable {
         var yields = false
         /// Another number with every change, so that an answer about an older state takes nothing newer away.
         var revision = 0
+        /// The show this episode belongs to, when the player has said it (`belongs`): a mark on the show is a mark on it.
+        var show: String? = nil
 
         var key: String { "\(server) \(item) \(session)" }
+
+        /// The title itself, or an episode of the show.
+        func isPart(of title: String) -> Bool { item == title || show == title }
 
         /// The film has not moved since `state` at `place`: a pause that lasts, or the stop after one.
         func stillStands(since state: String, at place: Double) -> Bool {
@@ -49,8 +54,18 @@ final class PlexOutbox: @unchecked Sendable {
     private var revisions = 0
     /// Who sends for a server at the moment (`inLine`).
     private var lines: [String: Task<Void, Never>] = [:]
+    /// Titles (server and title) a mark is on its way for: nothing is sent of them until it is there.
+    private var holds: [String: Int] = [:]
+    /// The show of each episode that was opened, by server and episode.
+    private var shows: [String: String] = [:]
+    /// Held while the file is written, so that writes keep their order. Never taken inside `lock`, which nobody holds while the disk works.
+    private let writing = NSLock()
 
-    init(folder: URL?) {
+    /// How the file gets to the disk; tests put a slow one here.
+    private let writeFile: @Sendable (Data, URL) throws -> Void
+
+    init(folder: URL?, write: @escaping @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }) {
+        writeFile = write
         file = folder?.appendingPathComponent("unsent.json")
         // (The size first: a file of gigabytes that something else left there is not taken into memory to find that out.)
         guard let file, let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size < 1 << 20,
@@ -83,6 +98,7 @@ final class PlexOutbox: @unchecked Sendable {
             entry.revision = revisions
             entry.deferred = old?.deferred ?? false
             entry.ended = ended || (old?.ended ?? false) && entry.state == "stopped"
+            entry.show = shows[server + " " + item] ?? old?.show
             entries[entry.key] = entry
             while entries.count > Self.most, let oldest = entries.values.min(by: { $0.when < $1.when }) { entries[oldest.key] = nil }
         }
@@ -91,8 +107,34 @@ final class PlexOutbox: @unchecked Sendable {
     /// The oldest for this server. What the server `refused` lately comes after all others, the one that has waited longest first.
     func next(server: String, but passed: Set<String> = [], refused: [String: Date] = [:]) -> Entry? {
         lock.withLock {
-            entries.values.filter { $0.server == server && !passed.contains($0.key) }
+            entries.values.filter { $0.server == server && !passed.contains($0.key) && !isHeld($0) }
                 .min { (refused[$0.key] ?? .distantPast, $0.when) < (refused[$1.key] ?? .distantPast, $1.when) }
+        }
+    }
+
+    private func isHeld(_ entry: Entry) -> Bool {
+        holds[entry.server + " " + entry.item] != nil || entry.show.map { holds[entry.server + " " + $0] != nil } ?? false
+    }
+
+    /// A mark is on its way: what waits of this title, or of the episodes of this show, stays here. Each `hold` needs its `release`.
+    func hold(server: String, item: String) { lock.withLock { holds[server + " " + item, default: 0] += 1 } }
+
+    /// true: something of it waits and may go now.
+    func release(server: String, item: String) -> Bool {
+        lock.withLock {
+            let key = server + " " + item, left = (holds[key] ?? 1) - 1
+            holds[key] = left > 0 ? left : nil
+            return left <= 0 && entries.values.contains { $0.server == server && $0.isPart(of: item) }
+        }
+    }
+
+    func belongs(server: String, item: String, to show: String) { lock.withLock { shows[server + " " + item] = show } }
+
+    /// The title, and the episodes Reel knows of the show it is.
+    func titles(server: String, of item: String) -> [String] {
+        lock.withLock {
+            let prefix = server + " "
+            return [item] + shows.filter { $0.value == item && $0.key.hasPrefix(prefix) }.map { String($0.key.dropFirst(prefix.count)) }
         }
     }
 
@@ -121,9 +163,19 @@ final class PlexOutbox: @unchecked Sendable {
 
     func failed(_ entry: Entry) { lock.withLock { entries[entry.key]?.deferred = true } }
 
-    /// A mark set by hand is newer than any place from before it.
+    /// A mark set by hand is newer than any place from before it, and it is the last word on a film that was closed before it had arrived.
     func forget(server: String, item: String, before: Date) {
-        lock.withLock { for (key, entry) in entries where entry.server == server && entry.item == item && entry.when <= before { entries[key] = nil } }
+        lock.withLock {
+            for (key, var entry) in entries where entry.server == server && entry.isPart(of: item) && (entry.when <= before || entry.state == "stopped" && !entry.ended) {
+                // (A stop still closes the session, which the server holds open: at the server's own place, which is the mark's.)
+                if entry.state == "stopped", !entry.deferred {
+                    (entry.yields, entry.ended) = (true, false)
+                    entries[key] = entry
+                } else {
+                    entries[key] = nil
+                }
+            }
+        }
     }
 
     /// Set by hand: from now on the server's word counts for a title that stands paused. The key of what was not marked yet, to take it back (`unmark`).
@@ -135,13 +187,18 @@ final class PlexOutbox: @unchecked Sendable {
             return marked.insert(key).inserted ? key : nil
         }
     }
-    func unmark(_ key: String) { _ = lock.withLock { marked.remove(key) } }
+    func unmark(_ key: String) {
+        lock.withLock {
+            marked.remove(key)
+            entries[key]?.yields = false
+        }
+    }
 
     func forget(session: String) { lock.withLock { for (key, entry) in entries where entry.session == session { entries[key] = nil } } }
 
     /// Sign Out.
     func removeAll() {
-        lock.withLock { entries = [:]; told = [:]; marked = [] }
+        lock.withLock { entries = [:]; told = [:]; marked = []; shows = [:] }
         save()
     }
 
@@ -156,15 +213,17 @@ final class PlexOutbox: @unchecked Sendable {
         await mine.value
     }
 
-    /// Writes what is unsent; with nothing unsent the file goes.
+    /// Writes what is unsent; with nothing unsent the file goes. It may wait for the disk; whoever only notes or asks does not.
     func save() {
         guard let file else { return }
         let manager = FileManager.default
-        lock.withLock {
-            if entries.isEmpty { try? manager.removeItem(at: file); return }
+        writing.withLock {
+            // (Read once the turn has come: the write that comes last has the newest.)
+            let kept = lock.withLock { Array(entries.values) }
+            if kept.isEmpty { try? manager.removeItem(at: file); return }
             try? manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard let data = try? JSONEncoder().encode(Array(entries.values)) else { return }
-            try? data.write(to: file, options: .atomic)
+            guard let data = try? JSONEncoder().encode(kept) else { return }
+            try? writeFile(data, file)
             try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
     }

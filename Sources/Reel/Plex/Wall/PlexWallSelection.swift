@@ -135,7 +135,7 @@ enum PlexWallWords {
     /// A search that finds nothing says so: the library itself is not empty.
     static func nothing(_ show: PlexShow, search: String = "", quality: PlexQuality? = nil, known: PlexArrangement.Qualities = .known) -> String {
         if let quality, known == .looking { return "Looking for titles in \(quality.words)…" }
-        if quality != nil, known == .unknown { return "The quality could not be read from the server." }
+        if quality != nil, known == .unknown { return "The quality could not be read from the server. Choose \(PlexFeature.shortName) ▸ Load Again to try once more." }
         if !PlexArrangement.folded(search).isEmpty { return "Nothing found." }
         if let quality {
             return switch show {

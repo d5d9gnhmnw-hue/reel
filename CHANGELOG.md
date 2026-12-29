@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 2.0.3 — 2026-12-29
+
+- Added: The menu Xelp has an item that opens the Xelp Streaming window.
+- Changed: When the quality of titles cannot be read from your server, the message now says what to do.
+- Fixed: Subtitles of web films that come in small pieces now show at the right moment. In some films they came 10 seconds too early, in others about one second.
+- Fixed: Translating or showing a second subtitle of such a web stream now includes the lines from the very beginning.
+- Fixed: In web films, the subtitles are there at once after a jump. Before, they could stay away for a minute or more.
+- Fixed: When a web film breaks off while you hold the knob on the timeline or jump to another place, it goes on at the place you chose.
+- Fixed: Web addresses that carry a password or a key are no longer kept in a system list on your Mac after a film was played.
+- Fixed: In the list of keyboard shortcuts, the Play command of the menu Xelp is no longer called Play or Pause.
+- Fixed: An episode played from the Xelp search now shows the name of its show in the player.
+- Fixed: Load Again now asks again for the quality of titles after a reading that failed.
+- Fixed: In Xelp, Mark as Watched and Mark as Unwatched are no longer undone by an older playing position that had not reached your server yet, also when you close a paused film right after marking it or mark a whole show.
+- Fixed: In Xelp, Reel no longer stops responding for a moment while it saves positions that your server has not received yet on a slow disk.
+
 ## 2.0.2 — 2026-12-28
 
 - Added: A Xelp library can be sorted by quality, and each poster then says its own: 4K, 1080p, 720p or SD.

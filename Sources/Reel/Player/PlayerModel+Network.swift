@@ -359,7 +359,8 @@ extension PlayerModel {
         let refusedNext = openStep != 0 && NetworkError.isRefusal(code)
         let attempt = networkPlayback.attempts + 1, tries = refusedNext ? 2 : policy.maxAttempts
         // (Between two engines the place waits for the second one.)
-        let resumeAt = (duration > 0 && networkSession?.cannotResume != true) ? fallbackSeek ?? currentTime : nil
+        // (A knob held on the timeline says where the viewer is going.)
+        let resumeAt = (duration > 0 && networkSession?.cannotResume != true) ? (isScrubbing ? scrubTime : fallbackSeek ?? currentTime) : nil
         // A try that never opened has no length; the place from before it stays.
         if duration > 0 { networkPlayback.resumeAt = resumeAt }
         if networkSession?.hasNoLength == true { networkPlayback.isBroadcast = true }   // (a try that failed has a session of its own, which does not know)
@@ -384,6 +385,8 @@ extension PlayerModel {
         networkPlayback.retryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self, self.networkPlayback.token == token, self.url == url else { return }
+            // (Still held, and perhaps moved since.)
+            if self.isScrubbing, self.networkPlayback.resumeAt != nil { self.networkPlayback.resumeAt = self.scrubTime }
             self.goOnWithFilm(at: self.networkPlayback.resumeAt, autoplay: !self.pausedByViewer)
             self.networkPlayback.token = token   // the open bumped it; the schedule it belongs to goes on
         }

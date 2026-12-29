@@ -200,6 +200,7 @@ final class PlexProvider: SourceItemProvider, @unchecked Sendable {
         // (The first request: it also renews a token that was refused.)
         let details = try await link.queries.details(address.item)
         try wanted()
+        if let show = details.episode?.show { reporter?.belongs(address.item, to: show) }
         // A place that has not reached the server yet is the newer one.
         var place = Double(details.title.place)
         if before.ask == .resume, let unsent, let kept = await reporter?.place(of: unsent) { place = kept }

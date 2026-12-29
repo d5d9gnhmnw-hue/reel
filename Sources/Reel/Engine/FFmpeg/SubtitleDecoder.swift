@@ -401,6 +401,11 @@ enum SubtitleFile {
         guard !stream.isBitmapSubtitle else { throw FFmpegError(-1, "This subtitle track is made of pictures and has no text") }
         let decoder = try SubtitleDecoder(parameters: demuxer.codecParameters(stream.index), timeBase: demuxer.timeBase(stream.index), startOffsetSeconds: demuxer.startOffsetSeconds)
         demuxer.setActiveStreams([stream.index])
+        // The list reader of a stream in pieces starts a track that is switched on where the look at the film had come to. Jumped back to before
+        // everything (a place no line can lie before), it reads the track from its first one. (A broadcast cannot jump; it says so and reads on.)
+        if demuxer.pieces != nil, demuxer.context.pointee.iformat?.pointee.name.map({ strcmp($0, "hls") == 0 }) == true {
+            _ = av_seek_frame(demuxer.context, Int32(stream.index), -1_000_000_000_000, 0)
+        }
         let track = SubtitleTrack()
         var packets = 0, failures = 0, lostDrive = false, missed = false
         loop: while packets < 2_000_000 {

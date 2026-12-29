@@ -279,7 +279,7 @@ final class PlexQualityTests: XCTestCase {
         XCTAssertEqual(PlexWallWords.nothing(.inProgress, quality: .hd720), "Nothing in progress in 720p.")
         XCTAssertEqual(PlexWallWords.nothing(.everything, search: "harbor", quality: .uhd), "Nothing found.")
         XCTAssertEqual(PlexWallWords.nothing(.everything, quality: .uhd, known: .looking), "Looking for titles in 4K…")
-        XCTAssertEqual(PlexWallWords.nothing(.everything, quality: .uhd, known: .unknown), "The quality could not be read from the server.")
+        XCTAssertEqual(PlexWallWords.nothing(.everything, quality: .uhd, known: .unknown), "The quality could not be read from the server. Choose \(PlexFeature.shortName) ▸ Load Again to try once more.")
         var film = PlexSample.film(1)
         film.quality = [PlexQualities(.uhd), PlexQualities(.hd1080)]
         XCTAssertEqual(PlexWallWords.label(film, sort: .quality), "4K")

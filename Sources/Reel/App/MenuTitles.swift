@@ -31,6 +31,9 @@ enum MenuTitles {
     static func skipBack(_ seconds: Double) -> String { "Skip Back \(Int(seconds)) s" }
     static func skipForward(_ seconds: Double) -> String { "Skip Forward \(Int(seconds)) s" }
 
+    /// The same for an item of the menu `menu`. Nothing flips in the menu of the server: its "Play" does not pause.
+    static func stableName(of title: String, in menu: String) -> String { menu == PlexFeature.shortName ? title : stableName(of: title) }
+
     /// The name a shortcut list gives a menu item: a flipping pair becomes its stable name, a skip interval is dropped.
     static func stableName(of title: String) -> String {
         if let flip = (flips + [sidebar]).first(where: { $0.off == title || $0.on == title }) { return flip.stable }

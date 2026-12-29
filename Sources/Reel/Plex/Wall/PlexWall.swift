@@ -20,6 +20,7 @@ struct PlexWall: View {
                 if catalog.version > 0, catalog.count == 0 {
                     VStack(spacing: 12) {
                         Text(PlexWallWords.nothing(catalog.show, search: search, quality: catalog.quality, known: catalog.qualities)).foregroundStyle(.hdrSecondary)
+                            .multilineTextAlignment(.center).padding(.horizontal, 24)
                         if catalog.show != .everything || catalog.quality != nil {
                             Button("Show Everything") { catalog.arrange(catalog.sort, show: .everything, quality: nil) }
                         }

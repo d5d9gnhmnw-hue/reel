@@ -8,8 +8,8 @@ actor PlexReporter: PlexReporting {
     private let ended: @Sendable (PlexServerKey, PlexItemID, String, String?) -> Void
     private var running: Task<Void, Never>?
     private var again = false
-    /// The title of the report that is on its way, and who waits until it is over.
-    private var onItsWay: String?, waitsForIt: [CheckedContinuation<Void, Never>] = []
+    /// The report that is on its way, and who waits until it is over.
+    private var onItsWay: PlexOutbox.Entry?, waitsForIt: [CheckedContinuation<Void, Never>] = []
     /// Sessions the server has ended: nothing more is asked about them.
     private var over: Set<String> = []
     /// Titles (`Entry.key`) the server could not answer for, and when: the others do not wait for them.
@@ -56,6 +56,9 @@ actor PlexReporter: PlexReporting {
         await task.value
     }
 
+    /// From the player, when an episode is opened: a mark on its show is a mark on it.
+    nonisolated func belongs(_ item: PlexItemID, to show: PlexItemID) { outbox.belongs(server: client.server.raw, item: item.raw, to: show.raw) }
+
     /// What the server has not been told of a title. To be asked before the server is: what is on its way may arrive after its answer has left.
     nonisolated func unsent(_ item: PlexItemID) -> PlexOutbox.Entry? { outbox.last(server: client.server.raw, item: item.raw) }
 
@@ -82,7 +85,7 @@ actor PlexReporter: PlexReporting {
         var passed: Set<String> = []
         while passed.count < Self.refusalsARound, let entry = outbox.next(server: client.server.raw, but: passed, refused: refused) {
             if over.contains(entry.session) { outbox.drop(entry); continue }
-            onItsWay = entry.item
+            onItsWay = entry
             defer { onItsWay = nil; waitsForIt.forEach { $0.resume() }; waitsForIt = [] }
             do throws(PlexError) {
                 try await send(entry)
@@ -203,20 +206,26 @@ actor PlexReporter: PlexReporting {
         _ = try await client.send(request)
     }
 
+    /// A mark set by hand is the last word: no report from before it reaches the server after it.
     func mark(_ items: [PlexItemID], watched: Bool, when: Date) async throws(PlexError) {
+        let server = client.server.raw
         for item in items {
             // (Before the server is asked: the clock of a paused film goes on meanwhile.)
-            let mark = PlexSessions.known(client.server, item).flatMap { outbox.mark(server: client.server.raw, item: item.raw, session: $0) }
-            // A report that is on its way would reach the server after the mark and undo it. (Whatever comes later knows of the mark.
-            // Each report ends within the time limits of its requests.)
-            while onItsWay == item.raw { await withCheckedContinuation { waitsForIt.append($0) } }
+            let marks = outbox.titles(server: server, of: item.raw).compactMap { title in
+                PlexItemID(title).flatMap { PlexSessions.known(client.server, $0) }.flatMap { outbox.mark(server: server, item: title, session: $0) }
+            }
+            // What waits stays here until the mark is there; what comes after the mark is told then.
+            outbox.hold(server: server, item: item.raw)
+            defer { if outbox.release(server: server, item: item.raw) { Task { await self.sendWaiting() } } }
+            // A report that is on its way would reach the server after the mark and undo it. (Each ends within the time limits of its requests.)
+            while onItsWay?.isPart(of: item.raw) == true { await withCheckedContinuation { waitsForIt.append($0) } }
             do {
                 try await scrobble(item.raw, watched)
             } catch {
-                if let mark { outbox.unmark(mark) }
+                marks.forEach(outbox.unmark)
                 throw error
             }
-            outbox.forget(server: client.server.raw, item: item.raw, before: when)
+            outbox.forget(server: server, item: item.raw, before: when)
         }
     }
 

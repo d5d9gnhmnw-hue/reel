@@ -64,7 +64,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         self.alwaysNative = alwaysNative
         self.url = url
         self.info = info
-        asset = AVURLAsset(url: SourceItems.addressForSystem(url), options: SourceItems.assetOptions(for: url))
+        asset = AVURLAsset(url: SourceItems.addressForSystem(url), options: NetworkSource.assetOptions(for: url))
         super.init()
         playerLayer.player = player
         playerLayer.videoGravity = .resizeAspect

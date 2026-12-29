@@ -27,10 +27,10 @@ enum ShortcutMenuWalker {
             for item in menu.items where !item.isSeparatorItem {
                 if let sub = item.submenu {
                     if sub === services || ShortcutCatalog.systemOwnedTitles.contains(item.title) { continue }
-                    walk(sub, group: group, path: path + [MenuTitles.stableName(of: item.title)])
+                    walk(sub, group: group, path: path + [MenuTitles.stableName(of: item.title, in: group)])
                     continue
                 }
-                let stable = MenuTitles.stableName(of: item.title)
+                let stable = MenuTitles.stableName(of: item.title, in: group)
                 var id = ([group] + path + [stable]).joined(separator: " ▸ ")
                 let count = (seen[id] ?? 0) + 1
                 seen[id] = count

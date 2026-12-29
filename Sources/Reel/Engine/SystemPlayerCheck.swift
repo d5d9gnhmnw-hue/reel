@@ -54,7 +54,7 @@ struct SystemPlayerCheck: Equatable {
     /// The last word on a file that plays and stays black: the system says plainly that it cannot make a picture of it, and the extended engine makes one.
     /// Anything else (a drive that does not answer, a file that is gone, a damaged one) is no proof.
     static func staysBlack(_ url: URL, at seconds: Double) async -> Bool {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: SourceItems.addressForSystem(url), options: SourceItems.assetOptions(for: url)))
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: SourceItems.addressForSystem(url), options: NetworkSource.assetOptions(for: url)))
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
         generator.maximumSize = CGSize(width: 160, height: 160)

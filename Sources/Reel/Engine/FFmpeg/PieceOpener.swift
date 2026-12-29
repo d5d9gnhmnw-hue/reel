@@ -24,6 +24,10 @@ final class PieceOpener: @unchecked Sendable {
     /// The same for subtitles that come in pieces of their own. (The film goes on without them; who reads only them has not read all of them.)
     var missesTheLastText: Bool { !missingText.isEmpty }
     private var missingText: Set<UInt> = []
+    /// Where the pictures' clock starts, once the stream is open: the text pieces' time maps are counted from there.
+    var clockStart: Double?
+    /// Text pieces that were given to FFmpeg with their times moved onto that clock; they are our own to free.
+    private var moved: Set<UInt> = []
 
     /// What is known about one playlist (picture, sound and subtitles can have one each), by the address where it keeps its connection.
     private struct Place {
@@ -138,7 +142,10 @@ final class PieceOpener: @unchecked Sendable {
                     }
                     self.gap = nil
                 }
+                var isFirst = false
+                if case .piece(let at) = kind { isFirst = places[at]?.delivered != true }
                 came(kind)
+                if case .piece = kind, let clockStart, Self.isText(url), let read = pb.pointee { pb.pointee = retimed(s, read, clockStart, isFirst: isFirst) }
                 return result
             }
             if result == NetworkError.exit || Self.isInterrupted(s) { return NetworkError.exit }
@@ -162,7 +169,35 @@ final class PieceOpener: @unchecked Sendable {
     private func close(_ s: UnsafeMutablePointer<AVFormatContext>, _ pb: UnsafeMutablePointer<AVIOContext>?) -> Int32 {
         // A piece that broke off in its middle and could not be gone on with: the list reader takes the next one.
         if let pb, s.pointee.duration > 0, pb.pointee.error != 0, pb.pointee.error != REEL_AVERROR_EOF, pb.pointee.error != NetworkError.exit { holes += 1 }
+        if let pb, moved.remove(UInt(bitPattern: pb)) != nil {
+            var own: UnsafeMutablePointer<AVIOContext>? = pb
+            av_freep(&pb.pointee.buffer)
+            avio_context_free(&own)
+            return 0
+        }
         return ffmpegClose?(s, pb) ?? Self.failed
+    }
+
+    /// FFmpeg's list reader takes the times of a text piece as they stand and does not read its time map (X-TIMESTAMP-MAP), which says what they mean on the
+    /// pictures' clock: in a stream that starts at 10 s every line came 10 s early. The piece is read here and handed on with its times on that clock, so
+    /// the list reader's own jumps and catching up count right too. (A piece is a few hundred bytes, or the whole track.)
+    private func retimed(_ s: UnsafeMutablePointer<AVFormatContext>, _ read: UnsafeMutablePointer<AVIOContext>, _ start: Double, isFirst: Bool) -> UnsafeMutablePointer<AVIOContext> {
+        var data = Data(), part = [UInt8](repeating: 0, count: 32 << 10)
+        while data.count < 8 << 20 {
+            let count = avio_read(read, &part, Int32(part.count))
+            guard count > 0 else { break }
+            data.append(contentsOf: part[0..<Int(count)])
+        }
+        _ = close(s, read)   // (which notes a piece that broke off)
+        var text = autoreleasepool { WebVTTTimeMap.apply(to: data, clockStart: start) } ?? data   // (the thread that reads has no pool of its own)
+        // The list reader takes the first line it sees for the beginning of the whole list, and after every jump leaves out as much as that line came late.
+        if isFirst { text.append(WebVTTTimeMap.beginning(start)) }
+        let buffer = av_malloc(max(1, text.count))!.assumingMemoryBound(to: UInt8.self)
+        text.copyBytes(to: buffer, count: text.count)
+        // (Without a function that reads, FFmpeg takes the buffer for all there is.)
+        let context = avio_alloc_context(buffer, Int32(text.count), 0, nil, nil, nil, nil)!
+        moved.insert(UInt(bitPattern: context))
+        return context
     }
 
     /// Which request this is, told by where the connection is to be put. Lists and keys: a variable of the function that asks (only lists ask for a connection
@@ -268,5 +303,69 @@ final class PieceOpener: @unchecked Sendable {
     private static func isInterrupted(_ s: UnsafeMutablePointer<AVFormatContext>) -> Bool {
         let ask = s.pointee.interrupt_callback
         return ask.callback.map { $0(ask.opaque) != 0 } ?? false
+    }
+}
+
+/// The time map of a WebVTT piece of an HLS stream: "MPEGTS:900000,LOCAL:00:00:00.000" says that a cue at LOCAL belongs to the picture stamped MPEGTS.
+enum WebVTTTimeMap {
+    /// The 33-bit clock of 90 kHz turns over after this many seconds.
+    static let wrap = 8_589_934_592.0 / 90_000
+    private static let cue = try! NSRegularExpression(pattern: #"^([ \t]*)((?:\d+:)?\d+:\d+\.\d+)([ \t]*-->[ \t]*)((?:\d+:)?\d+:\d+\.\d+)"#, options: .anchorsMatchLines)
+
+    /// The piece with its cue times on the pictures' clock, which starts at `clockStart`; nil when nothing is to move (no map, or the times are on it already).
+    static func apply(to data: Data, clockStart: Double) -> Data? {
+        guard let text = String(data: data, encoding: .utf8), let map = map(of: text) else { return nil }
+        // (Built from the front in one go: replacing inside a long text that is not plain ASCII walks through it every time.)
+        var out = "", done = text.startIndex, moves = false
+        for match in cue.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let first = Range(match.range(at: 2), in: text), let last = Range(match.range(at: 4), in: text),
+                  let begins = seconds(text[first]), let ends = seconds(text[last]), begins.isFinite, ends.isFinite else { continue }
+            // Of all the turns of the clock, the one that puts this line nearest to where the pictures are.
+            let place = map.clock + begins - map.local, shift = place - ((place - clockStart) / wrap).rounded() * wrap - begins
+            if abs(shift) > 0.001 { moves = true }
+            out += text[done..<first.lowerBound]
+            out += stamp(max(0, begins + shift))
+            out += text[first.upperBound..<last.lowerBound]
+            out += stamp(max(0, ends + shift))
+            done = last.upperBound
+        }
+        out += text[done...]
+        return moves ? Data(out.utf8) : nil
+    }
+
+    /// What the header says: the pictures' clock at LOCAL, both in seconds.
+    private static func map(of text: String) -> (clock: Double, local: Double)? {
+        // Only the header, which ends with the first empty line.
+        // ("\r\n" is one character to Swift: `isNewline`, not "\n".)
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) }) {
+            if line.isEmpty { return nil }
+            guard line.hasPrefix("X-TIMESTAMP-MAP=") else { continue }
+            var clock: Double?, local: Double?
+            for part in line.dropFirst("X-TIMESTAMP-MAP=".count).split(separator: ",") {
+                let pair = part.trimmingCharacters(in: .whitespaces)
+                if pair.hasPrefix("MPEGTS:") { clock = Double(pair.dropFirst(7)) }
+                if pair.hasPrefix("LOCAL:") { local = seconds(pair.dropFirst(6)) }
+            }
+            guard let clock, let local, clock.isFinite, local.isFinite else { return nil }
+            return (clock / 90_000, local)
+        }
+        return nil
+    }
+
+    /// A line without words at the beginning of the pictures.
+    static func beginning(_ clockStart: Double) -> Data {
+        let time = stamp(max(0, clockStart))
+        return Data("\n\n\(time) --> \(time)\n<i></i>\n".utf8)
+    }
+
+    private static func seconds(_ text: some StringProtocol) -> Double? {
+        let parts = text.split(separator: ":").map { Double($0) }
+        guard (2...3).contains(parts.count), !parts.contains(nil) else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1! }
+    }
+
+    private static func stamp(_ time: Double) -> String {
+        let milliseconds = Int((min(time, 1e9) * 1000).rounded())
+        return String(format: "%02d:%02d:%02d.%03d", milliseconds / 3_600_000, milliseconds / 60_000 % 60, milliseconds / 1000 % 60, milliseconds % 1000)
     }
 }

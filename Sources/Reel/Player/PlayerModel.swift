@@ -1158,7 +1158,10 @@ final class PlayerModel: PlaybackEngineDelegate {
     func pauseForSleep() { pause() }
 
     func seek(to seconds: Double) {
-        guard let engine, seconds.isFinite else { return }
+        guard seconds.isFinite else { return }
+        // While a try is waiting: it goes to where the viewer went.
+        if networkPlayback.isAwaitingRetry, networkPlayback.resumeAt != nil, duration > 0 { networkPlayback.resumeAt = min(max(0, seconds), duration) }
+        guard let engine else { return }
         let playsOn = callOffTheQuestion()
         awaitedPlace = nil
         let target = min(max(liveTimeline?.start ?? 0, seconds), duration > 0 ? duration : seconds)

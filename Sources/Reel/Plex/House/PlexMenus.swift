@@ -89,6 +89,9 @@ struct PlexMenuItems: View {
         let window = house.front
         let state = PlexMenuState(window)
         Group {
+            // The same as the button on the start page, signed in or not. (The key belongs to the same command in the menu Window.)
+            PlexWindowMenuItem(title: "Open \(PlexFeature.name)", hasShortcut: false)
+            Divider()
             // (The key is Space, which a menu cannot have: it would take it from every field.)
             if PlexPage.look.isOffered { item("Look", state.look) { PlexCommands.look($0) } }
             item("Open", state.open) { PlexCommands.open($0) }
@@ -105,7 +108,7 @@ struct PlexMenuItems: View {
             } else {
                 item("Arrange", state.arrange) { _ in }
             }
-            item("Load Again", state.loadAgain) { $0.house.loadAgain($0) }
+            item("Load Again", state.loadAgain) { PlexCommands.loadAgain($0) }
                 .keyboardShortcut("r", modifiers: .command)
             item("Search", state.search) { $0.focusSearch() }
         }
@@ -136,6 +139,16 @@ enum PlexCommands {
     }
 
     static func catalog(_ window: PlexWindow) -> PlexCatalog? { library(window).flatMap(window.catalog) }
+
+    static func loadAgain(_ window: PlexWindow) {
+        window.house.loadAgain(window)
+        if let catalog = catalog(window), catalog.version > 0 { askForQualities(catalog) }
+    }
+
+    /// A wall that could not read the qualities hears nothing when the reading again finds no other titles: it asks, and is told how that reading ends. (After `loadAgain`.)
+    static func askForQualities(_ catalog: PlexCatalog) {
+        if catalog.qualities != .known { catalog.arrange(catalog.sort, show: catalog.show) }
+    }
 
     /// The selected titles, in the order of the wall.
     static func selected(_ window: PlexWindow) -> [PlexTitle] {
