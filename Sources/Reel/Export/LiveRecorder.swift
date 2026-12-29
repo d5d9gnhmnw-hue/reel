@@ -654,6 +654,15 @@ final class LiveRecorder: @unchecked Sendable {
         let station = ["icy-name", "icy-br", "icy-genre"].contains { FFmpeg.dictionaryValue(ic.pointee.metadata, $0) != nil }
         // So does an RTSP camera.
         let countsFromZero = station || formatName == "rtsp"
+        // An RTSP address may also play something with an end (a recorder's playback), over and over if it is asked again. It says so by nothing but
+        // sending the very same pictures; a camera that started again never does. Compared are the first ones up to the third whole (key) picture that is unlike
+        // the others: an encoder makes the same bytes of a still card again and again, and a relay can send its last pictures twice.
+        var firstPictures: [Int] = []
+        var keyPictures: Set<Int> = [], firstAreNoted = false
+        /// How many pictures of the connection opened last were the first ones once more; nil once one was not.
+        var sameAsFirst: Int?
+        /// The last error of a connection that is not to be read again: the try to open a new one failed, and a read could wait out its whole time limit.
+        var deadError: Int32?
         func openedAgain() {
             guard !countsFromZero else { return }
             behind = Set(lastRaw.keys)
@@ -741,7 +750,9 @@ final class LiveRecorder: @unchecked Sendable {
         readLoop: while true {
             if stopping { break }
             if try writeKept() { break }
-            guard let (pkt, r) = times.next({
+            let unread: (Packet, Int32)? = deadError.flatMap { code in Packet().map { ($0, code) } }
+            deadError = nil
+            guard let (pkt, r) = unread ?? times.next({
                 guard let packet = Packet() else { return nil }
                 var code = av_read_frame(demuxer.context, packet.pointer)
                 if let network = demuxer.network { code = network.settled(code) }
@@ -797,6 +808,7 @@ final class LiveRecorder: @unchecked Sendable {
                 demuxer = again
                 times.restartClock()
                 decodeTimes = [:]
+                if formatName == "rtsp" { sameAsFirst = 0 }
                 newConnection = true
                 openedAgain()
                 continue
@@ -814,7 +826,10 @@ final class LiveRecorder: @unchecked Sendable {
                 let wait = now + (endless ? min(8, 0.5 * pow(2, Double(min(failures - 1, 5)))) : min(2, 0.4 * Double(failures)))
                 while ProcessInfo.processInfo.systemUptime < wait, !stopping { Thread.sleep(forTimeInterval: 0.02) }
                 if stopping { break }
-                guard let again = try? openSource() else { continue }
+                guard let again = try? openSource() else {
+                    if endless { deadError = r }
+                    continue
+                }
                 // The new connection must carry the same tracks.
                 let ac = again.context
                 let found = findAgain(in: again)
@@ -824,19 +839,15 @@ final class LiveRecorder: @unchecked Sendable {
                 demuxer = again
                 times.restartClock()
                 decodeTimes = [:]
+                if formatName == "rtsp" { sameAsFirst = 0 }
                 if inPieces, endless { openedAgain() }
                 reconnects += 1
                 if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. \(whatIsKept)") }
                 state.markDiscontinuity()
                 continue
             }
-            if failures > 0 {
-                // The trouble is over, also for an outage that began as an "end": the next one gets all its time.
-                failures = 0
-                brokenAt = nil
-                endedAt = nil
-                endTries = 0
-            }
+            failures = 0
+            brokenAt = nil
             // A file (not a broadcast) that does not say when its pictures are shown would be recorded with them out of order.
             if times.cannotTime, !endless {
                 refused = true
@@ -856,11 +867,27 @@ final class LiveRecorder: @unchecked Sendable {
                 }
                 behind.remove(rawIndex)
             }
+            // Something new: the trouble is over, however it began and whichever connection brought it. The next outage gets all its time.
+            endedAt = nil
+            endTries = 0
+            if formatName == "rtsp", map[rawIndex] != nil, pkt.pointer.pointee.size > 0, let data = pkt.pointer.pointee.data,
+               demuxer.context.pointee.streams[rawIndex]?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO {
+                var hasher = Hasher()
+                hasher.combine(bytes: UnsafeRawBufferPointer(start: data, count: Int(pkt.pointer.pointee.size)))
+                let picture = hasher.finalize()
+                if let n = sameAsFirst {
+                    sameAsFirst = firstAreNoted && firstPictures[n] == picture ? n + 1 : nil
+                    // It was played to its end, and this is its beginning: the recording is complete.
+                    if sameAsFirst == firstPictures.count { break }
+                } else if !newConnection, reconnects == 0, !firstAreNoted, firstPictures.count < 1500 {
+                    firstPictures.append(picture)
+                    if pkt.pointer.pointee.flags & AV_PKT_FLAG_KEY != 0 { keyPictures.insert(picture) }
+                    firstAreNoted = keyPictures.count >= 3
+                }
+            }
             // Only something new counts as the broadcast going on.
             if newConnection {
                 newConnection = false
-                endedAt = nil
-                endTries = 0
                 reconnects += 1
                 if case .giveUp = connectionGovernor.note(reconnects: 1) { throw ConvertError.failed("The connection kept dropping. \(whatIsKept)") }
                 state.markDiscontinuity()

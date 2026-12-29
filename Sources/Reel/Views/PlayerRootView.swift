@@ -311,7 +311,12 @@ private struct PlayerRootContent: View {
     }
 
     /// The panel keeps its width unless the window is very narrow.
-    private func panelWidth(in size: CGSize) -> CGFloat { PlayerLayout.panelWidth(in: size, panel: model.panelSpec) }
+    private func panelWidth(in size: CGSize) -> CGFloat {
+        showsStartPage ? PlayerLayout.startPagePanelWidth(in: size, panel: model.panelSpec) : PlayerLayout.panelWidth(in: size, panel: model.panelSpec)
+    }
+
+    /// Not while a film is being opened: from one film of a list to the next the panel would jump.
+    private var showsStartPage: Bool { !model.hasMedia && model.status != .loading && model.status != .ready }
 
     /// The control bar steps aside for the panel when the window is wide enough for both; otherwise the panel stops above the bar.
     private func insetsControls(in size: CGSize) -> Bool { PlayerLayout.insetsControls(in: size, panel: model.panelSpec) }

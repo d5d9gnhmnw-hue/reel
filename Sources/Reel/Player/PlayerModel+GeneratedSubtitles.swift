@@ -262,6 +262,7 @@ extension PlayerModel {
     /// A failure in a sentence a person can act on.
     nonisolated static func plainWords(for error: Error) -> String {
         if let known = error as? SpeechGenerationError { return known.message }
+        if ResilienceWording.isDriveGone(error) { return ResilienceWording.driveGone }
         if let plain = error as? PlainFailure { return plain.message }
         if let ffmpeg = error as? FFmpegError { return "The sound of this file could not be read (\(ffmpeg.context))." }
         let text = error.localizedDescription

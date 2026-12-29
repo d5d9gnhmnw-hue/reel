@@ -17,10 +17,10 @@ enum MediaProbe {
     /// For converting: the length of a recording whose clock jumps is that of its joined timeline, the one the player shows and the converter
     /// writes. The file is read through once; the converter that follows uses the same map.
     static func forConverting(_ url: URL, interrupt: IOInterruptToken? = nil) throws -> MediaInfo {
-        let opened = try open(url, interrupt: interrupt, sharesNetworkSession: false)
-        opened.demuxer.joinTimeline(readingThrough: true)
-        var info = opened.info
-        if let joined = opened.demuxer.joinedDuration { info.duration = joined }
+        let demuxer = try Demuxer.forConverting(url, interrupt: interrupt)
+        var info = refined(demuxer.info, using: demuxer)
+        demuxer.joinTimeline(readingThrough: true)
+        if let joined = demuxer.joinedDuration { info.duration = joined }
         return info
     }
 

@@ -76,11 +76,12 @@ final class H8CheckReaderTests: Hunt8ACase {
     private func lostReads(_ ext: String, times: Int, whole: Bool) throws {
         let film = try subtitled(ext)
         let index = try XCTUnwrap(MediaProbe.probe(film).subtitleStreams.first?.index)
-        var reads = 0
+        var reads: [ObjectIdentifier: Int] = [:], armed = false
         H8BadRead.hit = 0
         Demuxer.beforeReadOf = { demuxer in
-            reads += 1
-            if reads == 10 { H8BadRead.arm(demuxer, times: times, code: -ENOTCONN) }
+            reads[ObjectIdentifier(demuxer), default: 0] += 1
+            // (A share that stays away does so for the second reader as well.)
+            if reads[ObjectIdentifier(demuxer)] == 10, !armed || !whole { armed = true; H8BadRead.arm(demuxer, times: times, code: -ENOTCONN) }
         }
         defer { Demuxer.beforeReadOf = nil; H8BadRead.left = 0 }
         let result = Result { try SubtitleFile.loadEmbedded(of: film, streamIndex: index) }

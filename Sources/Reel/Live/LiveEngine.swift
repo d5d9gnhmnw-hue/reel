@@ -46,8 +46,10 @@ final class LiveEngine: NSObject, PlaybackEngine, LiveBackendHandler, @unchecked
     private var startTask: Task<Void, Never>?
     private var lastSample: (time: Date, frames: Int)?
     private var isShutDown = false
-    /// The window closed or moved to another source: nothing more will arrive.
-    var isFinished: Bool { isShutDown }
+    /// The source gave up (sharing was stopped, the camera was unplugged).
+    private var sourceFailed = false
+    /// The window closed or moved to another source, or the source gave up: nothing more will arrive.
+    var isFinished: Bool { isShutDown || sourceFailed }
     private var layerReleased = false
     /// The newest picture, for Save Frame.
     nonisolated private let latest = LatestFrame()
@@ -60,7 +62,8 @@ final class LiveEngine: NSObject, PlaybackEngine, LiveBackendHandler, @unchecked
         displayLayer = acquired
         port = acquired.map { LiveVideoPort(layer: $0) }
         super.init()
-        port?.onFailure = { [weak self] error in self?.backend(didFail: LiveError.partLost(error.localizedDescription)) }
+        // (Only this window's own picture: what the source sends goes on, and so does a recording of it.)
+        port?.onFailure = { [weak self] error in self?.tell(LiveError.partLost(error.localizedDescription)) }
     }
 
     var decoderDescription: String {
@@ -184,8 +187,19 @@ final class LiveEngine: NSObject, PlaybackEngine, LiveBackendHandler, @unchecked
     nonisolated func backendDidDropVideoFrame() { counters.dropped() }
 
     nonisolated func backend(didFail error: Error) {
+        // (When only the microphone of a camera goes, the pictures still come.)
+        var gone = true
+        switch error as? LiveError {
+        case .partLost, .disconnected(soundOnly: true): gone = false
+        default: break
+        }
+        tell(error, sourceIsGone: gone)
+    }
+
+    nonisolated private func tell(_ error: Error, sourceIsGone: Bool = false) {
         Task { @MainActor [weak self] in
             guard let self, !self.isShutDown else { return }
+            if sourceIsGone { self.sourceFailed = true }
             self.delegate?.engine(self, didFail: error)
         }
     }

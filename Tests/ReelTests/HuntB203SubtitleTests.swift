@@ -76,7 +76,7 @@ final class HuntB203SubtitleTests: XCTestCase {
         let text = "\u{FEFF}WEBVTT\r\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:900000\r\n\r\nNOTE a --> b\r\n\r\n1\r\n00:01.500 --> 00:02.000 line:0 align:start\r\nat 12:30 --> go\r\n"
         let moved = String(decoding: try XCTUnwrap(WebVTTTimeMap.apply(to: Data(text.utf8), clockStart: 9.98)), as: UTF8.self)
         // (The byte order mark is not kept; nobody needs it.)
-        XCTAssertEqual(moved, text.dropFirst().replacingOccurrences(of: "00:01.500 --> 00:02.000", with: "00:00:11.500 --> 00:00:12.000"))
+        XCTAssertEqual(moved, text.dropFirst().replacingOccurrences(of: "00:01.500 --> 00:02.000", with: "00:11.500 --> 00:12.000"))
         XCTAssertNil(WebVTTTimeMap.apply(to: Data("WEBVTT\n\n00:01.000 --> 00:02.000\nX-TIMESTAMP-MAP=MPEGTS:900000,LOCAL:00:00:00.000\n".utf8), clockStart: 10), "a line of the text is no map")
         XCTAssertNil(WebVTTTimeMap.apply(to: Data("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:00.000\n\n00:01.000 --> 00:02.000\nx\n".utf8), clockStart: 0))
         XCTAssertNil(WebVTTTimeMap.apply(to: Data("WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:soon,LOCAL:later\n\n".utf8), clockStart: 0))

@@ -26,10 +26,15 @@ final class HuntS16CaptionTests: Hunt8ACase {
         try (0..<45).map { "\($0 + 1)\n00:00:\(String(format: "%02d", $0)),200 --> 00:00:\(String(format: "%02d", $0)),900\nLine \($0 + 1).\n" }.joined(separator: "\n").write(to: srt, atomically: true, encoding: .utf8)
         let film = try Fixtures.make("s16-sub.mkv", ["-i", srt.path, "-map", "0:v", "-map", "1:a", "-map", "2:s", "-c:s", "srt"] + E1Containers.video, seconds: 90)
         let index = try XCTUnwrap(MediaProbe.probe(film).subtitleStreams.first?.index)
-        let share = H8LostShare(film, from: 10, calls: 1_000_000)
-        defer { share.over() }
+        // (It stays away for the second reader too.)
+        var reads: [ObjectIdentifier: Int] = [:], lost = 0
+        Demuxer.beforeReadOf = { demuxer in
+            reads[ObjectIdentifier(demuxer), default: 0] += 1
+            if reads[ObjectIdentifier(demuxer)] == 10 { H8BadRead.arm(demuxer, times: .max, code: -ENOTCONN); lost += 1 }
+        }
+        defer { Demuxer.beforeReadOf = nil; H8BadRead.left = 0 }
         XCTAssertThrowsError(try SubtitleFile.loadEmbedded(of: film, streamIndex: index)) { XCTAssertTrue(ResilienceWording.isDriveGone($0), "\($0)") }
-        XCTAssertTrue(share.wasLost, "the reads did not fail: the test proves nothing")
+        XCTAssertEqual(lost, 2, "the reads did not fail: the test proves nothing")
     }
 
     /// Removing the generated subtitles keeps the film's code; without any code the lost copy is said.

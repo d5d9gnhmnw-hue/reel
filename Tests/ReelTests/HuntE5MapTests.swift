@@ -298,7 +298,7 @@ final class HuntE5MapTests: XCTestCase {
     func testWhatIsKeptOfAJoinedRecording() throws {
         let url = try fresh(try E1Joined.forward())
         XCTAssertEqual(try E5.parts(url).count, 2)
-        let kept = try XCTUnwrap(StateIsolation.defaults.data(forKey: "joinedFiles2"))
+        let kept = try XCTUnwrap(StateIsolation.defaults.data(forKey: "joinedFiles3"))
         let text = String(decoding: kept, as: UTF8.self)
         XCTAssertFalse(text.contains(url.deletingPathExtension().lastPathComponent))
         XCTAssertFalse(text.contains("e1-forward"))
@@ -306,15 +306,15 @@ final class HuntE5MapTests: XCTestCase {
         try E5.forgetMaps()
         XCTAssertEqual(try E5.parts(url).count, 3, "the file has changed")
         // It was written a moment ago, so it is kept when it is closed.
-        spin(5) { StateIsolation.defaults.data(forKey: "joinedFiles2") != kept }
+        spin(5) { StateIsolation.defaults.data(forKey: "joinedFiles3") != kept }
         try E5.forgetMaps()
         let reads = E2.Reads.watch()
         XCTAssertEqual(try E5.parts(url).count, 3)
         XCTAssertEqual(reads.count, 0, "it was read through again")
         // An ordinary recording is not kept.
-        let before = StateIsolation.defaults.data(forKey: "joinedFiles2")
+        let before = StateIsolation.defaults.data(forKey: "joinedFiles3")
         XCTAssertEqual(try E5.parts(try fresh(try E1Joined.part("e1-first.ts", E1Joined.h264, offset: 0))).count, 1)
-        XCTAssertEqual(StateIsolation.defaults.data(forKey: "joinedFiles2"), before)
+        XCTAssertEqual(StateIsolation.defaults.data(forKey: "joinedFiles3"), before)
     }
 
     /// Before the recording has been read through its length is the container's own, here half of it: that is no reason to forget the place.

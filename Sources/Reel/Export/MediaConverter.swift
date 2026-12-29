@@ -235,7 +235,7 @@ final class MediaConverter: @unchecked Sendable {
     // MARK: Setup
 
     private func execute(to temp: URL) throws {
-        demuxer = try Demuxer(url: request.source, interrupt: interrupt, sharesNetworkSession: false)
+        demuxer = try Demuxer.forConverting(request.source, interrupt: interrupt)
         demuxer.joinTimeline(readingThrough: true)
         demuxer.dropsLeadingPictures = true
         // A file of several songs in a row is jumped in by opening it again, which frees what was open: done before anything points into it.

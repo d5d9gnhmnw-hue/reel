@@ -337,7 +337,7 @@ extension PlayerModel {
         let title = embeddedSubtitleTracks.first { $0.id == embeddedID }?.title ?? stream.displayName
         let interrupt = newSubtitleRead("restore")
         Task.detached(priority: .utility) {
-            let cues = (try? SubtitleFile.loadEmbedded(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? []
+            let cues = (try? SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? []
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.activeSubtitleSyncKey == key, self.activeExternalSubtitleID == nil, !interrupt.isCancelled, !cues.isEmpty else { return }
                 self.subtitleSync.applied = AppliedSubtitleSync(key: key, offset: remembered.offset, rate: remembered.rate, method: .words, snappedRatio: Self.syncRatioName(remembered.rate),
@@ -402,7 +402,7 @@ extension PlayerModel {
                 switch source {
                 case .cues(let list): loaded = (list, nil, "", nil)
                 case .embedded(let index, let name, let id):
-                    let read = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt)
+                    let read = try SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: index, interrupt: interrupt)
                     loaded = (read.compactMap { c in c.text.map { SyncCue(start: c.start, end: c.end, text: $0) } }, read, name, id)
                 }
                 let cues = loaded.cues

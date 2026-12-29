@@ -156,8 +156,8 @@ final class TimelineMap: @unchecked Sendable {
         var packetSize: Int
         var parts: [Stretch]
     }
-    /// (The files kept under "joinedFiles" up to 1.1.0 are read once more: some with long pauses were taken for joined ones.)
-    private static let keptKey = "joinedFiles2"
+    /// (The files kept under "joinedFiles" up to 1.1.0 and "joinedFiles2" up to 2.0.3 are read once more: some with long pauses were measured wrong.)
+    private static let keptKey = "joinedFiles3"
     private static let keptLock = NSLock()
     /// The map as it stands is in the store.
     private var isKept = false
@@ -373,10 +373,11 @@ final class TimelineMap: @unchecked Sendable {
             if let end = soundEnd, (-1.0...Self.backwardLimit).contains(Self.near(pts - end)) {
                 if soundGoesOn == nil { soundGoesOn = true }
                 soundEnd = pts
-                // The last picture may stand for minutes: all of its sound belongs to it.
-                if soundGoesOn == true, !jumped, part == nil, let last = waiting.last, Self.near(pts - last.raw) > 0 { waiting[waiting.count - 1].note(pts: pts); return }
+                // The last picture may stand for minutes: all of its sound belongs to it (also sound that came back after a gap).
+                if !jumped, part == nil, let last = waiting.last, Self.near(pts - last.raw) > 0 { waiting[waiting.count - 1].note(pts: pts); return }
             } else if jumped || part != nil {
                 soundGoesOn = false
+                if part != nil { soundEnd = pts }
             }
         }
         if jumped { suspect?.note(pts: pts); return }
@@ -507,7 +508,8 @@ final class TimelineMap: @unchecked Sendable {
         guard let first = waiting.first else { return }
         let paused = ranOn(to: first) || (soundGoesOn == true && !brokeSinceClock), parts = waiting
         waiting = []
-        brokeSinceClock = false
+        // (A break may belong to the clock that has jumped once, behind these parts: the end of what is there so far can fall between its two references.)
+        if suspect == nil { brokeSinceClock = false }
         soundGoesOn = nil
         if paused { goOn(to: first) } else { join(first) }
         parts.dropFirst().forEach { goOn(to: $0) }
@@ -598,6 +600,8 @@ struct TimelineContinuity {
     private var previousShift: Int64 = 0
     private var last: Int64?
     private(set) var jumps = 0
+    /// What was taken off the last packet's clock. (A late one of the part before a jump still goes by the old clock.)
+    private(set) var usedSeconds = 0.0
 
     /// Moves `packet` onto the running timeline. `leads` is true for picture and sound; sparse streams (subtitles, data) only follow.
     mutating func apply(_ packet: UnsafeMutablePointer<AVPacket>, timeBase: AVRational, leads: Bool) {
@@ -625,6 +629,7 @@ struct TimelineContinuity {
         } else if leads {
             last = micro - shift
         }
+        usedSeconds = Double(used) / 1_000_000
         guard used != 0 else { return }
         let ticks = av_rescale_q(used, microBase, timeBase)
         if packet.pointee.pts != REEL_AV_NOPTS_VALUE { packet.pointee.pts = packet.pointee.pts &- ticks }

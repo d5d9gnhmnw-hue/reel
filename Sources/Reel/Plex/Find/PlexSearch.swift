@@ -35,15 +35,18 @@ enum PlexFind {
         case .title(let title):
             if title.kind == .episode {
                 // The same one is on its way: pressing again does not make it wait longer.
-                if let waiting, waiting.item == title.id, waiting.start == start { return }
+                if let waiting, waiting.item == title.id, waiting.start == start { opensBefore = opens(); return }
                 calledOff()
                 waiting = (title.id, start)
+                opensBefore = opens()
                 // A result has only the episode's own name. The player says the show too, and keeps its choices for the show.
                 let mine = asked
                 Task {
                     let playable = await named(title, desk)
                     guard mine == asked else { return }
                     waiting = nil
+                    // (Something else was asked for meanwhile, from a wall, a page or the Finder: that is the last word.)
+                    guard isStillLast else { return }
                     PlexPlayer.play([playable], from: start, server: desk.server.id)
                 }
             } else if title.kind != .show {
@@ -61,6 +64,15 @@ enum PlexFind {
     /// The episode whose name is asked for.
     private static var waiting: (item: PlexItemID, start: PlexStart)?
     private static func calledOff() { asked += 1; waiting = nil }
+    /// What each player has been asked to open, without what Reel opened by itself.
+    private static var opensBefore: [ObjectIdentifier: PlayerModel.OpenTicket] = [:]
+    private static func opens() -> [ObjectIdentifier: PlayerModel.OpenTicket] {
+        Dictionary(uniqueKeysWithValues: WindowManager.shared.controllers.map { (ObjectIdentifier($0.model), $0.model.presentRequest()) })
+    }
+    /// (A drive or a station that was asked before the episode and answers only now is not newer.)
+    private static var isStillLast: Bool {
+        WindowManager.shared.controllers.map(\.model).allSatisfy { $0.isUnchanged(since: opensBefore[ObjectIdentifier($0)] ?? .init(request: 0, opens: 0)) }
+    }
     /// How long Play waits for the name of a show.
     static let patience = Duration.seconds(2)
 

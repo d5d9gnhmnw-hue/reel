@@ -51,6 +51,8 @@ final class PlexOutbox: @unchecked Sendable {
     private var told: [String: (state: String, place: Double, at: Date)] = [:]
     /// Titles (`key`) marked by hand: they say nothing more until they play again.
     private var marked: Set<String> = []
+    /// Titles (server and title) taken out of Continue Watching: a stop that closes their session would bring them back.
+    private var hidden: Set<String> = []
     private var revisions = 0
     /// Who sends for a server at the moment (`inLine`).
     private var lines: [String: Task<Void, Never>] = [:]
@@ -86,7 +88,7 @@ final class PlexOutbox: @unchecked Sendable {
             let old = entries[entry.key], last = told[entry.key]
             entry.state = state ?? old?.state ?? last?.state ?? "playing"
             if state == nil, entry.state == "stopped" { return }
-            if state == "playing" || ended { marked.remove(entry.key) }
+            if state == "playing" || ended { marked.remove(entry.key); hidden.remove(server + " " + item) }
             entry.yields = marked.contains(entry.key)
             if entry.yields, entry.state != "stopped" { return }
             if old == nil, let last, last.state == entry.state, abs(last.place - place) < 1, abs(when.timeIntervalSince(last.at)) < 0.3, !ended { return }
@@ -196,9 +198,16 @@ final class PlexOutbox: @unchecked Sendable {
 
     func forget(session: String) { lock.withLock { for (key, entry) in entries where entry.session == session { entries[key] = nil } } }
 
-    /// Sign Out.
+    /// Taken out of Continue Watching, and known again to anybody who sends (a reporter after another sign-in too).
+    func hide(server: String, item: String) { _ = lock.withLock { hidden.insert(server + " " + item) } }
+    /// Whether the stop `entry`, at the server's own place, brings back what was taken out. (Another place than the one told from here: it was played on elsewhere since.)
+    func isHidden(_ entry: Entry) -> Bool {
+        lock.withLock { hidden.contains(entry.server + " " + entry.item) && told[entry.key].map { abs($0.place - entry.place) < 1 } ?? true }
+    }
+
+    /// Sign Out, and a new sign-in. (Which show an episode belongs to is kept: one may go on playing.)
     func removeAll() {
-        lock.withLock { entries = [:]; told = [:]; marked = []; shows = [:] }
+        lock.withLock { entries = [:]; told = [:]; marked = []; hidden = [] }
         save()
     }
 

@@ -55,6 +55,8 @@ final class HybridEngine: NSObject, PlaybackEngine {
     var videoStreamIndex: Int?
     var audioStreamIndex: Int?
     var subtitleStreamIndex: Int?
+    /// Reads the chosen subtitle list of a buffered live broadcast (ListedSubtitles.swift).
+    var listedSubtitles: ListedSubtitleReader?
     private var videoDecoder: VideoDecoder?
     /// Spatial video: the right view is wanted (set by the projection controller), applied to every decoder this engine makes.
     private var wantsStereoViews = false
@@ -553,6 +555,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
         if let index = Self.streamIndex(id), info?.subtitleStreams.first(where: { $0.index == index })?.subtitleUnavailableReason != nil { return }
         captions.select(id)
         subtitleStreamIndex = Self.streamIndex(id)
+        stopListedSubtitles()   // (before the track is emptied: nothing of the old choice may come after)
         restartWithCurrentSelection(removingCues: true)
     }
 
@@ -570,6 +573,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
         pendingPlay = false
         isPlaying = false
         captions.stopAll()
+        stopListedSubtitles()
         // A thread that a drive or a share keeps in a read holds everything it reads with; nothing here needs it back.
         nextRun = nil
         leaveRun(force: true)
@@ -787,6 +791,8 @@ final class HybridEngine: NSObject, PlaybackEngine {
         if let s = subtitleStreamIndex { active.insert(s) }
         demuxer.setActiveStreams(active)
         delegate?.engineTracksDidChange(self)
+        // In the next turn: the player may first turn the automatic choice off, and then nothing is asked of the server.
+        if demuxer.shift != nil { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.followListedSubtitles() } } }
     }
 
     /// Dolby Digital / Digital Plus go to the system as compressed packets (so Apple's decoder, Atmos rendering and
@@ -1363,7 +1369,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
     }
 
     /// Captions reached the track while the picture is paused (a seek): look again at the cues for this moment, as a clock tick would.
-    private nonisolated func captionsArrived() {
+    nonisolated func captionsArrived() {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, !self.isPlaying, self.session != nil else { return }

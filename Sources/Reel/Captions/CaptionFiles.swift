@@ -44,6 +44,9 @@ enum CaptionFile {
                 if !isSCC, packet.pointer.pointee.duration > 0, let one = FFmpeg.seconds(packet.pointer.pointee.duration, timeBase), one > 0.01, one < 0.1 { frame = one }
                 for (offset, triplets) in frames(in: bytes, frameDuration: frame) { entries.append(.init(time: t + offset, triplets: triplets)) }
                 if entries.count > 4_000_000 { break reading }
+            case .failure(let code) where ResilienceWording.isDriveGone(code: code):
+                // (FFmpeg reads a caption file whole while opening it: lines up to where the drive went away are not the file.)
+                throw PlainFailure(ResilienceWording.driveGone)
             case .endOfStream, .failure:
                 break reading
             }

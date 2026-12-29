@@ -14,6 +14,17 @@ struct PlexWall: View {
     let open: (PlexTitle) -> Void
 
     var body: some View {
+        // (In a place of its own under the posters: it covers none of them.)
+        VStack(spacing: 0) {
+            posters
+            if let words = PlexWallWords.brokenOff(count: catalog.count, sort: catalog.sort, quality: catalog.quality, known: catalog.qualities) {
+                Text(words).font(.callout).foregroundStyle(.hdrSecondary).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, minHeight: 40).padding(.horizontal, 24)
+            }
+        }
+    }
+
+    private var posters: some View {
         // Read here, so that a new arrangement reaches the grid.
         PlexWallRepresentable(desk: desk, catalog: catalog, search: search, version: catalog.version, open: open, look: look, menu: menu)
             .overlay {

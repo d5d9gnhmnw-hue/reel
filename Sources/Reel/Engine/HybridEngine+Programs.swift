@@ -30,6 +30,7 @@ extension HybridEngine: ProgramSelecting, VideoTrackSelecting {
         videoStreamIndex = narrowed.primaryVideo?.index
         audioStreamIndex = (narrowed.audibleStreams.first(where: \.isDefault) ?? narrowed.audibleStreams.first)?.index
         subtitleStreamIndex = narrowed.subtitleStreams.first(where: { $0.isDefault || $0.isForced })?.index
+        stopListedSubtitles()
         // Before the first load there is no run to restart: the decoders are made from these indexes when it starts.
         if loaded { restartWithCurrentSelection(removingCues: true) } else { delegate?.engineTracksDidChange(self) }
         return true

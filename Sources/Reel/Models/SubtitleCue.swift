@@ -86,7 +86,12 @@ final class SubtitleTrack {
                 }
             }
             if cue.isClear { continue }
-            guard cues.count < Self.maximumCues else { continue }
+            // A camera or a station left on for days: the oldest quarter of the finished lines makes room for what is said now.
+            if cues.count >= Self.maximumCues {
+                var left = Self.maximumCues / 4
+                cues.removeAll { guard left > 0, $0.end != .infinity else { return false }; left -= 1; return true }
+                guard cues.count < Self.maximumCues else { continue }
+            }
             let at = insertionIndex(after: cue.start)
             // Duplicates (re-decoded after a seek) share the start time and sit just before `at`.
             var j = at - 1

@@ -210,7 +210,9 @@ extension PlayerModel {
             guard let url else { return [] }
             let interrupt = newSubtitleRead("language")
             return await Task.detached(priority: .utility) {
-                let cues = (try? SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt)) ?? []
+                let cues: [SubtitleCue]
+                do { cues = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) }
+                catch { cues = (error as? PartialSubtitleTrack)?.cues ?? [] }
                 return Array(cues.compactMap(\.text).prefix(200))
             }.value
         case .generateFirst:

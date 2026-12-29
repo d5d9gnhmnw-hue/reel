@@ -165,6 +165,28 @@ final class TimeShiftBuffer: @unchecked Sendable {
     /// The stream whose key pictures are the places a viewer can jump to.
     var anchorStreamIndex: Int { anchorStream }
     private(set) var pumpErrors = 0
+    /// The stream's own clock as far as it was read, before and after its last jump (of the program the viewer can jump in): which of its seconds went
+    /// where on the buffer's clock. Empty for a stream whose clock is taken as it stands.
+    private var clocks: [(shift: Double, from: Double, to: Double)] = []
+    private var followsJumps = false
+
+    /// What is taken off the second `raw` of the stream's own clock; nil while nothing near it has been read (the clock may be about to jump).
+    func clockShift(at raw: Double) -> Double? {
+        state.lock(); defer { state.unlock() }
+        if !followsJumps { return 0 }
+        return clocks.last { raw >= max($0.from, $0.to - 30) - 30 && raw <= $0.to + TimelineMap.forwardLimit }?.shift
+    }
+    /// The same when the wait for it has been long enough.
+    var latestClockShift: Double { state.lock(); defer { state.unlock() }; return clocks.last?.shift ?? 0 }
+
+    private func noteClock(shift: Double, raw: Double) {
+        state.lock(); defer { state.unlock() }
+        // (After an ad the program often goes on by its own old clock: that one is the last again.)
+        var now = clocks.first { $0.shift == shift } ?? (shift, raw, raw)
+        now.from = min(now.from, raw)
+        now.to = max(now.to, raw)
+        clocks = clocks.filter { $0.shift != shift }.suffix(1) + [now]
+    }
 
     init(context: UnsafeMutablePointer<AVFormatContext>, startOffset: Double, policy: ShiftPolicy, gate: ShiftInterruptGate, onRead: @escaping (Int32, Packet) -> Bool) {
         self.context = context
@@ -243,6 +265,7 @@ final class TimeShiftBuffer: @unchecked Sendable {
             guard let p = context.pointee.streams[i]?.pointee.codecpar.pointee, let bytes = p.extradata, p.extradata_size > 0 else { return Data() }
             return Data(bytes: bytes, count: Int(p.extradata_size))
         }
+        state.lock(); followsJumps = jumps; state.unlock()
         // Every program of a multiplex has a clock of its own.
         var continuity: [Int32: TimelineContinuity] = [:]
         while !isStopped, !gate.pumpCancelled {
@@ -270,7 +293,12 @@ final class TimeShiftBuffer: @unchecked Sendable {
             let type = stream.pointee.codecpar.pointee.codec_type
             guard type == AVMEDIA_TYPE_VIDEO || type == AVMEDIA_TYPE_AUDIO || type == AVMEDIA_TYPE_SUBTITLE else { continue }
             Demuxer.dropImpossibleTimes(packet.pointer, stream.pointee.time_base)
-            if jumps { continuity[av_find_program_from_stream(context, nil, Int32(index))?.pointee.id ?? -1, default: TimelineContinuity()].apply(packet.pointer, timeBase: stream.pointee.time_base, leads: type != AVMEDIA_TYPE_SUBTITLE) }
+            if jumps {
+                let program = av_find_program_from_stream(context, nil, Int32(index))?.pointee.id ?? -1
+                let raw = FFmpeg.seconds(packet.pointer.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointer.pointee.dts : packet.pointer.pointee.pts, stream.pointee.time_base)
+                continuity[program, default: TimelineContinuity()].apply(packet.pointer, timeBase: stream.pointee.time_base, leads: type != AVMEDIA_TYPE_SUBTITLE)
+                if index == anchorStream, let raw, let shift = continuity[program]?.usedSeconds { noteClock(shift: shift, raw: raw) }
+            }
             let p = packet.pointer.pointee
             let stamp = p.pts != REEL_AV_NOPTS_VALUE ? p.pts : p.dts
             let time = FFmpeg.seconds(stamp, stream.pointee.time_base).map { $0 - startOffset }

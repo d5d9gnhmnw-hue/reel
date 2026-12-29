@@ -324,9 +324,9 @@ enum WebVTTTimeMap {
             let place = map.clock + begins - map.local, shift = place - ((place - clockStart) / wrap).rounded() * wrap - begins
             if abs(shift) > 0.001 { moves = true }
             out += text[done..<first.lowerBound]
-            out += stamp(max(0, begins + shift))
+            out += stamp(max(0, begins + shift), like: text[first])
             out += text[first.upperBound..<last.lowerBound]
-            out += stamp(max(0, ends + shift))
+            out += stamp(max(0, ends + shift), like: text[last])
             done = last.upperBound
         }
         out += text[done...]
@@ -354,7 +354,7 @@ enum WebVTTTimeMap {
 
     /// A line without words at the beginning of the pictures.
     static func beginning(_ clockStart: Double) -> Data {
-        let time = stamp(max(0, clockStart))
+        let time = stamp(max(0, clockStart), like: "::")
         return Data("\n\n\(time) --> \(time)\n<i></i>\n".utf8)
     }
 
@@ -364,8 +364,10 @@ enum WebVTTTimeMap {
         return parts.reduce(0) { $0 * 60 + $1! }
     }
 
-    private static func stamp(_ time: Double) -> String {
+    /// As long as the time it takes the place of, where that can be: a piece can be a range of a file, and its length is then in the list.
+    private static func stamp(_ time: Double, like old: Substring) -> String {
         let milliseconds = Int((min(time, 1e9) * 1000).rounded())
+        if milliseconds < 3_600_000, old.count(where: { $0 == ":" }) == 1 { return String(format: "%02d:%02d.%03d", milliseconds / 60_000, milliseconds / 1000 % 60, milliseconds % 1000) }
         return String(format: "%02d:%02d:%02d.%03d", milliseconds / 3_600_000, milliseconds / 60_000 % 60, milliseconds / 1000 % 60, milliseconds % 1000)
     }
 }

@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+## 2.0.4 — 2026-12-29
+
+- Fixed: In Xelp, a paused film that you take out of Continue Watching stays out, also when you close it afterward.
+- Fixed: In Xelp, marking a whole show also covers its episode that was already open when you signed in again.
+- Fixed: In Xelp, an episode played from search no longer opens over something else you started in the meantime.
+- Fixed: In Xelp, when the quality of only some shows could be read, the wall now says so below the posters.
+- Fixed: The buttons on the start page are no longer cut off beside a playlist panel that was dragged wide.
+- Fixed: In live broadcasts whose subtitles come separately from the picture, the subtitles now show while Pause and Rewind Live Streams is on, from the moment you choose them.
+- Fixed: Recording a network playback that has an end (RTSP) now stops by itself instead of recording it over and over. A few seconds of its beginning may be there twice.
+- Fixed: A recording of a live stream now goes on sooner after a connection is lost and the first try to reconnect fails.
+- Fixed: A recording of a screen, a window or a camera now ends and is saved when sharing is stopped or the camera is unplugged.
+- Fixed: In some web films the last subtitle lines of each part were missing.
+- Fixed: Some recordings whose picture stands still for a long time showed a length that was far too short.
+- Fixed: When a place in a film cannot be read, the second or translated subtitles now show the lines that could be read and say that some are missing. If the drive was only away for a moment, they are complete.
+- Fixed: Live captions no longer stop after a very long time of watching.
+- Fixed: Converting a broadcast recording with two channels could fail for the second one.
+
 ## 2.0.3 — 2026-12-29
 
 - Added: The menu Xelp has an item that opens the Xelp Streaming window.

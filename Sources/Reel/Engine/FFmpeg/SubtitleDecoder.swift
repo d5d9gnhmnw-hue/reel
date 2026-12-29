@@ -408,6 +408,11 @@ enum SubtitleFile {
         }
         let track = SubtitleTrack()
         var packets = 0, failures = 0, lostDrive = false, missed = false
+        // What could not be read to its end is never handed out as the track: the lines there are go with the error.
+        func cutShort(reachesEnd: Bool = false) -> Error {
+            let lines = track.all.filter { !($0.text ?? "").isEmpty }
+            return lines.isEmpty ? PlainFailure(ResilienceWording.driveGone) : PartialSubtitleTrack(cues: lines, reachesEnd: reachesEnd)
+        }
         loop: while packets < 2_000_000 {
             if interrupt?.isCancelled == true { throw CancellationError() }
             let read = demuxer.readPacket()
@@ -427,7 +432,14 @@ enum SubtitleFile {
                 failures += 1
                 if ResilienceWording.isDriveGone(code: code) { lostDrive = true; missed = true }
                 if failures <= 20 { demuxer.readAgainAfterFailure(); continue loop }
-                if lostDrive { throw PlainFailure(ResilienceWording.driveGone) }
+                if lostDrive {
+                    if isSecondLook { throw cutShort() }
+                    // Read once more from the top. A drive that was only away for a moment gives the whole track now; a place that can never be read fails
+                    // again, and then the lines up to there are shown.
+                    do { return try loadEmbedded(of: url, streamIndex: streamIndex, interrupt: interrupt, isSecondLook: true) }
+                    catch let error where error is PartialSubtitleTrack || error is CancellationError { throw error }
+                    catch { throw PlainFailure(ResilienceWording.driveGone) }
+                }
                 break loop
             case .endOfStream:
                 break loop
@@ -440,7 +452,15 @@ enum SubtitleFile {
         let lacksPieces = (demuxer.pieces?.holes ?? 0) > 0
         if isSecondLook, demuxer.pieces?.missesTheLastText == true { throw PlainFailure("The connection was lost before the whole subtitle track was read.") }
         if missed || lacksPieces || demuxer.passedOverRead, !isSecondLook { return try loadEmbedded(of: url, streamIndex: streamIndex, interrupt: interrupt, isSecondLook: true) }
+        // The same place could not be read the second time either, and the reader went on behind it.
+        if isSecondLook, missed || demuxer.passedOverRead { throw cutShort(reachesEnd: failures == 0) }
         return track.all.filter { !($0.text ?? "").isEmpty }
+    }
+
+    /// For lining a track up with the sound: a line that can never be read does not matter there. A track that breaks off is still an error.
+    static func loadEmbeddedForSync(of url: URL, streamIndex: Int, interrupt: IOInterruptToken? = nil) throws -> [SubtitleCue] {
+        do { return try loadEmbedded(of: url, streamIndex: streamIndex, interrupt: interrupt) }
+        catch let part as PartialSubtitleTrack where part.reachesEnd { return part.cues }
     }
 
     /// Sibling files named like the video ("Movie.srt", "Movie.en.srt").

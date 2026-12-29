@@ -146,13 +146,17 @@ final class DiscSeamsTests: XCTestCase {
             until(1.5) { false }
         }
         var counts: [(fds: Int, threads: Int)] = []
-        for _ in 0..<8 {
+        for _ in 0..<12 {
             for name in ["dvd-basic", "dvd-basic.iso", "bluray-basic", "dvd-menu"] { openAndSettle(try disc(name)) }
             openAndSettle(plain)
             counts.append((ProcessVitals.descriptors(), ProcessVitals.threads()))
         }
-        XCTAssertLessThanOrEqual(counts.last!.fds, counts[1].fds + 2, "descriptors after eight rounds of discs: \(counts)")
-        XCTAssertLessThanOrEqual(counts.last!.threads, counts[1].threads + 4, "threads after eight rounds of discs: \(counts)")
+        // (Twelve rounds: eight lie between the two middle values, so that also a single thread kept per round is over the limit.)
+        // Single counts waver by several threads (29 to 36, Dec 29 2026) without a trend: the middle value of three early rounds against that of the last three.
+        func middle(_ values: [Int]) -> Int { values.sorted()[values.count / 2] }
+        let early = counts[1...3], late = counts.suffix(3)
+        XCTAssertLessThanOrEqual(middle(late.map(\.fds)), middle(early.map(\.fds)) + 2, "descriptors after twelve rounds of discs: \(counts)")
+        XCTAssertLessThanOrEqual(middle(late.map(\.threads)), middle(early.map(\.threads)) + 4, "threads after twelve rounds of discs: \(counts)")
     }
 
     // MARK: Playlists and recents

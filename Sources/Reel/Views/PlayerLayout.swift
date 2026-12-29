@@ -61,6 +61,14 @@ enum PlayerLayout {
         min(panel.preferredWidth, max(200, size.width - 24 - (panel.leavesPicture ? pictureStrip : 0)))
     }
 
+    /// What the start page needs for its buttons two by two (`WelcomeButtons`).
+    static let startPageRoom: CGFloat = 232
+    /// Over the start page a panel that was dragged wider than usual gives that room back, down to the usual width. (72: the page's margins and the panel's.)
+    static func startPagePanelWidth(in size: CGSize, panel: PanelSpec) -> CGFloat {
+        let width = panelWidth(in: size, panel: panel)
+        return min(width, max(PlaylistPanel.width, size.width - 72 - startPageRoom))
+    }
+
     /// The control bar steps aside for the panel when the window is wide enough for both; otherwise the panel stops above the bar.
     static func insetsControls(in size: CGSize, panel: PanelSpec = .playlist) -> Bool { size.width - panelWidth(in: size, panel: panel) - 12 - 40 >= 620 }
 

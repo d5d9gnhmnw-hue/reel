@@ -4,6 +4,22 @@ import Foundation
 extension HybridEngine {
     var liveTimeline: LiveTimeline? { demuxer.liveTimeline }
 
+    /// The chosen subtitle track of a buffered stream comes in a list of its own: it is read beside the buffer. No other list is asked for.
+    func followListedSubtitles() {
+        let wanted = subtitleStreamIndex.flatMap { !isShutDown && demuxer.listedSubtitles[$0] != nil ? $0 : nil }
+        guard wanted != listedSubtitles?.stream else { return }
+        stopListedSubtitles()
+        guard let stream = wanted, let shift = demuxer.shift, let track = embeddedSubtitles else { return }
+        listedSubtitles = ListedSubtitleReader(url: demuxer.url, stream: stream, among: demuxer.listedSubtitles, startOffset: demuxer.startOffsetSeconds,
+                                               clockShift: { [weak shift] raw, waited in shift.map { $0.clockShift(at: raw) ?? (waited ? $0.latestClockShift : nil) } ?? 0 }, track: track,
+                                               arrived: { [weak self] in self?.captionsArrived() })
+    }
+
+    func stopListedSubtitles() {
+        listedSubtitles?.stop()
+        listedSubtitles = nil
+    }
+
     /// The file is still being written: where it ends now is not its end.
     var isStillGrowing: Bool { demuxer.growth.map { !$0.isOver || saysMore(than: $0.timeline?.end ?? .infinity) } ?? false }
 

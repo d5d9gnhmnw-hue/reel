@@ -370,8 +370,13 @@ extension PlayerModel {
         translationTask = Task.detached(priority: .utility) { [weak self] in
             do {
                 var cues = inWindow
+                // Lines of a track that could not be read whole are translated and shown, and never saved as the translation.
+                var isCut = false
                 if cues == nil, case .embedded(let index) = source.kind {
-                    cues = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt).compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } }
+                    let read: [SubtitleCue]
+                    do { read = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) }
+                    catch let part as PartialSubtitleTrack { read = part.cues; isCut = true }
+                    cues = read.compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } }
                 }
                 try Task.checkCancellation()
                 guard let cues, !cues.isEmpty else { throw SubtitleTranslationError(message: "This subtitle track has no text to translate.") }
@@ -383,12 +388,14 @@ extension PlayerModel {
                 let runner = SubtitleTranslationRunner(translator: translator)
                 let outcome = try await runner.run(cues: cues, from: sourceLanguage, to: target, playhead: playhead) { deliver($0, trackID) }
                 try Task.checkCancellation()   // a Cancel that lands as the last batch returns must not leave a saved copy behind
+                let cut = isCut
                 let saveError: String? = {
+                    if cut { return nil }
                     guard let fileKey = GeneratedSubtitleStore.key(for: url) ?? knownKey else { return url.isFileURL ? Self.driveNotConnected : nil }
                     let header = TranslatedSubtitleKeys.Header(target: target, source: sourceLanguage, fingerprint: fingerprint, sourceKind: source.kindName, sourceName: sourceName)
                     do { try store.saveText(TranslatedSubtitleKeys.webVTT(outcome.cues, header: header), key: TranslatedSubtitleKeys.key(fileKey: fileKey, sourceFingerprint: fingerprint, target: target)); return nil } catch { return error.localizedDescription }
                 }()
-                await MainActor.run { [weak self] in self?.finishTranslating(outcome, trackID: trackID, token: token, saveError: saveError) }
+                await MainActor.run { [weak self] in self?.finishTranslating(outcome, trackID: trackID, token: token, saveError: saveError, isCut: cut) }
             } catch is CancellationError {
                 await MainActor.run { [weak self] in self?.stoppedTranslating(token: token, error: nil) }
             } catch {
@@ -429,7 +436,7 @@ extension PlayerModel {
         }
     }
 
-    private func finishTranslating(_ outcome: SubtitleTranslationRunner.Outcome, trackID: String, token: Int, saveError: String?) {
+    private func finishTranslating(_ outcome: SubtitleTranslationRunner.Outcome, trackID: String, token: Int, saveError: String?, isCut: Bool) {
         guard token == translationToken else { return }
         translated.isRunning = false
         translated.progress = outcome.progress
@@ -437,11 +444,13 @@ extension PlayerModel {
         translationTask = nil
         guard let index = translated.tracks.firstIndex(where: { $0.id == trackID }) else { return }
         translated.tracks[index].cues = outcome.cues
-        translated.tracks[index].isComplete = true
+        translated.tracks[index].isComplete = !isCut
         adoptTranslated(translated.tracks[index])
         if subtitlePickCount == translationPicksAtStart, activeExternalSubtitleID != trackID { selectSubtitleTrack(translated.tracks[index].menuID) }
         let name = TranslationLanguages.name(outcome.target)
-        if let saveError {
+        if isCut {
+            flash(symbol: "exclamationmark.triangle", text: "Part of the subtitle track could not be read. Only the rest was translated, and it is not saved.", duration: 6)
+        } else if let saveError {
             flash(symbol: "exclamationmark.triangle", text: "The translation is ready but could not be saved: \(saveError)", duration: 4)
         } else if outcome.untranslated > 0 {
             flash(symbol: "character.bubble", text: "Translated into \(name). \(outcome.untranslated) lines could not be translated and stay as they were", duration: 4)

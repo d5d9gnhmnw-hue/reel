@@ -179,6 +179,8 @@ actor PlexReporter: PlexReporting {
         request.headers = [("X-Plex-Session-Identifier", entry.session)]
         do {
             let answer = try await client.send(request)
+            // (A stop that closes the session of a title somebody took out of Continue Watching puts it back there: it is taken out once more.)
+            if entry.yields, entry.state == "stopped", outbox.isHidden(entry) { try await remove(entry.item) }
             if answer.MediaContainer?.isOver == true {
                 over.insert(entry.session)
                 outbox.forget(session: entry.session)
@@ -208,30 +210,38 @@ actor PlexReporter: PlexReporting {
 
     /// A mark set by hand is the last word: no report from before it reaches the server after it.
     func mark(_ items: [PlexItemID], watched: Bool, when: Date) async throws(PlexError) {
-        let server = client.server.raw
-        for item in items {
-            // (Before the server is asked: the clock of a paused film goes on meanwhile.)
-            let marks = outbox.titles(server: server, of: item.raw).compactMap { title in
-                PlexItemID(title).flatMap { PlexSessions.known(client.server, $0) }.flatMap { outbox.mark(server: server, item: title, session: $0) }
-            }
-            // What waits stays here until the mark is there; what comes after the mark is told then.
-            outbox.hold(server: server, item: item.raw)
-            defer { if outbox.release(server: server, item: item.raw) { Task { await self.sendWaiting() } } }
-            // A report that is on its way would reach the server after the mark and undo it. (Each ends within the time limits of its requests.)
-            while onItsWay?.isPart(of: item.raw) == true { await withCheckedContinuation { waitsForIt.append($0) } }
-            do {
-                try await scrobble(item.raw, watched)
-            } catch {
-                marks.forEach(outbox.unmark)
-                throw error
-            }
-            outbox.forget(server: server, item: item.raw, before: when)
-        }
+        for item in items { try await lastWord(on: item, watched: watched, when: when) }
     }
 
-    func takeOutOfContinueWatching(_ item: PlexItemID) async throws(PlexError) {
+    /// The same for a title taken out of Continue Watching: the clock of a paused film would put it back.
+    func takeOutOfContinueWatching(_ item: PlexItemID) async throws(PlexError) { try await lastWord(on: item, watched: nil, when: Date()) }
+
+    /// `watched` nil: it is taken out of Continue Watching.
+    private func lastWord(on item: PlexItemID, watched: Bool?, when: Date) async throws(PlexError) {
+        let server = client.server.raw
+        // (Before the server is asked: the clock of a paused film goes on meanwhile.)
+        let titles = outbox.titles(server: server, of: item.raw)
+        let marks = titles.compactMap { title in
+            PlexItemID(title).flatMap { PlexSessions.known(client.server, $0) }.flatMap { outbox.mark(server: server, item: title, session: $0) }
+        }
+        // What waits stays here until the server has it; what comes after is told then.
+        outbox.hold(server: server, item: item.raw)
+        defer { if outbox.release(server: server, item: item.raw) { Task { await self.sendWaiting() } } }
+        // A report that is on its way would reach the server afterward and undo it. (Each ends within the time limits of its requests.)
+        while onItsWay?.isPart(of: item.raw) == true { await withCheckedContinuation { waitsForIt.append($0) } }
+        do throws(PlexError) {
+            if let watched { try await scrobble(item.raw, watched) } else { try await remove(item.raw) }
+        } catch {
+            marks.forEach(outbox.unmark)
+            throw error
+        }
+        if watched == nil { titles.forEach { outbox.hide(server: server, item: $0) } }
+        outbox.forget(server: server, item: item.raw, before: when)
+    }
+
+    private func remove(_ item: String) async throws(PlexError) {
         // not documented: the action is (api.md 5.2); that it is a PUT with the title's number comes from open source only.
-        var request = PlexRequest<PlexNothing>(path: "/actions/removeFromContinueWatching", query: [("ratingKey", item.raw)])
+        var request = PlexRequest<PlexNothing>(path: "/actions/removeFromContinueWatching", query: [("ratingKey", item)])
         request.method = "PUT"
         _ = try await client.send(request)
     }

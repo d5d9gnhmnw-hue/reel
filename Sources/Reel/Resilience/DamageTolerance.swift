@@ -153,7 +153,15 @@ enum ResilienceWording {
     /// Read errors that mean the drive or share went away: no device, no network, no server, no answer in time, no login any more. Damage in a file never gives these.
     static func isDriveGone(code: Int32) -> Bool { goneCodes.contains(-code) }
     private static let goneCodes: Set<Int32> = [EIO, ENXIO, ENODEV, ENETDOWN, ENETUNREACH, ENETRESET, ECONNABORTED, ECONNRESET, ENOTCONN, ETIMEDOUT, EHOSTDOWN, EHOSTUNREACH, ESTALE, EAUTH]
-    static func isDriveGone(_ error: Error) -> Bool { (error as? PlainFailure)?.message == driveGone }
+    static func isDriveGone(_ error: Error) -> Bool { (error as? PlainFailure)?.message == driveGone || error is PartialSubtitleTrack }
+}
+
+/// Part of a subtitle track inside a film could not be read: the lines that could. Whoever keeps lines must not take these for the whole track.
+struct PartialSubtitleTrack: LocalizedError {
+    let cues: [SubtitleCue]
+    /// The reader came to the end of the film and only some lines on the way are missing; else the track breaks off.
+    var reachesEnd = false
+    var errorDescription: String? { ResilienceWording.driveGone }
 }
 
 /// A failure whose message is already one plain sentence.

@@ -73,11 +73,19 @@ final class Demuxer {
         return (status.st_mode & S_IFMT) != S_IFREG && (status.st_mode & S_IFMT) != S_IFDIR
     }
 
+    /// For converting. A broadcast with two programs on clocks of their own can hide the second picture's size from the usual look at its start, and nothing
+    /// can be written without it: such a file is opened once more with a longer look (the limits are FFmpeg's `probesize` and `analyzeduration`).
+    static func forConverting(_ url: URL, interrupt: IOInterruptToken?) throws -> Demuxer {
+        let demuxer = try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: false)
+        guard url.isFileURL, demuxer.info.container == "mpegts", demuxer.info.videoStreams.contains(where: { $0.width == 0 && !$0.isAttachedPicture }) else { return demuxer }
+        return try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: false, looksLonger: true)
+    }
+
     /// Opens a file, a stream URL, or a disc (a VIDEO_TS or BDMV folder, a disc image, a mounted disc; see DiscRouter).
     /// `sharesNetworkSession: false` is for a second reader of an address that is playing (Record, Convert): its reconnects are counted apart and it
     /// never takes over the session the player window and its stall watcher read.
     /// `shift` asks for a pause-and-rewind buffer (Shift/): it applies only to a live network stream, and the player's own open is the only caller that passes it.
-    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false) throws {
+    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, looksLonger: Bool = false) throws {
         let token = interrupt ?? IOInterruptToken()
         if let stream = try DiscRouter.openStream(for: url, interrupt: token) {
             try self.init(disc: stream, url: url, token: token)
@@ -87,7 +95,7 @@ final class Demuxer {
             if follow, GrowthFollower.looksActive(url), GrowthFollower.confirmsGrowth(url), let follower = GrowthFollower(url: url, interrupt: token) {
                 try self.init(growing: follower, url: url, token: token)
             } else {
-                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift)
+                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift, looksLonger: looksLonger)
             }
         }
     }
@@ -95,10 +103,21 @@ final class Demuxer {
     /// The pause-and-rewind buffer of a live stream, nil for everything else (files, discs, finished streams, Settings Off).
     private(set) var shift: TimeShiftBuffer?
     private var shiftGate: ShiftInterruptGate?
+    /// Subtitle tracks of a buffered stream that come in lists of their own: the buffer's thread does not fetch them (ListedSubtitleReader does).
+    /// By their number here, with what the broadcast calls them.
+    private(set) var listedSubtitles: [Int: String] = [:]
+    /// Those of any stream in pieces: FFmpeg's list reader has switched them off. Only right after the opening, while nothing reads yet.
+    func subtitlesWithLists() -> [Int: String] {
+        Dictionary(uniqueKeysWithValues: (0..<streamCount).compactMap { i in
+            let s = stream(i).pointee
+            guard s.discard == AVDISCARD_ALL, s.codecpar.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else { return nil }
+            return (i, ["language", "comment"].map { FFmpeg.dictionaryValue(s.metadata, $0) ?? "" }.joined(separator: "\n") + "\n\(s.disposition)")
+        })
+    }
     /// A file that is still being written (Growth/): the demuxer waits at its end while the file grows.
     private(set) var growth: GrowthFollower?
 
-    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil) throws {
+    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil, looksLonger: Bool = false) throws {
         _ = FFmpeg.configure
         if Self.isUnreadableSpecialFile(url) { throw FFmpegError(-1, "\(url.lastPathComponent) is not a regular file") }
         self.url = url
@@ -162,6 +181,10 @@ final class Demuxer {
         if openResult < 0, opener?.hasStopped == true { throw FFmpegError(Self.connectionGaveUp, "Could not open \(url.shownName)") }
         try FFmpeg.check(openResult, "Could not open \(url.shownName)")
         guard let opened = ctx else { releaseRepair(); throw FFmpegError(-1, "Could not open \(url.shownName)") }
+        if looksLonger {
+            opened.pointee.probesize = 32 << 20
+            opened.pointee.max_analyze_duration = Int64(AV_TIME_BASE) * 60
+        }
         let infoResult = avformat_find_stream_info(opened, nil)
         // (Also when it opened: without its first pieces, or without its sound.)
         let isGone = opener?.hasStopped == true
@@ -191,6 +214,7 @@ final class Demuxer {
             gate.releaseOpener()
             shiftGate = gate
             let offset = startOffsetSeconds
+            listedSubtitles = subtitlesWithLists()   // (now: the buffer's thread is not running yet)
             let buffer = TimeShiftBuffer(context: opened, startOffset: offset, policy: policy, gate: gate) { result, packet in
                 // (The list that does not come any more is no end, whatever libavformat calls it.)
                 Self.noteRead(session, context: opened, startOffset: offset, result: result, packet: packet, cancelled: { [gate] in gate.pumpCancelled })

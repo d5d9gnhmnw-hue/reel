@@ -138,6 +138,12 @@ extension PlayerModel {
                     track.add(cues)
                     self.second.track = track
                     self.finishSelectingSecond(title: title, announce: announce)
+                case .failure(let error as PartialSubtitleTrack):
+                    let track = SubtitleTrack()
+                    track.add(error.cues)
+                    self.second.track = track
+                    self.refreshSecondCues(at: self.displayTime)
+                    self.flash(symbol: "exclamationmark.triangle", text: "Part of the second subtitles could not be read. The rest is shown.", duration: 5)
                 case .failure(let error):
                     self.second.menuID = nil; self.second.title = nil
                     self.flash(symbol: "exclamationmark.triangle", text: error.localizedDescription)

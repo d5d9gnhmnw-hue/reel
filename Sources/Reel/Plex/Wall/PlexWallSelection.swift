@@ -132,6 +132,12 @@ enum PlexWallWords {
         }
     }
 
+    /// Under a wall that shows some: a reading of the qualities broke off, so others may be missing. The words of the empty wall.
+    static func brokenOff(count: Int, sort: PlexSort, quality: PlexQuality?, known: PlexArrangement.Qualities) -> String? {
+        guard count > 0, known == .unknown, let asked = quality ?? (sort == .quality ? .uhd : nil) else { return nil }
+        return nothing(.everything, quality: asked, known: known)
+    }
+
     /// A search that finds nothing says so: the library itself is not empty.
     static func nothing(_ show: PlexShow, search: String = "", quality: PlexQuality? = nil, known: PlexArrangement.Qualities = .known) -> String {
         if let quality, known == .looking { return "Looking for titles in \(quality.words)…" }
