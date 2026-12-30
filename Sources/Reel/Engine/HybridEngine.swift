@@ -36,7 +36,11 @@ final class HybridEngine: NSObject, PlaybackEngine {
     var layer: CALayer { displayLayer }
     /// What the engine plays: for a transport stream with several programs, the streams of the program in use (HybridEngine+Programs.swift).
     var info: MediaInfo?
-    let embeddedSubtitles: SubtitleTrack? = SubtitleTrack()
+    private(set) var embeddedSubtitles: SubtitleTrack? = SubtitleTrack()
+    /// What a decoder for each subtitle stream is made of, copied while nothing read the file: the run in use may be reading it when one is chosen.
+    private var subtitleStreamFacts: [Int: SubtitleStreamFacts] = [:]
+    /// The run in use was told of another subtitle stream, which the file may not have heard of yet: the next run says it again.
+    private var subtitlesBesideTheRun = false
     /// Closed captions carried inside the video stream (CC1/CC3): found lazily, parsed only while a channel is selected (see EngineCaptions).
     let captions = EngineCaptions()
 
@@ -773,10 +777,56 @@ final class HybridEngine: NSObject, PlaybackEngine {
     func selectSubtitleTrack(_ id: String?) {
         // A stream this build cannot decode (Teletext) is listed but cannot be chosen.
         if let index = Self.streamIndex(id), info?.subtitleStreams.first(where: { $0.index == index })?.subtitleUnavailableReason != nil { return }
+        let hadCaptions = captions.isSelected, previous = subtitleStreamIndex
         captions.select(id)
         subtitleStreamIndex = Self.streamIndex(id)
         stopListedSubtitles()   // (before the track is emptied: nothing of the old choice may come after)
+        if !hadCaptions, !captions.isSelected {
+            // None before and none now (an .srt file chosen or turned off): the engine has nothing to change.
+            if previous == nil, subtitleStreamIndex == nil { delegate?.engineTracksDidChange(self); return }
+            if changeSubtitlesBesideTheRun(from: previous) { return }
+        }
         restartWithCurrentSelection(removingCues: true)
+    }
+
+    /// The most a subtitle packet is taken to lie ahead of its pictures in the file.
+    private static let subtitlesAheadInFile = 3.0
+
+    /// Other subtitles (or none) need no new run while a file plays. The reader of the run in use takes the new stream over from where it reads now,
+    /// and a second reader brings what lies between the clock and that place, as after a jump, and then ends. False: a new run is needed, which is so for a
+    /// paused film, a stream, a file still being written, a disc, and a run that is only about to begin.
+    private func changeSubtitlesBesideTheRun(from previous: Int?) -> Bool {
+        guard let session, nextRun == nil, isPlaying, synchronizer.rate != 0, session.failure == nil,
+              demuxer.url.isFileURL, demuxer.disc == nil, demuxer.shift == nil, demuxer.growth == nil else { return false }
+        // The same one again: it is there already.
+        if subtitleStreamIndex == previous { delegate?.engineTracksDidChange(self); return true }
+        var decoder: SubtitleDecoder?
+        if let index = subtitleStreamIndex {
+            guard let facts = subtitleStreamFacts[index],
+                  let made = try? SubtitleDecoder(parameters: facts.parameters, timeBase: facts.timeBase, startOffsetSeconds: demuxer.startOffsetSeconds) else { return false }
+            decoder = made
+        }
+        subtitlePreread?.cancel()
+        subtitlePreread = nil
+        // A new, empty list: what the old choice's readers still bring goes to the old one, which nobody looks at any more.
+        let track = SubtitleTrack()
+        embeddedSubtitles = track
+        subtitleDecoder = decoder
+        subtitlesBesideTheRun = true
+        let now = currentTime
+        let from = max(now, session.progress.furthest) + Self.subtitlesAheadInFile
+        startSubtitleCatchUp(at: now, upTo: from)
+        session.changeSubtitles(to: decoder.map { ($0, subtitleStreamIndex!, track) }, from: from, streams: activeStreamIndices)
+        startSubtitleLookahead(from: now)
+        delegate?.engineTracksDidChange(self)
+        return true
+    }
+
+    private var activeStreamIndices: Set<Int> { Set([videoStreamIndex, audioStreamIndex, subtitleStreamIndex].compactMap { $0 }) }
+
+    private func activateStreams() {
+        subtitlesBesideTheRun = false
+        demuxer.setActiveStreams(activeStreamIndices)
     }
 
     func shutdown() {
@@ -1005,11 +1055,10 @@ final class HybridEngine: NSObject, PlaybackEngine {
             if subtitleDecoder == nil { subtitleStreamIndex = nil }
         }
         captions.configure(demuxer: demuxer)
-        var active = Set<Int>()
-        if let v = videoStreamIndex { active.insert(v) }
-        if let a = audioStreamIndex { active.insert(a) }
-        if let s = subtitleStreamIndex { active.insert(s) }
-        demuxer.setActiveStreams(active)
+        subtitleStreamFacts = Dictionary((info?.subtitleStreams ?? []).compactMap { stream in
+            SubtitleStreamFacts(demuxer: demuxer, index: stream.index).map { (stream.index, $0) }
+        }, uniquingKeysWith: { first, _ in first })
+        activateStreams()
         delegate?.engineTracksDidChange(self)
         // In the next turn: the player may first turn the automatic choice off, and then nothing is asked of the server.
         if demuxer.shift != nil { DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.followListedSubtitles() } } }
@@ -1277,6 +1326,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
             startSession(at: time, thenPlay: isPlaying || pendingPlay, onFileClock: onFileClock)
             return
         }
+        if subtitlesBesideTheRun { activateStreams() }
         // A rewind buffer only reaches back to its start, and the live edge is its end.
         let time = demuxer.liveTimeline.map { min(max(time, $0.start), max($0.start, $0.end)) } ?? time
         pausedTime = time
@@ -1448,6 +1498,35 @@ final class HybridEngine: NSObject, PlaybackEngine {
         return time
     }
 
+    /// How far before the clock the first reading of `startSubtitleCatchUp` begins.
+    nonisolated private static let subtitlesJustBegun = 2.0
+
+    /// The second reader of a choice made while playing: what lies between the clock and `end`, where the run's own reader takes over. The lines of this
+    /// moment and those to come are handed on as each is read (a slow share gives the rest of the stretch later); then what began longer ago.
+    private func startSubtitleCatchUp(at now: Double, upTo end: Double) {
+        guard let index = subtitleStreamIndex, let track = embeddedSubtitles, let url = secondSubtitleReaderURL else { return }
+        let notify: @Sendable () -> Void = { [weak self] in self?.captionsArrived() }
+        let near = max(0, now - Self.subtitlesJustBegun), far = max(0, now - Self.subtitlePrereadSpan)
+        // What ends the last picture of a stretch comes with the next one, which the list takes in any order: nothing is read for it here.
+        let settle: Double? = info?.subtitleStreams.first(where: { $0.index == index })?.isBitmapSubtitle == true ? 0 : nil
+        let playhead = playhead, lead = subtitleLookahead
+        subtitlePreread = Task.detached(priority: .utility) { [track] in
+            let interrupt = IOInterruptToken()
+            await withTaskCancellationHandler {
+                // (The token is marked at once when the task is cancelled, on the main thread too: nothing of an old choice or place lands late.)
+                let first = SubtitlePreread.cues(url: url, stream: index, from: near, to: end, settle: settle, interrupt: interrupt, shownAt: { playhead.value + lead }) { cues in
+                    DispatchQueue.main.async { if !interrupt.isCancelled { track.add(cues); notify() } }
+                }
+                guard near > far, !Task.isCancelled else { return }
+                var earlier = SubtitlePreread.cues(url: url, stream: index, from: far, to: near, settle: settle, interrupt: interrupt)
+                // A picture still open here was ended by whatever came next, which the first reading has.
+                if let next = first.first, !earlier.isEmpty { earlier.append(.clear(at: next.start)) }
+                let found = earlier
+                await MainActor.run { if !Task.isCancelled, !found.isEmpty { track.add(found); notify() } }
+            } onCancel: { interrupt.cancel() }
+        }
+    }
+
     /// Asks the run in use to end; does not wait for it. `force`: also breaks off a jump under way (the file is being closed).
     private func leaveRun(force: Bool = false) {
         captions.stopLookahead()
@@ -1566,7 +1645,10 @@ final class HybridEngine: NSObject, PlaybackEngine {
             }
             let videoReady = videoDecoder == nil || s.hasEnoughQueued(s.videoFeeder)
             // The audio renderer still holds the old position's buffers until its feeder has flushed it.
-            let audioReady = audioDecoder == nil || (s.audioFeeder?.isPrimed ?? true) && s.hasEnoughQueued(s.audioFeeder)
+            // Where a film's file has no sound (the sound has ended, or has not begun), none is waited for: the reader is past that stretch.
+            let at = s.startTime - audioDelayBox.seconds
+            let silent = videoDecoder != nil && s.audioCoverage.isSilent(from: at, to: at + 0.5)
+            let audioReady = audioDecoder == nil || (s.audioFeeder?.isPrimed ?? true) && (silent || s.hasEnoughQueued(s.audioFeeder))
             // The wait has a limit, counted from the first answer: the jump, and the read after it (in a file with an index only that one asks the drive),
             // take as long as the drive or the server needs. A clock that ran meanwhile would leave out what the viewer jumped to.
             // (A bare picture stream has no index: the decoder works its way there from the top, and that is no slow drive.)
@@ -1591,11 +1673,12 @@ final class HybridEngine: NSObject, PlaybackEngine {
         poll()
     }
 
-    /// Captions reached the track while the picture is paused (a seek): look again at the cues for this moment, as a clock tick would.
+    /// Captions reached the track while no clock runs (a pause, or a run that still fills its renderers): look again at the cues for this moment, as a clock tick would.
     nonisolated func captionsArrived() {
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                guard let self, !self.isPlaying, self.session != nil else { return }
+                // (A film that is to play but waits, as right after a jump, has no tick either: a pause in that moment would leave the line out for good.)
+                guard let self, !self.isPlaying || self.synchronizer.rate == 0, self.session != nil else { return }
                 self.delegate?.engine(self, timeDidChange: self.pendingSeek ?? self.playhead.value)
             }
         }
@@ -1951,6 +2034,24 @@ private final class RunEnding: @unchecked Sendable {
     }
 }
 
+/// A copy of what a subtitle stream is, so that its decoder can be made at any time.
+private final class SubtitleStreamFacts {
+    let parameters: UnsafeMutablePointer<AVCodecParameters>
+    let timeBase: AVRational
+
+    init?(demuxer: Demuxer, index: Int) {
+        guard index < demuxer.streamCount, let copy = avcodec_parameters_alloc() else { return nil }
+        parameters = copy
+        timeBase = demuxer.timeBase(index)
+        guard avcodec_parameters_copy(copy, demuxer.codecParameters(index)) >= 0 else { return nil }
+    }
+
+    deinit {
+        var copy: UnsafeMutablePointer<AVCodecParameters>? = parameters
+        avcodec_parameters_free(&copy)
+    }
+}
+
 // MARK: - Session (threads for one run between seeks)
 
 private final class Session: @unchecked Sendable {
@@ -1958,7 +2059,9 @@ private final class Session: @unchecked Sendable {
     let startTime: Double
     private let video: (decoder: VideoDecoder, index: Int)?
     private let audio: (decoder: any AudioSampleSource, index: Int)?
-    private let subtitle: (decoder: SubtitleDecoder, index: Int, track: SubtitleTrack)?
+    /// The reading thread's own once it runs; another choice reaches it through `changeSubtitles`.
+    private var subtitle: (decoder: SubtitleDecoder, index: Int, track: SubtitleTrack)?
+    private var subtitleChange: (subtitle: (decoder: SubtitleDecoder, index: Int, track: SubtitleTrack)?, from: Double, streams: Set<Int>)?
     /// Closed captions in the video packets, parsed on the reader thread (nil unless a caption channel is selected).
     private let captions: CaptionFeed?
     private let videoPackets: BoundedQueue<PacketItem>?
@@ -1978,7 +2081,7 @@ private final class Session: @unchecked Sendable {
     private let clockTime: CMTime
     private let audioDelay: AudioDelayBox
     /// Subtitle packets earlier than this are left to the pre-read (nil: read them all).
-    private let subtitlesPrereadBefore: Double?
+    private var subtitlesPrereadBefore: Double?
     /// Called (from the reader's thread) after a subtitle stream's cues reached the track: a paused picture has no clock tick to notice them.
     private let subtitleArrived: (@Sendable () -> Void)?
     /// Sound that plays later than the picture by more than the look-back: the primer reads audio from `from` up to `before` on its
@@ -2076,6 +2179,24 @@ private final class Session: @unchecked Sendable {
     var audioFallbackReason: String? {
         state.lock(); defer { state.unlock() }
         return _audioFallback
+    }
+
+    /// Other subtitles from the next packet read on; those before `from` are another reader's.
+    func changeSubtitles(to subtitle: (SubtitleDecoder, Int, SubtitleTrack)?, from: Double, streams: Set<Int>) {
+        state.lock(); defer { state.unlock() }
+        subtitleChange = (subtitle.map { (decoder: $0.0, index: $0.1, track: $0.2) }, from, streams)
+    }
+
+    /// (On the reading thread.)
+    private func takeSubtitleChange() {
+        state.lock()
+        let change = subtitleChange
+        subtitleChange = nil
+        state.unlock()
+        guard let change else { return }
+        subtitle = change.subtitle
+        subtitlesPrereadBefore = change.from
+        demuxer.setActiveStreams(change.streams)
     }
 
     private func requestAudioFallback(_ reason: String) {
@@ -2252,6 +2373,7 @@ private final class Session: @unchecked Sendable {
         var failingSince = Date(), lostDrive = false
         var isFirst = true
         while !isCancelled {
+            takeSubtitleChange()
             progress.asks()
             let result = demuxer.readPacket()
             if isFirst { isFirst = false; noteFirstRead() }
@@ -2376,6 +2498,13 @@ private final class Session: @unchecked Sendable {
         let start = Self.place(startTime)
         var lastKept: VideoDecoder.Output?
         var damage = DamageTolerance()
+        var unseen = UnseenPictures(place: startTime)
+
+        /// The decoder may leave out a picture nobody will see if nothing is made from it. Its time is still known to the steps back, which go to it.
+        func leaveOutIfUnseen(_ packet: Packet) {
+            let time = decoder.presentationTime(of: packet)
+            if decoder.leaveOutNextIfUnused(time.map { unseen.holds($0.seconds) } ?? false), let time { pictures.note(time, decodedAt: nil) }
+        }
 
         func drain() -> Bool {
             while true {
@@ -2426,6 +2555,7 @@ private final class Session: @unchecked Sendable {
             switch item {
             case .packet(let packet):
                 videoBytes.wrappingSubtract(Int(packet.pointer.pointee.size), ordering: .relaxed)
+                leaveOutIfUnseen(packet)
                 var sent = decoder.send(packet)
                 var attempts = 0
                 while sent == REEL_AVERROR_EAGAIN && attempts < 64 {
@@ -2544,6 +2674,22 @@ private final class Session: @unchecked Sendable {
                 return
             }
         }
+    }
+}
+
+/// Which pictures of a run that begins at `place` are shown to nobody, asked for packet after packet in the order they are read.
+struct UnseenPictures {
+    let place: Double
+    private var newest = -Double.infinity
+
+    init(place: Double) { self.place = place }
+
+    /// True for a picture more than a second before the place (the steps back keep theirs) with a later one before the place already read:
+    /// so it is not the one that stands at the place, also where pictures come at uneven times.
+    mutating func holds(_ time: Double) -> Bool {
+        let unseen = time < newest && time < place - 1
+        if time <= place { newest = max(newest, time) }
+        return unseen
     }
 }
 
@@ -2878,7 +3024,10 @@ enum SubtitlePreread {
     /// Bytes of the file the latest pre-read read (tests and measurements).
     nonisolated(unsafe) static var lastBytesRead: Int64 = 0
 
-    static func cues(url: URL, stream: Int, from: Double, to: Double, settle requested: Double? = nil, interrupt: IOInterruptToken = IOInterruptToken()) -> [SubtitleCue] {
+    /// `found`: also handed each packet's cues as they are read. A picture whose end has not been read yet is held back until the read has come to what is
+    /// on screen (`shownAt`): on a slow drive it may be long over.
+    static func cues(url: URL, stream: Int, from: Double, to: Double, settle requested: Double? = nil, interrupt: IOInterruptToken = IOInterruptToken(),
+                     shownAt: () -> Double = { -.infinity }, found: (([SubtitleCue]) -> Void)? = nil) -> [SubtitleCue] {
         guard let demuxer = try? Demuxer(url: url, interrupt: interrupt), stream < demuxer.streamCount,
               let decoder = try? SubtitleDecoder(parameters: demuxer.codecParameters(stream), timeBase: demuxer.timeBase(stream),
                                                  startOffsetSeconds: demuxer.startOffsetSeconds) else { return [] }
@@ -2899,6 +3048,8 @@ enum SubtitlePreread {
         var reads = 0
         var pageOpen = false
         var reached: Double?
+        var held: SubtitleCue?
+        defer { if let held { found?([held]) } }
         defer { passEnded?(reached) }
         defer { lastBytesRead = demuxer.context.pointee.pb?.pointee.bytes_read ?? 0 }
         while !Task.isCancelled, reads < 200_000 {
@@ -2910,6 +3061,7 @@ enum SubtitlePreread {
                 reached = time
                 let end = to + settle + (packet.streamIndex == clock && demuxer.disc == nil ? lateLines : 0)
                 if time >= end, !pageOpen || time >= end + openPageSeconds { break }
+                if let page = held, time >= shownAt() { held = nil; found?([page]) }
                 if time < from { continue }
             }
             guard packet.streamIndex == stream else { continue }
@@ -2919,6 +3071,14 @@ enum SubtitlePreread {
                 else if cue.end == .infinity, !cue.isBitmap, cue.start < to { pageOpen = true }
             }
             cues += decoded
+            guard let found else { continue }
+            var ready: [SubtitleCue] = []
+            for cue in decoded {
+                if let page = held, cue.isClear || cue.isBitmap { held = nil; ready += [page, .clear(at: cue.start)] }
+                guard cue.start < to || cue.isClear else { continue }
+                if cue.isBitmap, cue.end == .infinity, cue.start < shownAt() { held = cue } else { ready.append(cue) }
+            }
+            if !ready.isEmpty { found(ready) }
         }
         return cues.filter { $0.start < to || $0.isClear }
     }

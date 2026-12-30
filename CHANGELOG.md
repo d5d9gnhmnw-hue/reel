@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## 2.0.6 — 2026-12-30
+
+- Fixed: Zoom in a window that plays music no longer quits Reel, and the window can be resized by its edges again.
+- Fixed: After a vertical or 4:3 video, or after rotating a video and back, the window returns to the width it had instead of staying small.
+- Fixed: Opening a video of a different shape no longer shows black for almost half a second while the window changes size.
+- Fixed: An MP4 that resumes where you left off no longer shows its beginning first while the window grows.
+- Fixed: While a film file plays in Reel's own player, choosing another built-in subtitle track, turning subtitles off or loading a subtitle file no longer stops picture and sound. On a very slow network drive the new lines can take a few seconds, and the film may still wait. Closed captions still need a short stop.
+- Fixed: Pausing right after a skip no longer leaves the paused picture without its subtitle.
+- Fixed: After a skip, a subtitle made of pictures (as on Blu-ray) no longer stays on screen under the next one.
+- Changed: HEVC and VP9 films start and jump sooner, most of all from a server or a slow drive, and need less memory while they play.
+- Changed: Jumps, the return of an A-B loop and a new sound track are faster in H.264 and HEVC films that have long stretches between key pictures.
+- Fixed: A jump to a place where the film has no sound (for example after the sound track has ended) no longer waits a second and a half.
+- Fixed: The large spinner no longer flashes between one film and the next; it appears only when opening takes a moment.
+- Fixed: After a jump, some H.264 films could show a picture from another place in the film.
+
 ## 2.0.5 — 2026-12-30
 
 - Fixed: When a screen or window that stands still is streamed, one picture every few seconds no longer comes too early.

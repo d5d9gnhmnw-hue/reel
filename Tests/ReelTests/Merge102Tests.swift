@@ -14,7 +14,9 @@ final class Merge102Tests: XCTestCase {
 
     private func clip(_ name: String, seconds: Double) throws -> URL {
         try reelSkipUnless(Fixtures.available, "Homebrew ffmpeg needed to build fixtures")
-        return try Fixtures.make(name, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"], seconds: seconds)
+        // In a folder of their own: beside other tests' films the list would go on with those instead of ending.
+        try FileManager.default.createDirectory(at: Fixtures.dir.appendingPathComponent("merge102"), withIntermediateDirectories: true)
+        return try Fixtures.make("merge102/" + name, ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac"], seconds: seconds)
     }
 
     func testTheMacDoesNotSleepWhileAnotherWindowSendsToAChromecast() async throws {

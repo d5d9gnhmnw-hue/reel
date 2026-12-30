@@ -363,13 +363,18 @@ final class DeinterlaceTests: XCTestCase {
         let row = try XCTUnwrap(engine.statistics().deinterlacing)
         XCTAssertTrue(row.hasPrefix("On · bwdif · 50.0"), row)
         XCTAssertTrue(row.hasSuffix("fields/s · bottom field first"), row)
-        // Frame step moves one field (0.02 s), not one frame.
+        // Frame step moves one field (0.02 s), not one frame: from wherever in a field the clock stopped to the beginning of the next one, then field by field.
+        // (This asked for 0.02 s from the place of the pause, which may be anywhere in the field: right only while the pause came early in it.)
         engine.pause()
         spin(0.3)
         let before = engine.currentTime
         engine.stepFrame(forward: true)
         spin(0.3)
-        XCTAssertEqual(engine.currentTime - before, 0.02, accuracy: 0.011)
+        let field = ((before + 0.000_001) / 0.02).rounded(.down) * 0.02
+        XCTAssertEqual(engine.currentTime, field + 0.02, accuracy: 0.0015, "from \(before)")
+        engine.stepFrame(forward: true)
+        spin(0.3)
+        XCTAssertEqual(engine.currentTime, field + 0.04, accuracy: 0.0015, "from \(before)")
         // Seek while paused, then play to the end.
         engine.seek(to: 1.2)
         spin(3) { engine.firstFrameSpan.map { $0.start <= 1.2 && $0.end > 1.2 } ?? false }

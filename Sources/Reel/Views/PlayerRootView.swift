@@ -26,6 +26,9 @@ private struct PlayerRootContent: View {
     @State private var sleepSize = CGSize.zero
     @State private var skipPillSize = CGSize(width: 150, height: SkipMarkerPill.height)
     @Environment(\.reelA11y) private var a11y
+    /// A file has been opening long enough to say so. (From one film to the next it is a tenth of a second: a spinner would only flash.)
+    /// Kept here: the two places that show the spinner take turns while one file opens.
+    @State private var spinnerDue = false
 
     /// The film comes from a source that has a picture of it (never a file or a web address).
     private var opensTitle: Bool { model.url?.isSourceItem == true }
@@ -83,10 +86,10 @@ private struct PlayerRootContent: View {
                                         select: { model.hoverDiscButton($0) }, activate: { model.pressDiscButton($0) })
                             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     }
-                    if model.status == .loading, !opensTitle { LoadingIndicator(model: model) }
+                    if model.status == .loading, !opensTitle, spinnerDue { LoadingIndicator(model: model) }
                 } else if model.status == .loading, !opensTitle {
                     // Something is being opened (a slow address, the next file of a playlist): black and the spinner, not the welcome screen.
-                    LoadingIndicator(model: model)
+                    if spinnerDue { LoadingIndicator(model: model) }
                 } else if model.status == .ready || model.status == .loading {
                     // Ready without an engine: the other engine is being made. The black behind stays.
                     Color.clear
@@ -184,6 +187,11 @@ private struct PlayerRootContent: View {
             .animation(a11y.reduceMotion ? nil : .easeInOut(duration: 0.15), value: model.hud)
             .animation(a11y.reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.sleepOfferVisible)
             .animation(a11y.reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.skipPill)
+            .task(id: model.status == .loading) {
+                spinnerDue = false
+                guard model.status == .loading, (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+                spinnerDue = true
+            }
             .onContinuousHover { phase in
                 if case .active = phase { model.noteActivity() }
             }

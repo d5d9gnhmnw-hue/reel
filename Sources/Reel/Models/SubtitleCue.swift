@@ -15,6 +15,8 @@ struct SubtitleCue: Identifiable, Equatable {
     var start: Double
     /// `.infinity` until a later cue or clear event closes it.
     var end: Double
+    /// `end` is where a later page or clear event was, not a length of its own: one that lies between the two ends it sooner.
+    fileprivate(set) var endIsEvent = false
     var text: String?
     var bitmaps: [Bitmap] = []
     var canvasSize: CGSize?
@@ -25,6 +27,10 @@ struct SubtitleCue: Identifiable, Equatable {
 
     var isClear: Bool { (text ?? "").isEmpty && bitmaps.isEmpty }
     var isBitmap: Bool { !bitmaps.isEmpty }
+
+    fileprivate func showsSamePictures(as other: SubtitleCue) -> Bool {
+        bitmaps.elementsEqual(other.bitmaps) { $0.rect == $1.rect && $0.image.width == $1.image.width && $0.image.height == $1.image.height }
+    }
 
     static func clear(at time: Double) -> SubtitleCue {
         SubtitleCue(start: time, end: time, text: nil)
@@ -61,6 +67,10 @@ final class SubtitleTrack {
     /// Longest finished cue, and earliest start among cues still open: how far back a lookup must reach.
     private var longestFiniteSpan = 0.0
     private var earliestOpenStart = Double.infinity
+    /// When pictures were taken off the screen. Two readers of one file hand their pages over in any order, so a page can come after its end.
+    private var clears: [Double] = []
+    /// Without a picture there is none to end sooner: a track of text with many clear events (captions) is not searched for one.
+    private var holdsPictures = false
     /// A feature film has a few thousand cues; anything beyond this is garbage in.
     static let maximumCues = 500_000
     static let maximumCuesPerStart = 1_000
@@ -70,6 +80,8 @@ final class SubtitleTrack {
         lock.lock(); defer { lock.unlock() }
         changes += 1
         for cue in incoming {
+            // The same page from another reader of the file: its picture is another object at the same place.
+            if cue.isBitmap, cues[insertionIndex(before: cue.start)..<insertionIndex(after: cue.start)].contains(where: { $0.showsSamePictures(as: cue) }) { continue }
             // A new bitmap cue or an explicit clear closes anything still open-ended. Those are
             // the most recent cues, so the walk back from the end is short.
             if (cue.isClear || cue.isBitmap) && openEndedCount > 0 {
@@ -78,6 +90,7 @@ final class SubtitleTrack {
                     // A clear stamped at the very instant a cue starts belongs to the page before it (after a seek the two can be read in either order).
                     if cues[i].end == .infinity && (cue.isClear ? cues[i].start < cue.start : cues[i].start <= cue.start) {
                         cues[i].end = cue.start
+                        cues[i].endIsEvent = true
                         longestFiniteSpan = max(longestFiniteSpan, cues[i].end - cues[i].start)
                         openEndedCount -= 1
                         if openEndedCount == 0 { earliestOpenStart = .infinity }
@@ -85,7 +98,15 @@ final class SubtitleTrack {
                     i -= 1
                 }
             }
-            if cue.isClear { continue }
+            // The page before may have been ended by something later that came first.
+            if holdsPictures, cue.isClear || cue.isBitmap, let page = cues[..<insertionIndex(before: cue.start)].lastIndex(where: \.isBitmap), cues[page].endIsEvent, cues[page].end > cue.start {
+                cues[page].end = cue.start
+            }
+            if cue.isClear {
+                let at = clears.lastIndex { $0 <= cue.start }.map { $0 + 1 } ?? 0
+                if at == 0 || clears[at - 1] < cue.start { clears.insert(cue.start, at: at) }
+                continue
+            }
             // A camera or a station left on for days: the oldest quarter of the finished lines makes room for what is said now.
             if cues.count >= Self.maximumCues {
                 var left = Self.maximumCues / 4
@@ -113,7 +134,14 @@ final class SubtitleTrack {
                 j -= 1
             }
             if isDuplicate { continue }
+            var cue = cue
+            // What ends this page may be here already.
+            if cue.isBitmap, cue.end == .infinity, let end = [cues[at...].first(where: \.isBitmap)?.start, clears.first { $0 > cue.start }].compactMap({ $0 }).min() {
+                cue.end = end
+                cue.endIsEvent = true
+            }
             cues.insert(cue, at: at)
+            if cue.isBitmap { holdsPictures = true }
             if cue.end == .infinity {
                 openEndedCount += 1
                 earliestOpenStart = min(earliestOpenStart, cue.start)
@@ -121,6 +149,13 @@ final class SubtitleTrack {
                 longestFiniteSpan = max(longestFiniteSpan, cue.end - cue.start)
             }
         }
+    }
+
+    /// First index whose cue does not start before `time`.
+    private func insertionIndex(before time: Double) -> Int {
+        var i = insertionIndex(after: time)
+        while i > 0, cues[i - 1].start == time { i -= 1 }
+        return i
     }
 
     /// First index whose cue starts after `time` (binary search; the array stays sorted by start).
@@ -138,6 +173,7 @@ final class SubtitleTrack {
         lock.lock(); defer { lock.unlock() }
         let before = cues.count
         cues.removeAll { $0.isBitmap && $0.end < time }
+        clears.removeAll { $0 < time }
         if cues.count != before { changes += 1 }
     }
 
@@ -145,6 +181,8 @@ final class SubtitleTrack {
         lock.lock(); defer { lock.unlock() }
         changes += 1
         cues.removeAll()
+        clears.removeAll()
+        holdsPictures = false
         openEndedCount = 0
         longestFiniteSpan = 0
         earliestOpenStart = .infinity

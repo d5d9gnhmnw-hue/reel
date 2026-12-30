@@ -60,16 +60,23 @@ final class AudioCoverage: @unchecked Sendable {
     static let join = 0.1
     /// The reader is past a moment when it has read this much beyond it (sound is stored a little behind the pictures).
     static let interleave = 0.25
+    /// The least that is taken for how far it may lie behind when a run asks whether any sound is still to come (`isSilent`): films in pieces have a second.
+    static let mostlyBehind = 2.0
 
     private let lock = NSLock()
     private var spans: [(start: Double, end: Double)] = []
     private var horizon = -Double.infinity
     private var ended = false
+    /// How far the sound lies behind the pictures, learned from this run's packets (a broadcast has it seconds behind).
+    private var behind = AudioCoverage.mostlyBehind
+    private var newestSound = -Double.infinity
 
     /// A sound packet; `duration` 0 or less when the file does not say.
     func noteSound(start: Double, duration: Double) {
         let end = start + (duration > 0 ? duration : 0.05)
         lock.lock(); defer { lock.unlock() }
+        behind = max(behind, min(ReadProgress.soundMostBehind, horizon - start))
+        newestSound = max(newestSound, start)
         horizon = max(horizon, start)
         if let last = spans.last, start <= last.end + Self.join, end >= last.start - Self.join {
             spans[spans.count - 1] = (min(last.start, start), max(last.end, end))
@@ -83,6 +90,13 @@ final class AudioCoverage: @unchecked Sendable {
     func noteRead(_ time: Double) { lock.lock(); horizon = max(horizon, time); lock.unlock() }
 
     func finish() { lock.lock(); ended = true; lock.unlock() }
+
+    /// For certain no sound between `from` and `to`: a run that begins there need not wait for any. (Not `missing`: sound that is only stored late has to be waited
+    /// for, or the film stands again a moment after it began.)
+    func isSilent(from: Double, to: Double) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return (ended || newestSound >= to || horizon - behind >= to) && !spans.contains { $0.end > from && $0.start < to }
+    }
 
     /// Seconds between `from` and `to` for which the file has sound, or may have (the reader is not past them).
     func missing(from: Double, to: Double) -> Double {

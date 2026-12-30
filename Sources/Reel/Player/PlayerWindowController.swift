@@ -13,6 +13,24 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     private var terminateObserver: Any?
     /// The picture shape asked for while in full screen (a new aspect ratio, or the next file of a playlist), applied on exit.
     private var pendingFit: (size: CGSize, allowGrow: Bool)?
+    /// The window is narrower than the person had it only because a tall picture reached the screen's height: the frame it got, and the one it had before.
+    private var narrowed: (got: NSRect, had: NSRect)?
+    /// The frame the person gave the window. While it is narrow for a tall picture only, that is the one from before (around the window's
+    /// present place, if it was moved meanwhile). Zoom and Fill keep it so: the window is as tall as before or taller. A smaller size, or one
+    /// drawn by hand, counts at once.
+    private var chosenFrame: NSRect {
+        guard let window else { return .zero }
+        let now = window.frame
+        guard let narrowed, now.height > narrowed.got.height - 1.5, now.width < narrowed.had.width else { return now }
+        if abs(now.midX - narrowed.got.midX) < 1.5, abs(now.maxY - narrowed.got.maxY) < 1.5 { return narrowed.had }
+        return NSRect(x: now.midX - narrowed.had.width / 2, y: now.midY - narrowed.had.height / 2, width: narrowed.had.width, height: narrowed.had.height)
+    }
+    private func noteNarrowing(from chosen: NSRect, byHeight: Bool) {
+        guard let now = window?.frame else { return }
+        // Only for a picture of a taller shape than the window had: with the same shape the window's present size is its size.
+        let taller = now.width / now.height < chosen.width / chosen.height - 0.01
+        narrowed = byHeight && taller && now.width < chosen.width - 1.5 ? (now, chosen) : nil
+    }
     /// Whether the window is in full screen (replaced in tests; the window cannot be taken full screen headlessly).
     lazy var isFullScreenForFitting: () -> Bool = { [weak self] in self?.window?.styleMask.contains(.fullScreen) == true }
     private(set) lazy var pictureInPicture = PictureInPicture(model: model)
@@ -153,7 +171,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
     private func saveFrame() {
         guard let window, Preferences.shared.rememberWindow, !isMini, !window.styleMask.contains(.fullScreen), !window.isMiniaturized else { return }
-        Preferences.shared.savedWindowFrame = window.frame
+        Preferences.shared.savedWindowFrame = chosenFrame
     }
 
     func updateTitle() {
@@ -173,7 +191,7 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             if model.isAudioOnly, !didFitOnce, !restoredFrame { setContentSize(NSSize(width: 640, height: 360)); didFitOnce = true }
             return
         }
-        if restoredFrame, !didFitOnce, !isFullScreenForFitting() { fitRestored(to: size) } else { fit(to: size, allowGrow: !didFitOnce && !restoredFrame) }
+        if restoredFrame, !didFitOnce, !isFullScreenForFitting() { fitRestored(to: size) } else { fit(to: size, allowGrow: !didFitOnce && !restoredFrame, animated: false) }
         didFitOnce = true
     }
 
@@ -187,11 +205,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             let ia = a.intersection(window.frame), ib = b.intersection(window.frame)
             return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
         } ?? screens.main
+        let chosen = window.frame
         window.setFrame(WindowFrameMemory.fitHeight(window.frame, aspect: size, chrome: chrome, screen: screen), display: true, animate: false)
+        noteNarrowing(from: chosen, byHeight: true)
     }
 
     /// Sizes the window to the video's aspect ratio: pixel size when it fits, otherwise the largest fit on screen.
-    func fit(to size: CGSize, allowGrow: Bool) {
+    /// Not `animated` when a film was just opened: the animation holds the main thread for a third of a second, and the film is black for as long.
+    func fit(to size: CGSize, allowGrow: Bool, animated: Bool = true) {
         guard let window else { return }
         if isMini { refitMini(); return }
         // The window cannot be reshaped in full screen: remember the shape and apply it when the window comes back.
@@ -201,13 +222,16 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
         let maxSize = NSSize(width: screen.width * 0.9, height: screen.height * 0.9)
         var target = size
+        let chosen = chosenFrame
         if !allowGrow {
             // Keep the user's chosen width; only the aspect ratio changes.
-            let width = window.frame.width
+            let width = chosen.width
             target = CGSize(width: width, height: width * size.height / size.width)
         }
         let scale = min(1, maxSize.width / target.width, maxSize.height / target.height)
-        setContentSize(NSSize(width: (target.width * scale).rounded(), height: (target.height * scale).rounded()))
+        setContentSize(NSSize(width: (target.width * scale).rounded(), height: (target.height * scale).rounded()),
+                       around: NSPoint(x: chosen.midX, y: chosen.midY), animated: animated)
+        noteNarrowing(from: chosen, byHeight: maxSize.height / target.height < min(1, maxSize.width / target.width))
     }
 
     func setScale(_ factor: CGFloat) {
@@ -217,7 +241,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         // A size larger than the screen keeps the picture's shape.
         let screen = (window?.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
         let scale = min(factor, screen.width / size.width, screen.height / size.height)
+        let chosen = chosenFrame
         setContentSize(NSSize(width: size.width * scale, height: size.height * scale))
+        noteNarrowing(from: chosen, byHeight: screen.height / size.height < min(factor, screen.width / size.width))
     }
 
     func fitToScreen() {
@@ -225,21 +251,24 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         guard size.width > 0, let window, !isMini else { return }
         let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         let scale = min(screen.width / size.width, screen.height / size.height)
+        let chosen = chosenFrame
         setContentSize(NSSize(width: size.width * scale, height: size.height * scale))
+        noteNarrowing(from: chosen, byHeight: screen.height / size.height < screen.width / size.width)
     }
 
-    func setContentSize(_ size: NSSize) {
+    /// Keeps the window's center, or puts it `around` another.
+    func setContentSize(_ size: NSSize, around: NSPoint? = nil, animated: Bool = true) {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
         let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
         let clamped = NSSize(width: max(window.minSize.width, min(size.width, screen.width)),
                              height: max(window.minSize.height, min(size.height, screen.height)))
-        let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
+        let center = around ?? NSPoint(x: window.frame.midX, y: window.frame.midY)
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: clamped))
         frame.origin = NSPoint(x: center.x - frame.width / 2, y: center.y - frame.height / 2)
         // Keep it on screen.
         frame.origin.x = max(screen.minX, min(frame.origin.x, screen.maxX - frame.width))
         frame.origin.y = max(screen.minY, min(frame.origin.y, screen.maxY - frame.height))
-        window.setFrame(frame, display: true, animate: window.isVisible)
+        window.setFrame(frame, display: true, animate: animated && window.isVisible)
     }
 
     /// The system's own switch (replaced in tests, which must not take over the screen).
@@ -327,6 +356,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     /// The Mini Video Player's width limits are kept here as well: the window system lets the content's own (empty) minimum replace the window's
     /// after a layout pass, which would let the mini window be dragged down to nothing.
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
+        // A drag by hand: from here on the window's size is the person's. (AppKit asks for Zoom, Fill and the tiling as well: those are no drag.)
+        if !isMini, NSApp.currentEvent?.type == .leftMouseDragged { narrowed = nil }
         guard isMini else { return frameSize }
         let width = min(max(frameSize.width, MiniPlayerLayout.minimumWidth), MiniPlayerLayout.maximumWidth)
         guard width != frameSize.width else { return frameSize }
@@ -350,4 +381,9 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 final class PlayerWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+    /// A shape of zero frees the window, but AppKit then divides by it in Zoom and throws, which ends the app. The step size is what
+    /// frees it properly (each of the two takes the other's place; the shape still reads zero).
+    override var contentAspectRatio: NSSize {
+        didSet { if contentAspectRatio.width <= 0 || contentAspectRatio.height <= 0 { contentResizeIncrements = NSSize(width: 1, height: 1) } }
+    }
 }

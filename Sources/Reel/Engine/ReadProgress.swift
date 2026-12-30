@@ -26,6 +26,8 @@ final class ReadProgress: @unchecked Sendable {
     var isWaiting: Bool { lock.withLock { asking } }
     func asks() { lock.withLock { asking = true } }
     func answered() { lock.withLock { asking = false; answers += 1 } }
+    /// The latest moment anything read belongs to (-infinity: nothing yet).
+    var furthest: Double { lock.withLock { max(picture.newest, sound.newest) } }
     /// How many packets the file has given.
     var reads: Int { lock.withLock { answers } }
     func finished() { lock.withLock { asking = false; ended = true } }

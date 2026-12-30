@@ -23,7 +23,7 @@ extension PlayerModel {
         guard shown != naturalSize else { return }
         naturalSize = shown
         // In full screen `fit` remembers the shape for later.
-        if displayNaturalSize.width > 0 { windowController?.fit(to: displayNaturalSize, allowGrow: false) }
+        if displayNaturalSize.width > 0 { windowController?.fit(to: displayNaturalSize, allowGrow: false, animated: status == .ready && !projection.isApplyingDetection) }
     }
 
     /// A frame for Copy Frame and Save Frame: while a video is projected, what the window shows now (the current view); otherwise the exact frame of the file.

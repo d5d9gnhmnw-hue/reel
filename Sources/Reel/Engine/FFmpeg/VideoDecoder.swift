@@ -23,7 +23,14 @@ final class VideoDecoder {
     }
 
     /// Replaced once, on the decode thread, if the hardware-only decoder cannot start (see `fallBackToSoftware`).
-    private var context: UnsafeMutablePointer<AVCodecContext>
+    private var context: UnsafeMutablePointer<AVCodecContext> { didSet { gavePicture = false } }
+    /// A picture has come out since the last jump (or since this decoder was made).
+    private var gavePicture = false
+    /// H.264: the key picture of an open group the run began with, as long as pictures that are shown before it may still come.
+    private var leadingBefore: Int64?
+    /// How many more there can be (H.264 orders within 16 pictures, or 32 fields): a damaged time on the key picture must not cost the rest of the film.
+    private var leadingLeft = 0
+    private var runBegins = true
     /// A VideoToolbox context is in use and a damaged picture left its session unable to decode (every later picture fails with
     /// "hardware accelerator failed to decode picture" until the session is rebuilt): the next keyframe gets a fresh context.
     private var needsFreshSession = false
@@ -33,6 +40,18 @@ final class VideoDecoder {
     private var rebuildsWithoutAPicture = 0
     /// `softwareFallback` is the same codec, to be reopened with threads if its first picture comes from software.
     private var reopensForSoftware = false
+    /// An error before the first picture means that the chip refuses the stream. Not so where the same codec is kept beside only because it
+    /// runs on one thread (HEVC, VP9): there a damaged first packet would send the whole film to software, and a refusal shows as a software picture.
+    private var errorsMeanRefusal = true
+    /// The chip decodes this film on one thread, so that few pictures are kept back (`keepsFewPictures`).
+    private var onOneThread = false
+    /// On one thread: the packets since the last key picture, so that a film the chip refuses in the middle can go on with threads.
+    private var sinceKeyframe: [Packet] = []
+    /// It was refused too far from a key picture for that: the next one gets the threads.
+    private var wantsThreadsAtKeyframe = false
+    /// The stream marks pictures nothing is made from (`leaveOutNextIfUnused`).
+    private let mayLeaveOut: Bool
+    private var sawInterlaced = false
     /// The decoder libavcodec would pick by default, kept while a hardware-only decoder is in use.
     private var softwareFallback: UnsafePointer<AVCodec>?
     /// The decoder's own copy, so a later fallback does not depend on the demuxer's lifetime.
@@ -159,6 +178,8 @@ final class VideoDecoder {
         avcodec_free_context(&old)
         context = replacement
         hardwareContext = !want && hardwareRequested && Self.hasVideoToolbox(codec)
+        // (With all its threads from here on, both ways.)
+        onOneThread = false; sinceKeyframe = []; wantsThreadsAtKeyframe = false
         leftViewID = nil
         stereoLock.lock(); stereoActive = want; stereoLock.unlock()
         recordDecoder()
@@ -227,6 +248,7 @@ final class VideoDecoder {
         self.hardwareRequested = hardware
         self.threadLimit = threadLimit
         self.lowFrameRate = frameRate > 0 && frameRate < 12
+        mayLeaveOut = Self.marksUnusedPictures(parameters)
         _ = FFmpeg.configure
         codecName = FFmpeg.codecName(parameters.pointee.codec_id)
         guard let standard = avcodec_find_decoder(parameters.pointee.codec_id) else {
@@ -252,21 +274,24 @@ final class VideoDecoder {
             codec = preferred
             softwareFallback = standard
         }
-        // A VideoToolbox decoder runs on one thread (see `open`); when it turns out to produce software pictures, the same codec is
+        // A VideoToolbox decoder may run on one thread (see `open`); when it turns out to produce software pictures, the same codec is
         // reopened with its normal threads (`receive()`).
-        if hardware, lowFrameRate, softwareFallback == nil, !simulateHardwareFailure, Self.hasVideoToolbox(codec) {
+        let few = lowFrameRate || threadLimit == nil && Self.keepsFewPictures(parameters.pointee.codec_id)
+        if hardware, few, softwareFallback == nil, !simulateHardwareFailure, Self.hasVideoToolbox(codec) {
             softwareFallback = codec
             reopensForSoftware = true
+            errorsMeanRefusal = lowFrameRate
         }
         do {
             context = try Self.open(codec, parameters: parameters, timeBase: timeBase,
-                                    attachHardware: hardware && !simulateHardwareFailure, threadLimit: threadLimit, singleThreadHardware: lowFrameRate)
+                                    attachHardware: hardware && !simulateHardwareFailure, threadLimit: threadLimit, singleThreadHardware: few)
         } catch {
             guard let fallback = softwareFallback else { throw error }
             softwareFallback = nil
-            context = try Self.open(fallback, parameters: parameters, timeBase: timeBase, attachHardware: hardware, threadLimit: threadLimit, singleThreadHardware: lowFrameRate)
+            context = try Self.open(fallback, parameters: parameters, timeBase: timeBase, attachHardware: hardware, threadLimit: threadLimit, singleThreadHardware: few)
         }
         hardwareContext = hardware && !simulateHardwareFailure && Self.hasVideoToolbox(context.pointee.codec)
+        onOneThread = few && hardwareContext && context.pointee.thread_count == 1
         recordDecoder()
         withDiagnostics { $0.deinterlace.mode = deinterlace; $0.deinterlace.streamTaggedInterlaced = streamTaggedInterlaced }
         let dolbyVision = DolbyVisionConfig.from(parameters: parameters)
@@ -299,6 +324,11 @@ final class VideoDecoder {
         }
         return false
     }
+
+    /// Frame threads keep back as many pictures as there are threads (about 18): more to read and decode before the first picture of a
+    /// start or a jump, and their memory. The chip does the decoding and loses nothing on one thread with HEVC and VP9; with 4K H.264 at
+    /// twice the speed it does, so H.264 keeps its threads.
+    private static func keepsFewPictures(_ id: AVCodecID) -> Bool { id == AV_CODEC_ID_HEVC || id == AV_CODEC_ID_VP9 }
 
     static func hardwareOnlyDecoder(for id: AVCodecID) -> UnsafePointer<AVCodec>? {
         guard id == AV_CODEC_ID_AV1, VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) else { return nil }
@@ -345,6 +375,8 @@ final class VideoDecoder {
     func reopenHardwareContext() {
         needsFreshSession = false
         guard let parameters else { return }
+        // (The new one has all its threads, so it is right also if the chip no longer takes the stream.)
+        onOneThread = false; sinceKeyframe = []; wantsThreadsAtKeyframe = false
         let codec = context.pointee.codec
         // The chip refuses to decode what is left of this stream (the system decoder does no error concealment, libavcodec does):
         // after two fresh sessions that still fail, the rest of the file is decoded in software, which shows the damaged pictures
@@ -399,7 +431,33 @@ final class VideoDecoder {
         NSLog("%@", "Reel: VideoToolbox did not accept this \(codecName) stream; decoding with \(decoderName)")
         let replay = startupPackets
         startupPackets = []
-        // A decoder takes only a few packets before it wants its frames read; collect them as the replay goes.
+        onOneThread = false
+        sinceKeyframe = []
+        send(again: replay)
+        return true
+    }
+
+    /// Replaces the decoder on one thread with the usual one. Without `finishingWhatIsIn`, what was sent since the last key picture goes to
+    /// the new one again (its first software picture is not out yet); with it, the old one hands out what it holds first.
+    private func takeThreads(finishingWhatIsIn: Bool) {
+        let replay = finishingWhatIsIn ? [] : sinceKeyframe
+        onOneThread = false; sinceKeyframe = []; wantsThreadsAtKeyframe = false
+        softwareFallback = nil; reopensForSoftware = false
+        guard let parameters, let replacement = try? Self.open(context.pointee.codec, parameters: parameters, timeBase: timeBase, attachHardware: true, threadLimit: threadLimit) else { return }
+        if finishingWhatIsIn, avcodec_send_packet(context, nil) >= 0 {
+            while avcodec_receive_frame(context, frame.pointer) >= 0 { ingest(frame.pointer); frame.unref() }
+        }
+        var old: UnsafeMutablePointer<AVCodecContext>? = context
+        avcodec_free_context(&old)
+        context = replacement
+        recordDecoder()
+        noteDecoderChange()
+        NSLog("%@", "Reel: VideoToolbox no longer takes this \(codecName) stream; decoding on \(context.pointee.thread_count == 0 ? "all" : String(context.pointee.thread_count)) threads")
+        send(again: replay)
+    }
+
+    /// A decoder takes only a few packets before it wants its frames read; collect them as the replay goes.
+    private func send(again replay: [Packet]) {
         for packet in replay {
             var result = avcodec_send_packet(context, packet.pointer)
             var attempts = 0
@@ -413,7 +471,6 @@ final class VideoDecoder {
             }
         }
         if inputEnded { _ = avcodec_send_packet(context, nil) }
-        return true
     }
 
     deinit {
@@ -422,6 +479,67 @@ final class VideoDecoder {
         var ctx: UnsafeMutablePointer<AVCodecContext>? = context
         avcodec_free_context(&ctx)
         avcodec_parameters_free(&parameters)
+    }
+
+    /// The next packet's picture is shown to nobody: it is left out if no other picture is made from it. True: the decoder was told so.
+    /// Not before the first picture (the way to software replays what was sent until then), nor before the first one after a jump: H.264 that is refreshed
+    /// bit by bit says how many pictures on it is whole, and libavcodec's frame threads forget that at the first picture left out. Nowhere it could cost another picture.
+    @discardableResult func leaveOutNextIfUnused(_ unseen: Bool) -> Bool {
+        let leaveOut = unseen && mayLeaveOut && !sawInterlaced && !stereoActive && systemPath == nil && deinterlaceMode != .forced && decodedFrames > 0 && gavePicture
+        context.pointee.skip_frame = leaveOut ? AVDISCARD_NONREF : AVDISCARD_DEFAULT
+        return leaveOut
+    }
+
+    /// When a packet's picture is shown, as its decoded frame would say; nil when the packet does not say.
+    func presentationTime(of packet: Packet) -> CMTime? {
+        packet.pts == REEL_AV_NOPTS_VALUE ? nil : FFmpeg.cmTime(packet.pts, timeBase) - startOffset
+    }
+
+    /// H.264 and HEVC mark the pictures nothing is made from. Field pictures are left alone (in H.264 the second field of a pair may be marked so
+    /// though the first is not), and so is HEVC in temporal layers: there the mark only speaks for a picture's own layer.
+    private static func marksUnusedPictures(_ parameters: UnsafeMutablePointer<AVCodecParameters>) -> Bool {
+        let order = parameters.pointee.field_order
+        switch parameters.pointee.codec_id {
+        case AV_CODEC_ID_H264: return order == AV_FIELD_PROGRESSIVE
+        case AV_CODEC_ID_HEVC:
+            guard order == AV_FIELD_PROGRESSIVE || order == AV_FIELD_UNKNOWN, let data = parameters.pointee.extradata else { return false }
+            return hevcHasOneLayer(Array(UnsafeBufferPointer(start: data, count: Int(parameters.pointee.extradata_size))))
+        default: return false
+        }
+    }
+
+    /// Every sequence parameter set in `extradata` (an "hvcC" box, or a bare stream's) says one temporal layer. False when there is none to read.
+    static func hevcHasOneLayer(_ extradata: [UInt8]) -> Bool {
+        var units: [ArraySlice<UInt8>] = []
+        if extradata.count > 23, extradata[0] == 1 {
+            var at = 23
+            for _ in 0..<Int(extradata[22]) {
+                guard at + 3 <= extradata.count else { return false }
+                let count = Int(extradata[at + 1]) << 8 | Int(extradata[at + 2])
+                at += 3
+                for _ in 0..<count {
+                    guard at + 2 <= extradata.count else { return false }
+                    let length = Int(extradata[at]) << 8 | Int(extradata[at + 1])
+                    at += 2
+                    guard at + length <= extradata.count else { return false }
+                    units.append(extradata[at..<at + length])
+                    at += length
+                }
+            }
+        } else if extradata.count > 4 {
+            for i in 0..<extradata.count - 3 where extradata[i] == 0 && extradata[i + 1] == 0 && extradata[i + 2] == 1 {
+                units.append(extradata[(i + 3)...])
+            }
+        }
+        var found = false
+        for unit in units where unit.count > 2 {
+            let first = unit[unit.startIndex], second = unit[unit.startIndex + 1]
+            // Type 33 of the base layer: sps_max_sub_layers_minus1 follows the set's number.
+            guard (first >> 1) & 0x3f == 33, first & 1 == 0, second >> 3 == 0 else { continue }
+            guard (unit[unit.startIndex + 2] >> 1) & 7 == 0 else { return false }
+            found = true
+        }
+        return found
     }
 
     /// Nil drains the decoder at end of stream.
@@ -443,18 +561,80 @@ final class VideoDecoder {
             }
             return 0
         }
+        if let packet, isLeading(packet) { return 0 }
         if needsFreshSession, hardwareContext, packet?.isKeyframe == true { reopenHardwareContext() }
+        if wantsThreadsAtKeyframe, packet?.isKeyframe == true { takeThreads(finishingWhatIsIn: true) }
         let result = avcodec_send_packet(context, packet?.pointer)
         if result < 0, result != REEL_AVERROR_EAGAIN, result != REEL_AVERROR_EOF, hardwareContext, decodedFrames > 0 { needsFreshSession = true }
         // A packet refused with "send again" is sent a second time by the caller; record it once, when accepted.
+        if onOneThread, let packet, result >= 0 {
+            if packet.isKeyframe { sinceKeyframe = [packet] }
+            else if !sinceKeyframe.isEmpty { sinceKeyframe.append(packet); if sinceKeyframe.count > 32 { sinceKeyframe = [] } }
+        }
         if softwareFallback != nil, let packet, result != REEL_AVERROR_EAGAIN {
             if decodedFrames == 0, startupPackets.count < 32 { startupPackets.append(packet) } else { startupPackets = [] }
         }
-        if result < 0, result != REEL_AVERROR_EAGAIN, result != REEL_AVERROR_EOF, fallBackToSoftware() {
+        if result < 0, result != REEL_AVERROR_EAGAIN, result != REEL_AVERROR_EOF, errorsMeanRefusal, fallBackToSoftware() {
             // The replay already handed this packet to the software decoder.
             return 0
         }
         return result
+    }
+
+    /// Whether this H.264 key picture begins an open group: made from itself alone (its first slice is I), but not one behind which nothing from before it is
+    /// used (NAL unit type 5). Films that are refreshed bit by bit have neither: their "key pictures" are P.
+    private func beginsOpenGroup(_ packet: Packet) -> Bool {
+        guard let data = packet.pointer.pointee.data else { return false }
+        let size = Int(packet.pointer.pointee.size)
+        func verdict(_ at: Int) -> Bool? {   // of the NAL unit that begins at `at`: nil when it is no slice
+            guard at + 1 < size else { return nil }
+            switch data[at] & 0x1f {
+            case 1: return data[at + 1] & 0xf0 == 0xb0 || data[at + 1] == 0x88   // first_mb_in_slice 0, slice_type 2 or 7
+            case 2...5: return false
+            default: return nil
+            }
+        }
+        var at = 0
+        if let extra = context.pointee.extradata, context.pointee.extradata_size > 6, extra[0] == 1 {
+            let bytes = Int(extra[4] & 3) + 1
+            while at + bytes < size {
+                if let answer = verdict(at + bytes) { return answer }
+                at += bytes + (0..<bytes).reduce(0) { $0 << 8 | Int(data[at + $1]) }
+            }
+        } else {
+            while at + 3 < size {
+                guard data[at] == 0, data[at + 1] == 0, data[at + 2] == 1 else { at += 1; continue }
+                if let answer = verdict(at + 3) { return answer }
+                at += 3
+            }
+        }
+        return false
+    }
+
+    /// Open groups in H.264: a run that begins at such a key picture gets pictures right behind it that are shown before it and made from pictures of the group
+    /// before, which nobody read. None of them can come out, and one the chip fails on costs its session, and with it every picture up to the next key picture.
+    private func isLeading(_ packet: Packet) -> Bool {
+        guard context.pointee.codec_id == AV_CODEC_ID_H264, packet.pts != REEL_AV_NOPTS_VALUE else { return false }
+        if runBegins {
+            runBegins = false
+            guard packet.isKeyframe, beginsOpenGroup(packet) else { return false }
+            leadingBefore = packet.pts
+            leadingLeft = 32
+            // The chip keeps the pictures from before the jump until a picture that says it may forget them, and an open group has none: what follows would be
+            // made from pictures of the old place. So it begins anew.
+            if hardwareContext, decodedFrames > 0, let parameters,
+               let replacement = try? Self.open(context.pointee.codec, parameters: parameters, timeBase: timeBase, attachHardware: true, threadLimit: threadLimit, singleThreadHardware: onOneThread) {
+                var old: UnsafeMutablePointer<AVCodecContext>? = context
+                avcodec_free_context(&old)
+                context = replacement
+                needsFreshSession = false
+            }
+            return false
+        }
+        guard let key = leadingBefore else { return false }
+        if packet.pts < key, leadingLeft > 0 { leadingLeft -= 1; return true }
+        leadingBefore = nil
+        return false
     }
 
     func receive() -> Receive {
@@ -473,13 +653,18 @@ final class VideoDecoder {
                 return .endOfStream
             }
             if r < 0, hardwareContext, decodedFrames > 0 { needsFreshSession = true }
-            if r < 0 { return fallBackToSoftware() ? receive() : .failure(r) }
+            if r < 0 { return errorsMeanRefusal && fallBackToSoftware() ? receive() : .failure(r) }
             if reopensForSoftware, decodedFrames == 0, frame.pointer.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
                 // The chip did not take this stream (or no device): the single-threaded context is the wrong one for software.
                 frame.unref()
                 if fallBackToSoftware() { return receive() }
                 reopensForSoftware = false
                 continue
+            }
+            if onOneThread, decodedFrames > 0, frame.pointer.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+                // The chip took the film and now does not (a joined film, a new size or profile): software needs the threads.
+                if !sinceKeyframe.isEmpty { frame.unref(); takeThreads(finishingWhatIsIn: false); continue }
+                wantsThreadsAtKeyframe = true
             }
             if frame.pointer.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue { needsFreshSession = false; rebuildsWithoutAPicture = 0 }
             ingest(frame.pointer)
@@ -489,9 +674,12 @@ final class VideoDecoder {
     }
 
     func flush() {
+        runBegins = true; leadingBefore = nil
+        gavePicture = false
         systemQueue = []
         startupPackets = []
         replayedOutputs = []
+        sinceKeyframe = []
         inputEnded = false
         applyStereoSwitch()
         avcodec_flush_buffers(context)
@@ -509,9 +697,11 @@ final class VideoDecoder {
     private func ingest(_ f: UnsafeMutablePointer<AVFrame>) {
         // Before the two-view branch: its software pictures must not inherit "hardware" from the last one-view picture.
         inputIsHardware = f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
+        gavePicture = true
         if stereoActive { ingestStereo(f); return }
         let interlaced = reel_frame_interlaced(f) != 0
         let topFirst = reel_frame_top_field_first(f) != 0
+        if interlaced { sawInterlaced = true }
         withDiagnostics {
             $0.deinterlace.decodedFrames += 1
             if interlaced { $0.deinterlace.interlacedFrames += 1 }

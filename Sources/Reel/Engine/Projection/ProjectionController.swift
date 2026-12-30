@@ -122,6 +122,8 @@ final class ProjectionController {
     @ObservationIgnored private var generation = 0
     /// The setup (or the shape it implies) changed: the window refits and the framing updates.
     @ObservationIgnored var onSetupChange: (() -> Void)?
+    /// The change comes from what the file says (part of opening it), not from the viewer.
+    @ObservationIgnored private(set) var isApplyingDetection = false
     /// The view moved: the layer view draws again.
     @ObservationIgnored var onLookChange: (() -> Void)?
     /// Set by the layer view: playback or the picture may have changed, so its display link must tick again.
@@ -197,7 +199,9 @@ final class ProjectionController {
         guard mine == generation else { return }
         detection = found
         if restoreLook, found.initialYawDegrees != 0 || found.initialPitchDegrees != 0 { look = homeLook }
+        isApplyingDetection = true
         setupDidChange()
+        isApplyingDetection = false
     }
 
     func engineClosing() {
