@@ -23,6 +23,10 @@ final class FragmentWriter {
     }
     private(set) var segments = 0
     private(set) var bytes = 0
+    /// The newest picture, not yet given to the muxer: how long it stands is known only when the next one comes. The muxer begins every segment where
+    /// the last picture of the one before ends by its stated length, whatever the time of the first new picture is. A still screen sends three pictures
+    /// a second, each stated as a thirtieth, so the first picture of every segment came more than a quarter of a second early.
+    private var held: UnsafeMutablePointer<AVPacket>?
 
     /// The caller's times are the stream's own (all from zero up) and each track keeps them, so sound that starts later than the picture stays
     /// later. Without this the muxer counts every track from that track's own first packet. A live source aligns its tracks itself.
@@ -62,6 +66,7 @@ final class FragmentWriter {
     }
 
     deinit {
+        av_packet_free(&held)
         if let io {
             av_free(io.pointee.buffer)
             var local: UnsafeMutablePointer<AVIOContext>? = io
@@ -139,8 +144,7 @@ final class FragmentWriter {
 
     /// Whether `packet` (timestamps in `timeBase`, stream `outputIndex`) should start a new segment.
     private func startsSegment(_ packet: UnsafeMutablePointer<AVPacket>, outputIndex: Int, timeBase: AVRational) -> Bool {
-        let ts = packet.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointee.dts : packet.pointee.pts
-        guard let seconds = FFmpeg.seconds(ts, timeBase) else { return false }
+        guard let seconds = FFmpeg.seconds(Self.time(of: packet), timeBase) else { return false }
         guard let start = segmentStart else { segmentStart = seconds; return false }
         if !headerDelivered, tracksSeen.count < Int(context.pointee.nb_streams), seconds - start < Self.headerWait { return false }
         let isCutPoint = videoIndex.map { $0 == outputIndex && packet.pointee.flags & AV_PKT_FLAG_KEY != 0 } ?? true
@@ -150,21 +154,39 @@ final class FragmentWriter {
     /// Writes one packet. Returns true when a finished segment was published first.
     @discardableResult
     func write(_ packet: UnsafeMutablePointer<AVPacket>, outputIndex: Int, timeBase: AVRational) throws -> Bool {
-        var cut = false
-        if startsSegment(packet, outputIndex: outputIndex, timeBase: timeBase) {
-            let ts = packet.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointee.dts : packet.pointee.pts
-            let now = FFmpeg.seconds(ts, timeBase) ?? 0
-            try publish(until: now)
-            cut = true
-        }
-        tracksSeen.insert(outputIndex)
+        let cut = startsSegment(packet, outputIndex: outputIndex, timeBase: timeBase)
+        let now = FFmpeg.seconds(Self.time(of: packet), timeBase) ?? 0
         packet.pointee.stream_index = Int32(outputIndex)
         av_packet_rescale_ts(packet, timeBase, streamTimeBases[outputIndex])
+        if videoIndex == outputIndex { try writeHeld(before: packet) }
+        if cut { try publish(until: now) }
+        tracksSeen.insert(outputIndex)
         let end = (FFmpeg.seconds(packet.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointee.pts : packet.pointee.dts, streamTimeBases[outputIndex]) ?? 0)
             + (FFmpeg.seconds(packet.pointee.duration, streamTimeBases[outputIndex]) ?? 0)
         if videoIndex == nil || videoIndex == outputIndex { lastPacketEnd = max(lastPacketEnd, end) }
-        try FFmpeg.check(av_write_frame(context, packet), "Could not write to the stream")
+        if videoIndex == outputIndex {
+            held = av_packet_clone(packet)
+            if held == nil { throw FFmpegError(-1, "Out of memory") }
+        } else {
+            try FFmpeg.check(av_write_frame(context, packet), "Could not write to the stream")
+        }
         return cut
+    }
+
+    private static func time(of packet: UnsafeMutablePointer<AVPacket>) -> Int64 {
+        packet.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointee.dts : packet.pointee.pts
+    }
+
+    /// Gives the held picture to the muxer. It stands until `next`; the last of all has only the length it came with.
+    private func writeHeld(before next: UnsafeMutablePointer<AVPacket>? = nil) throws {
+        guard let picture = held else { return }
+        defer { av_packet_free(&held) }
+        if let next {
+            // Decode times on both sides only: a picture shown later than it is stored may come without one, and its other time would make the length wrong.
+            let from = picture.pointee.dts, to = next.pointee.dts
+            if from != REEL_AV_NOPTS_VALUE, to != REEL_AV_NOPTS_VALUE, to > from { picture.pointee.duration = to - from }
+        }
+        try FFmpeg.check(av_write_frame(context, picture), "Could not write to the stream")
     }
 
     /// Ends the current segment at `seconds` and publishes it.
@@ -209,7 +231,11 @@ final class FragmentWriter {
     func finish() {
         if started, let start = segmentStart {
             let end = max(lastPacketEnd, start + 0.04)
-            do { try publish(until: end) } catch { if segments == 0 { failure = error } }
+            var refused: Error?
+            // A last picture the muxer refuses does not take the segment before it along.
+            do { try writeHeld() } catch { refused = error }
+            do { try publish(until: end) } catch { refused = refused ?? error }
+            if segments == 0 { failure = refused }
         }
         if failure == nil { store.finish() }   // after a failure the caller may try once more: the playlist must not say it has ended
     }

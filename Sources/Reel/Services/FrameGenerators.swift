@@ -248,13 +248,19 @@ final class FFmpegFrameGenerator: @unchecked Sendable {
         var drained = false
 
         /// Takes every frame the decoder has ready; returns the output to use once one qualifies.
+        /// An exact picture is the last one that begins at or before the place: in MKV, WebM and TS the length a picture states
+        /// says nothing about how long it stands (a still states that of any other picture), so only the next one's time counts.
+        /// The window's layer is as strict: after Next Frame the clock can stand a few hundred-thousandths of a second before a picture, which is
+        /// then not shown yet. (A millionth is allowed for the rounding of the numbers.)
         func collect() -> VideoDecoder.Output? {
             while true {
                 switch decoder.receive() {
                 case .frame(let output):
                     if !request.exact { return output }
+                    let time = output.presentationTime.seconds
+                    if time > target + 0.000001 { return best ?? output }
                     best = output
-                    if output.endTime.seconds > target - 0.0005 { return output }
+                    if time >= target - 0.000001 { return output }
                 case .needsInput, .endOfStream, .failure: return nil
                 }
             }

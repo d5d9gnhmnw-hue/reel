@@ -62,7 +62,9 @@ enum ConvertVerify {
         }
 
         // Duration within one frame (stream copy cut at key frames may start earlier: allow a whole key-frame interval).
-        let fps = max(source.primaryVideo?.frameRate ?? 0, 1)
+        // A rate the file does not say (0): half a second, for its last picture has no stated length either.
+        let stated = source.primaryVideo?.frameRate ?? 0
+        let fps = stated > 0 ? max(stated, 1) : 3
         var tolerance = 1.5 / fps
         if plan.trimStart != nil, !plan.reencodesVideo { tolerance = 12 }
         if source.isAudioOnly || plan.container == .ipod || plan.container == .mp3 { tolerance = max(tolerance, 0.1) }
@@ -81,6 +83,12 @@ enum ConvertVerify {
             if plan.trimEnd != nil, plan.trimStart == nil, copiesPicture, out.duration > plan.duration { tolerance = max(tolerance, 17 / fps) }
             let ok = delta <= tolerance || (plan.trimStart != nil && !plan.reencodesVideo && out.duration >= plan.duration - tolerance && delta <= tolerance)
             checks.append(Check(name: "Length", passed: ok, detail: String(format: "expected %.3f s, found %.3f s (allowed %.3f s)", plan.duration, out.duration, tolerance)))
+        }
+
+        // A clip whose picture begins well after its sound, although the original has a picture there: the length alone does not show it.
+        if let trim = plan.trimStart, let picture = out.primaryVideo?.startTime, let sound = out.audioStreams.first?.startTime, picture - sound > 0.5,
+           let first = source.primaryVideo?.startTime, first - (source.streams.compactMap(\.startTime).min() ?? first) <= trim, showsPicture(source, request.source, by: trim) {
+            checks.append(Check(name: "Picture from the start", passed: false, detail: String(format: "The picture begins %.1f s after the sound.", picture - sound)))
         }
 
         // Codecs, tags, HDR, languages.
@@ -149,6 +157,19 @@ enum ConvertVerify {
             }
         }
         return checks
+    }
+
+    /// Whether the original itself shows a picture by this place: a broadcast recorded from the middle of a group of pictures shows none before its first key picture.
+    private static func showsPicture(_ info: MediaInfo, _ url: URL, by place: Double) -> Bool {
+        guard let index = info.primaryVideo?.index, let demuxer = try? Demuxer(url: url, sharesNetworkSession: false), index < demuxer.streamCount else { return false }
+        demuxer.setActiveStreams([index])
+        for _ in 0..<4000 {
+            guard case .packet(let packet) = demuxer.readPacket() else { return false }
+            guard packet.streamIndex == index, packet.pointer.pointee.flags & AV_PKT_FLAG_KEY != 0 else { continue }
+            let time = packet.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? packet.pointer.pointee.pts : packet.pointer.pointee.dts
+            return (FFmpeg.seconds(time, demuxer.timeBase(index)) ?? .infinity) - demuxer.startOffsetSeconds <= place
+        }
+        return false
     }
 
     private static func isAttached(_ t: TrackPlan, _ source: MediaInfo) -> Bool {

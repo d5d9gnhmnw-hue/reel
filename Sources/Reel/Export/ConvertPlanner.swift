@@ -375,9 +375,10 @@ enum ConvertPlanner {
         let width = max(2, Int(w) & ~1), height = max(2, Int(h) & ~1)
         let usesCI = toneMap || request.burnSubtitle != nil || !request.picture.isNeutral || request.hasAdjustments
         var rateCap: Double?
-        if let limit = request.maxFrameRate, limit > 0, video.frameRate > limit + 0.01 {
+        // A browser's recording does not say how many it has (0): the limit asked for holds there too.
+        if let limit = request.maxFrameRate, limit > 0, video.frameRate > limit + 0.01 || video.frameRate <= 0 {
             rateCap = limit
-            notes.append(String(format: "The picture is limited to %g pictures a second (the file has %.3g).", limit, video.frameRate))
+            notes.append(String(format: "The picture is limited to %g pictures a second", limit) + (video.frameRate > 0 ? String(format: " (the file has %.3g).", video.frameRate) : "."))
         }
         var deinterlace = request.deinterlace
         if !deinterlace, request.deinterlaceAutomatic, preset.reencodesVideo, let verdict = request.interlaceFromCacheOnly ? InterlaceDetector.cachedVerdict(video: video, url: request.source) : InterlaceDetector.detect(video: video, url: request.source) {

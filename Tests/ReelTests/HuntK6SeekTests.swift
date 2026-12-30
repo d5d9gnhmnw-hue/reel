@@ -680,8 +680,8 @@ final class HuntK6SeekTests: XCTestCase {
         K6.spin(8) { e.firstFrameSpan.map { $0.start <= back + 0.002 && $0.end > back - 0.002 } ?? false }
         K6.spin(0.4)
         XCTAssertEqual(e.currentTime, back, accuracy: 0.002)
-        // (Matroska rounds to the millisecond: at the seam itself either picture is right.)
-        assertPicture(e, at: back - 0.0015)
+        // The picture six pictures before the one at 20.5, the one the clock stands on (2.0.5: a step goes to a picture, not to a time).
+        assertPicture(e, at: back)
         e.stepFrame(forward: true)
         XCTAssertEqual(e.currentTime, back + 1.0 / 30, accuracy: 0.002)
         K6.spin(0.3)

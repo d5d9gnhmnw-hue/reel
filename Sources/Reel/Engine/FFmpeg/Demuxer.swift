@@ -227,6 +227,17 @@ final class Demuxer {
             // (the gate still passes the player's token on to every read; it only has to outlive the connection)
             shiftGate = gate
         }
+        readsOnlyForward = shift == nil && Self.cannotGoBack(opened)
+    }
+
+    /// What was read once cannot be read again (a broadcast without the rewind buffer, a server that cannot resume): a new run would begin where the reading is by now.
+    private(set) var readsOnlyForward = false
+
+    private static func cannotGoBack(_ context: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        let format = context.pointee.iformat?.pointee.name.map { String(cString: $0) } ?? ""
+        // (A film in pieces is judged by its length: the connection is only that of its list.)
+        guard !["hls", "dash"].contains(format), let pb = context.pointee.pb else { return context.pointee.duration <= 0 }
+        return pb.pointee.seekable & AVIO_SEEKABLE_NORMAL == 0
     }
 
     /// A file somebody is still writing: read through `GrowthFollower`'s byte source, which does not report the end while the file grows.
@@ -443,8 +454,7 @@ final class Demuxer {
 
     func averageFrameRate(_ index: Int) -> Double {
         let s = stream(index)
-        let guessed = av_guess_frame_rate(context, s, nil)
-        let rate = FFmpeg.rationalDouble(guessed)
+        let rate = FFmpeg.pictureRate(context, s)
         return rate > 0 ? rate : FFmpeg.rationalDouble(s.pointee.avg_frame_rate)
     }
 

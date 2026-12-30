@@ -98,6 +98,8 @@ final class MediaConverter: @unchecked Sendable {
     var simulatedReadFailureAfter: Int?
     /// Test hook: the largest file the destination's disk holds (FAT32: 4 GB).
     var largestFileOverride: Int64?
+    /// Test hook: a test that puts a software encoder into the plan makes it store pictures in the order shown, as the chip's encoder does.
+    var storesInShownOrderForTests = false
     /// Test hook: where the run stops with a cancel, for "cancel at every stage".
     enum Stage: String, CaseIterable { case opened, headerWritten, firstPacket, midway, beforeTrailer }
     var stageHook: (@Sendable (Stage) -> Void)?
@@ -121,6 +123,8 @@ final class MediaConverter: @unchecked Sendable {
     private(set) var cutStart = 0.0
     private var cutEnd: Double?
     var cutEndSeconds: Double? { cutEnd }
+    /// Where the last thing read from the source ends, in its own times.
+    private(set) var readTo: Double?
     private var videoFrames = 0
     /// Some picture or sound that plays was written (not only an encoder's lead-in).
     private var wroteContent = false
@@ -547,6 +551,10 @@ final class MediaConverter: @unchecked Sendable {
         var firstKey: [Int: Double] = [:]
         var held: [Int: [Packet]] = [:]
         var farPast: [Int: Int] = [:]
+        // A copy cut at the end: the newest picture waits for the one after it, so that the last one can be told how long it stands.
+        var waiting: [Int: (packet: Packet, time: Double)] = [:]
+        var shownUntil: [Int: Double] = [:]
+        var sawPastEnd = Set<Int>()
         // Pictures are shown up to 16 frames out of file order: more than a second when there are very few of them.
         let heldSeconds = max(1, 16 / max(info.primaryVideo?.frameRate ?? 25, 1))
         /// Shifts a copied packet onto the new file's clock and writes it.
@@ -561,6 +569,23 @@ final class MediaConverter: @unchecked Sendable {
                 pktPtr.pointee.duration = max(1, av_rescale_q(Int64(((end - time) * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb))
             }
             try emit(pktPtr, base: tb, track: track)
+        }
+        /// A copied picture of a cut with an end. One that would be shown past it stops there (a still screen's last picture is stored with its whole length).
+        func copyPicture(_ pkt: Packet, track: OutTrack, tb: AVRational, end: Double) throws {
+            let p = pkt.pointer
+            let stamp = p.pointee.pts != REEL_AV_NOPTS_VALUE ? p.pointee.pts : p.pointee.dts
+            let time = FFmpeg.seconds(stamp, tb) ?? end
+            var until = time + (FFmpeg.seconds(p.pointee.duration, tb) ?? 0)
+            // (More than a tenth of a second: a film's last picture may end a picture's length after the cut, as before. One past the cut, kept because others
+            // are built on it, does not stand there either.)
+            let most = max(end, time)
+            if until > most + 0.105 {
+                p.pointee.duration = max(1, av_rescale_q(Int64(((most - time) * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb))
+                until = most
+            }
+            shownUntil[track.inIndex] = max(shownUntil[track.inIndex] ?? 0, until)
+            let previous = waiting.updateValue((pkt, time), forKey: track.inIndex)
+            if let previous { try copy(previous.packet, track: track, tb: tb, time: nil) }
         }
         // Some files (AVI, some DVDs) give pictures only a decode time: for copied pictures the presentation times are worked out from
         // what follows. Re-encoded ones have the decoder's own.
@@ -595,6 +620,15 @@ final class MediaConverter: @unchecked Sendable {
             guard let track = tracks[index], !demuxer.leavesOut(pkt) else { continue }
             let tb = ic.pointee.streams[index]!.pointee.time_base
             let time = FFmpeg.seconds(pkt.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? pkt.pointer.pointee.pts : pkt.pointer.pointee.dts, tb)
+            if let time { readTo = max(readTo ?? time, time + (FFmpeg.seconds(pkt.pointer.pointee.duration, tb) ?? 0)) }
+            // Matroska keeps the order in which packets come, and its writer sorts no more than 10 s of them: a picture that waited longer would lie behind
+            // the sound it goes with, and a jump to it would lose that sound. (An MP4 has a table for the order.)
+            if plan.container.isMatroska, let time {
+                for (other, picture) in waiting where other != index && time > picture.time + 5 {
+                    waiting[other] = nil
+                    if let track = tracks[other] { try copy(picture.packet, track: track, tb: ic.pointee.streams[other]!.pointee.time_base, time: nil) }
+                }
+            }
             if let pipe = track.pipe {
                 // Re-encoded tracks are cut exactly by their filters; stop reading once a track is past the end.
                 if let end = cutEnd, let time, time > end + 2, track.kind != .subtitle {
@@ -617,6 +651,7 @@ final class MediaConverter: @unchecked Sendable {
                     // A picture past the end is kept back: it is written only if a picture before the end follows it in the file, which is then
                     // built on it (B-pictures).
                     if time >= end {
+                        sawPastEnd.insert(index)
                         if time < end + heldSeconds, (held[index]?.count ?? 0) < 64 { held[index, default: []].append(pkt); continue }
                         // One wild time does not end the picture: only a run of them far past the end does.
                         farPast[index, default: 0] += 1
@@ -629,8 +664,10 @@ final class MediaConverter: @unchecked Sendable {
                     }
                     farPast[index] = nil
                     passed.remove(index)
-                    for earlier in held[index] ?? [] { try copy(earlier, track: track, tb: tb, time: nil) }
+                    for earlier in held[index] ?? [] { try copyPicture(earlier, track: track, tb: tb, end: end) }
                     held[index] = nil
+                    try copyPicture(pkt, track: track, tb: tb, end: end)
+                    continue
                 }
                 try copy(pkt, track: track, tb: tb, time: time)
                 continue
@@ -649,6 +686,16 @@ final class MediaConverter: @unchecked Sendable {
                 }
             }
             try copy(pkt, track: track, tb: tb, time: time)
+        }
+        // The last picture of each copied track. Where a later one was read, it stood on screen until then, so it stays up to the cut (a Matroska file
+        // states no such length).
+        for (index, last) in waiting.sorted(by: { $0.key < $1.key }) {
+            guard let track = tracks[index], let end = cutEnd else { continue }
+            let tb = ic.pointee.streams[index]!.pointee.time_base
+            if sawPastEnd.contains(index), (shownUntil[index] ?? end) < end - 0.105 {
+                last.packet.pointer.pointee.duration = max(1, av_rescale_q(Int64(((end - last.time) * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), tb))
+            }
+            try copy(last.packet, track: track, tb: tb, time: nil)
         }
     }
 

@@ -68,7 +68,7 @@ extension PlayerModel {
         let now = skipClock()
         if let undo = skipTracker.undo, now < undo.expires {
             if let target = skipTracker.performUndo(now: now) {
-                seek(to: target)
+                seek(to: Self.chapterPlace(target))
                 flash(symbol: "backward.end.fill", text: "Back to \(undo.kind.spokenTarget)")
             }
             refreshSkipMarkers()
@@ -87,7 +87,7 @@ extension PlayerModel {
     private func carryOut(_ offer: SkipOffer, automatic: Bool) {
         switch offer.action {
         case .seek(let target):
-            seek(to: target)
+            seek(to: Self.chapterPlace(target))
             flash(symbol: "forward.end.fill", text: offer.kind.skippedText)
         case .nextEpisode:
             // Not by itself while a Chromecast or TV plays this file: a new file would end its stream.

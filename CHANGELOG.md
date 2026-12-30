@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 2.0.5 — 2026-12-30
+
+- Fixed: When a screen or window that stands still is streamed, one picture every few seconds no longer comes too early.
+- Fixed: When a film is streamed to a TV, its pictures keep their right times also if the file states wrong lengths for them.
+- Fixed: Export Clip and Convert keep the picture that stands still at the start and at the end of a screen recording, instead of leaving only sound or making the file too short or too long.
+- Fixed: A GIF made from a screen recording is as long as the part you chose, even when nothing moves on the screen.
+- Fixed: A clip copied in its original quality ends where you cut it, even when nothing moves on the screen there.
+- Added: Reel now tells you when a new clip has no picture for its first moments.
+- Fixed: On a TV, the sound stays with the picture after a spot where part of the sound is missing.
+- Fixed: When a video is converted for the TV and starts where the picture stands still, that picture is no longer missing.
+- Fixed: A damaged video with a wrong time inside no longer leaves the TV waiting for hours without a message.
+- Fixed: In MKV, TS and WebM films, Next Frame now shows a new picture with every press, instead of stopping after a few.
+- Fixed: Next Frame and Previous Frame move exactly one picture at any frame rate, also in recordings whose pictures come unevenly, and holding the key down counts every press.
+- Fixed: Save Frame and Copy Frame give the picture you see, not the one before or after it, in MKV, WebM and TS films, in HDR films and right after pausing.
+- Fixed: For recordings made in a web browser, the size shown before converting is sensible, and the film information no longer claims 1,000 pictures a second.
+- Fixed: Going to a chapter, or skipping an intro or recap, now shows the first picture of what follows instead of the last picture of the scene before.
+- Fixed: In a screen recording that stands still for a while, the window now shows the right picture after a jump and when the motion stops, and playing starts at once.
+- Fixed: A film you resume no longer shows its opening picture before it goes to where you left off.
+
 ## 2.0.4 — 2026-12-29
 
 - Fixed: In Xelp, a paused film that you take out of Continue Watching stays out, also when you close it afterward.

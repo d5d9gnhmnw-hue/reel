@@ -336,10 +336,15 @@ final class LiveAudioEncoder {
     }
 
     private var aligned = false
+    private var holes = SoundHoles()
+    /// A buffer whose time is in doubt until the next one is there.
+    private var doubted: CMSampleBuffer?
     /// Where the stream's first sample sits on the shared clock: the first buffer is trimmed or preceded by silence to land exactly there.
     func begin(at start: Double) {
         nextPts = Int64(max(0, start * Double(rate)).rounded())
         aligned = false
+        holes = SoundHoles()
+        doubted = nil
     }
 
     deinit {
@@ -350,7 +355,7 @@ final class LiveAudioEncoder {
     }
 
     func feed(_ sample: CMSampleBuffer, at seconds: Double, sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
-        var count = CMSampleBufferGetNumSamples(sample)
+        let count = CMSampleBufferGetNumSamples(sample)
         guard count > 0 else { return }
         // Align the first buffer with the stream's start (see begin(at:)).
         var skip = 0
@@ -364,6 +369,28 @@ final class LiveAudioEncoder {
             }
             aligned = true
         }
+        if let held = doubted {
+            doubted = nil
+            try writeSilence(seconds: holes.settle(next: seconds), sink)
+            try push(held, skip: 0, sink: sink)
+        }
+        let place = holes.place(time: seconds, length: Double(count) / Double(rate))
+        if place.hold { doubted = sample; return }
+        try writeSilence(seconds: place.silence, sink)
+        try push(sample, skip: skip, sink: sink)
+    }
+
+    private func writeSilence(seconds gap: Double, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        var wanted = Int((gap * Double(rate)).rounded())
+        while wanted > 0 {
+            try writeSilence(samples: min(wanted, 8192))
+            wanted -= 8192
+            try encodeAvailable(sink)
+        }
+    }
+
+    private func push(_ sample: CMSampleBuffer, skip: Int, sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        var count = CMSampleBufferGetNumSamples(sample)
         var needed = 0
         guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sample, bufferListSizeNeededOut: &needed, bufferListOut: nil, bufferListSize: 0, blockBufferAllocator: nil,
                                                                       blockBufferMemoryAllocator: nil, flags: 0, blockBufferOut: nil) == noErr, needed > 0 else { return }

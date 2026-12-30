@@ -25,6 +25,8 @@ final class VideoPipe: ConvertPipe {
     private var gridStart: Int64?
     /// Seconds the filters took off the source's clock (0 when they left it alone).
     private var takenOff = 0.0
+    /// What stands on screen at the ends of the cut.
+    private var standing: StandingPicture?
     private let filtered = Frame()!
     private var stage: ColorStage?
     private let frameRate: AVRational
@@ -50,12 +52,13 @@ final class VideoPipe: ConvertPipe {
         decoder = try ExportPictureDecoder(codec, stream: source, interrupt: owner.interrupt)
         // A raw picture stream (.h264) has no times: its pictures are counted.
         if owner.demuxer.context.pointee.iformat.pointee.flags & AVFMT_NOTIMESTAMPS != 0 { decoder.firstTime = 0 }
-        let guessed = av_guess_frame_rate(owner.demuxer.context, source, nil)
-        var rate = guessed.num > 0 && guessed.den > 0 ? guessed : AVRational(num: 30, den: 1)
+        // A browser's recording does not say (nil): the encoder is told 30, and a limit asked for holds whatever it turns out to have.
+        let told = FFmpeg.pictureRateFraction(owner.demuxer.context, source)
+        var rate = told ?? AVRational(num: 30, den: 1)
         let r = source.pointee.r_frame_rate, a = source.pointee.avg_frame_rate
         var constant = r.num > 0 && a.num > 0 && av_cmp_q(r, a) == 0
         var evened = false
-        if let cap = encode.frameRateCap, FFmpeg.rationalDouble(rate) > cap + 0.01 {
+        if let cap = encode.frameRateCap, told == nil || FFmpeg.rationalDouble(rate) > cap + 0.01 {
             // The fps filter hands the encoder an even rate.
             rate = av_d2q(cap, 100_000)
             constant = true
@@ -86,12 +89,13 @@ final class VideoPipe: ConvertPipe {
     func send(_ packet: UnsafeMutablePointer<AVPacket>?) throws {
         try decoder.send(packet) { picture in
             ColorTags.fill(picture, from: source.pointee.codecpar)
-            try handle(picture)
+            try stand().take(picture) { try handle($0) }
         }
     }
 
     func finish() throws {
         // The source's end was sent by the caller (`send(nil)`), which brought the last pictures; drain the filters and the encoder.
+        try standing?.finish(readTo: owner.readTo.map(ticks)) { try handle($0) }
         if let graphSource {
             _ = av_buffersrc_add_frame_flags(graphSource, nil, 0)
             try drainGraph()
@@ -100,6 +104,19 @@ final class VideoPipe: ConvertPipe {
             _ = avcodec_send_frame(encoder, nil)
             try drainEncoder()
         }
+    }
+
+    /// The cut's ends in the source's own ticks, rounded as the trim filter rounds them.
+    private func ticks(_ seconds: Double) -> Int64 {
+        av_rescale_q(Int64((seconds * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), source.pointee.time_base)
+    }
+
+    private func stand() -> StandingPicture {
+        if let standing { return standing }
+        let made = StandingPicture(start: owner.plan.trimStart != nil ? ticks(owner.cutStart) : nil, end: owner.cutEndSeconds.map(ticks),
+                                   timeBase: source.pointee.time_base, rate: frameRate)
+        standing = made
+        return made
     }
 
     // MARK: Filter graph
@@ -189,7 +206,11 @@ final class VideoPipe: ConvertPipe {
             chain.append("bwdif=mode=send_frame:parity=auto:deint=all")
             hwIn = false
         }
-        if let cap = spec.frameRateCap { chain.append("fps=\(String(format: "%.5f", cap))") }
+        if let cap = spec.frameRateCap {
+            chain.append("fps=\(String(format: "%.5f", cap))")
+            // The fps filter goes on to the time of the first picture past the cut, which a still screen sends long after it.
+            if let end = owner.cutEndSeconds { chain.append("trim=end=\(String(format: "%.6f", end - takenOff))") }
+        }
         // RGB has no matrix of its own. Left to itself the scaler takes BT.601 for every size, and HD written so is read as BT.709.
         let rgbMatrix = !hwIn && ColorTags.isRGB(sw.rawValue) ? ColorTags.matrix(forRGB: f.pointee) : nil
         let toYUV = rgbMatrix.flatMap { $0.space == AVCOL_SPC_SMPTE170M ? nil : ":out_color_matrix=\($0.filterName):out_range=tv" } ?? ""
@@ -301,6 +322,9 @@ final class VideoPipe: ConvertPipe {
             let r = avcodec_receive_packet(encoder, packet.pointer)
             if r == REEL_AVERROR_EAGAIN || r == REEL_AVERROR_EOF { return }
             try owner.check(r, "The video encoder stopped")
+            // Only the last picture's length counts. The writer would give it that of one picture at the stated rate.
+            let longest = max(1, Int64((StandingPicture.longest / FFmpeg.rationalDouble(encoderTimeBase)).rounded()))
+            if FFmpeg.rationalDouble(frameRate) * StandingPicture.longest < 1 { packet.pointer.pointee.duration = longest }
             try owner.emit(packet.pointer, base: encoderTimeBase, track: track)
         }
     }
@@ -327,6 +351,7 @@ final class VideoPipe: ConvertPipe {
             encoderTimeBase = AVRational(num: 1, den: 90000)
         }
         ctx.pointee.time_base = encoderTimeBase
+        if owner.storesInShownOrderForTests { ctx.pointee.max_b_frames = 0 }
         ctx.pointee.framerate = fps
         ctx.pointee.gop_size = Int32(min(300, max(12, Int((FFmpeg.rationalDouble(fps) * 2).rounded()))))
 

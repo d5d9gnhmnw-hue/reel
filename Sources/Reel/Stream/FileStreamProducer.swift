@@ -42,6 +42,8 @@ final class FileStreamProducer: @unchecked Sendable {
     private var stopped = false
     /// Tests: called by the producer thread before each packet, to imitate a read or an encoder that does not answer.
     var beforeEachPacket: (@Sendable () -> Void)?
+    /// Tests: an encoder in software in place of the chip's.
+    var videoEncoderName: String?
     /// Tests: a failed read of this code, instead of the next packet.
     var simulatedReadFailure: (@Sendable () -> Int32?)?
     /// What the pacing counts by: the time this Mac was awake. It stands still in sleep and is not moved by setting the clock.
@@ -52,6 +54,8 @@ final class FileStreamProducer: @unchecked Sendable {
     private var heldTotal: TimeInterval = 0
     /// How far ahead of real time a paced stream may run (seconds of media beyond what a viewer could have played).
     static let lead = 12.0
+    static let leapAhead = 60.0
+    static let leapProof = 10.0
     /// The stream's zero sits this far before its first picture: room for the sound encoder's lead-in, so no time is ever negative.
     static let headRoom = 0.1
 
@@ -171,7 +175,8 @@ final class FileStreamProducer: @unchecked Sendable {
                 }
                 // Combed pictures are deinterlaced before they are encoded, by the rule Convert has (Automatic). A copy goes out as it is.
                 let interlaced = demuxer.info.primaryVideo.flatMap { InterlaceDetector.detect(video: $0, url: url) }?.interlaced ?? false
-                let pipe = try VideoTranscoder(stream: stream, codec: codec, source: url, look: plan.look, burn: burner, limit: plan.limit, deinterlace: interlaced)
+                let pipe = try VideoTranscoder(stream: stream, codec: codec, source: url, look: plan.look, burn: burner, limit: plan.limit, deinterlace: interlaced,
+                                               encoderName: videoEncoderName)
                 videoPipe = pipe
                 videoOut = try writer.addEncodedStream(encoder: pipe.encoder, orientationFrom: stream.pointee.codecpar)
                 update { $0.encoderName = pipe.encoderName; $0.decoderName = pipe.decoderName }
@@ -191,6 +196,7 @@ final class FileStreamProducer: @unchecked Sendable {
                 let pipe = try AudioTranscoder(stream: stream)
                 audioPipe = pipe
                 pipe.isStopped = { [weak self] in self?.isStopped ?? true }
+                pipe.hasOwnTimes = input.pointee.iformat.map { String(cString: $0.pointee.name) } != "avi"
                 audioOut = try writer.addEncodedStream(encoder: pipe.encoder)
             case .none: break
             }
@@ -210,6 +216,11 @@ final class FileStreamProducer: @unchecked Sendable {
         let startSource = startAt + demuxer.startOffsetSeconds
         let reencodes = videoPipe != nil
         var latest = 0.0
+        /// Where a jump far ahead of everything read so far began (nil without one).
+        var leap: Double?
+        /// The latest picture given to the encoder, and where the ones hours before it began (nil without such).
+        var farthest = -Double.infinity
+        var fallback: Double?
         /// Source time of the first thing in the stream (nil until it is known), and the source time the stream calls zero.
         var origin: Double?
         var base = 0.0
@@ -335,6 +346,7 @@ final class FileStreamProducer: @unchecked Sendable {
             let stream = input.pointee.streams[index]!
             let tb = stream.pointee.time_base
             let readAt = seconds(packet.pointer, tb)   // before the packet is moved onto the stream's clock
+            if index == videoIn, let readAt { audioPipe?.picture = readAt }
             if index == videoIn, let videoOut {
                 if origin == nil {
                     // Copy: a stream must open on a keyframe.
@@ -386,7 +398,21 @@ final class FileStreamProducer: @unchecked Sendable {
                 }
                 try sound(packet.pointer)
             }
-            if let origin, let readAt { latest = max(latest, readAt - origin) }
+            // One part of a damaged film can lie hours ahead. Kept pace with, the stream would stand still there without a word, so a time far ahead
+            // counts only once the reading has gone on from it for a while (a film with a true long gap does).
+            if let origin, let readAt {
+                let time = readAt - origin
+                if reencodes, index == videoIn {
+                    // The encoder takes rising times only: after a picture hours ahead nothing more is seen, and the rest of the film piles up in one piece.
+                    // One picture with a time from long before is only that; the film is damaged when the ones after it go on from there.
+                    if time >= farthest - SoundHoles.longest { farthest = max(farthest, time); fallback = nil }
+                    else if let from = fallback, time - from >= Self.leapProof { throw PlainFailure("The video is damaged at this spot, so the stream cannot go on.") }
+                    else if fallback.map({ time < $0 }) ?? true { fallback = time }
+                }
+                if time <= latest + Self.leapAhead { latest = max(latest, time); leap = nil }
+                else if let from = leap, time - from >= Self.leapProof { latest = time; leap = nil }
+                else if leap.map({ time < $0 }) ?? true { leap = time }
+            }
             let wall = clock() - wallStart
             update {
                 $0.segments = writer.segments
@@ -524,9 +550,11 @@ final class VideoTranscoder {
     var origin: Double?
     /// Pictures before this (a start between two keyframes) are decoded and not sent.
     var skipBefore: Double?
+    /// The newest of those: what is on screen there when the next picture comes later (a screen that stands still).
+    private var standing: UnsafeMutablePointer<AVFrame>?
 
     init(stream: UnsafeMutablePointer<AVStream>, codec: StreamPlan.EncodedVideo, source: URL? = nil, look: OutputPictureStage.Look = .init(), burn: BurnInSource? = nil,
-         limit: CastReceiverProfile.Limit? = nil, deinterlace: Bool = false) throws {
+         limit: CastReceiverProfile.Limit? = nil, deinterlace: Bool = false, encoderName chosen: String? = nil) throws {
         combing = deinterlace ? StreamDeinterlacer(timeBase: stream.pointee.time_base) : nil
         let par = stream.pointee.codecpar!
         guard let dec = avcodec_find_decoder(par.pointee.codec_id), let ctx = avcodec_alloc_context3(dec) else { throw FFmpegError(-1, "No decoder for this video") }
@@ -561,7 +589,7 @@ final class VideoTranscoder {
         // H.264 goes to receivers that show no HDR: it is converted, not relabeled.
         let toneMap = codec == .h264 && ColorTags.isHDR(transfer)
 
-        let name = codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox"
+        let name = chosen ?? (codec == .hevc ? "hevc_videotoolbox" : "h264_videotoolbox")
         guard let enc = avcodec_find_encoder_by_name(name), let ectx = avcodec_alloc_context3(enc) else { throw FFmpegError(-1, "The \(codec.rawValue) hardware encoder is not available") }
         encoder = ectx
         encoderName = name
@@ -587,9 +615,10 @@ final class VideoTranscoder {
         ectx.pointee.width = width
         ectx.pointee.height = height
         ectx.pointee.pix_fmt = targetFormat
-        var rate = av_guess_frame_rate(nil, stream, nil)
-        if rate.num <= 0 || rate.den <= 0 { rate = AVRational(num: 30, den: 1) }
-        if let most = limit?.rate(width: shown.0, height: shown.1), FFmpeg.rationalDouble(rate) > most + 0.5 {
+        // A browser's recording does not say (nil): the encoder is told 30, and what the receiver takes at most holds whatever it turns out to have.
+        let told = FFmpeg.pictureRateFraction(nil, stream)
+        var rate = told ?? AVRational(num: 30, den: 1)
+        if let most = limit?.rate(width: shown.0, height: shown.1), told == nil || FFmpeg.rationalDouble(rate) > most + 0.5 {
             rateCap = most
             rate = av_d2q(most, 1000)
         }
@@ -642,6 +671,7 @@ final class VideoTranscoder {
     }
 
     deinit {
+        av_frame_free(&standing)
         var d: UnsafeMutablePointer<AVCodecContext>? = decoder
         avcodec_free_context(&d)
         var e: UnsafeMutablePointer<AVCodecContext>? = encoder
@@ -667,8 +697,27 @@ final class VideoTranscoder {
     }
 
     private func offer(_ f: UnsafeMutablePointer<AVFrame>, cutting: () -> Bool, sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
-        if tooEarly(f) || overRate(f) { return }
+        if tooEarly(f) {
+            av_frame_free(&standing)
+            standing = av_frame_clone(f)
+            return
+        }
+        try showStanding(before: f, sink: sink)
+        if overRate(f) { return }
         try encode(f, forceKey: cutting(), sink: sink)
+    }
+
+    /// The stream starts between two pictures: the one before is sent first, at the start, unless the one that follows is there already.
+    private func showStanding(before next: UnsafeMutablePointer<AVFrame>?, sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        guard let picture = standing, let skipBefore else { return }
+        defer { av_frame_free(&standing) }
+        if let next, reel_frame_timestamp(next) != REEL_AV_NOPTS_VALUE, let at = FFmpeg.seconds(reel_frame_timestamp(next), inputTimeBase),
+           at <= skipBefore + Double(fallbackStep) / 180_000 { return }
+        let ticks = Int64((skipBefore * Double(inputTimeBase.den) / Double(max(1, inputTimeBase.num))).rounded())
+        picture.pointee.pts = ticks
+        picture.pointee.best_effort_timestamp = ticks
+        if overRate(picture) { return }
+        try encode(picture, forceKey: true, sink: sink)
     }
 
     /// One picture for each of the receiver's ticks: a second one inside the same tick is left out.
@@ -757,6 +806,7 @@ final class VideoTranscoder {
             try take(frame.pointer, cutting: { false }, sink: sink)
         }
         try combing?.finish { try offer($0, cutting: { false }, sink: sink) }
+        try showStanding(before: nil, sink: sink)
         _ = avcodec_send_frame(encoder, nil)
         try drainEncoder(sink)
     }
@@ -781,6 +831,15 @@ final class AudioTranscoder {
     /// Where the sound of the stream begins (source time): silence fills the way from there to the file's first sound.
     var padFrom: Double?
     private var silent = 0
+    private var holes = SoundHoles()
+    /// A decoded piece whose time is in doubt until the next one is there.
+    private var doubted: UnsafeMutablePointer<AVFrame>?
+    /// False for an AVI: it stores no times, only counts. Of variable sound described as even, the counts say nothing about where it belongs.
+    var hasOwnTimes = true
+    /// The newest picture read from the file (source time).
+    var picture: Double?
+    /// Seconds of silence put into holes so far.
+    private(set) var filled = 0.0
     /// Asked while silence is made: up to a damaged time far away that takes hours.
     var isStopped: () -> Bool = { false }
 
@@ -815,6 +874,7 @@ final class AudioTranscoder {
     }
 
     deinit {
+        av_frame_free(&doubted)
         var d: UnsafeMutablePointer<AVCodecContext>? = decoder
         avcodec_free_context(&d)
         var e: UnsafeMutablePointer<AVCodecContext>? = encoder
@@ -839,18 +899,34 @@ final class AudioTranscoder {
                 }
                 started = true
             }
-            try convert(frame.pointer)
-            try encodeAvailable(flush: false, sink)
+            try take(frame.pointer, sink)
         }
     }
 
-    /// Puts silence in front of the first sound, up to `until` (source time). Does nothing once the file's own sound has begun.
-    func silence(until: Double, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
-        guard let padFrom, let origin, !started else { return }
-        let rate = Double(encoder.pointee.sample_rate)
-        var wanted = Int(((until - padFrom) * rate).rounded()) - silent
-        guard wanted > 0 else { return }
-        if silent == 0 { nextPts = max(Int64(encoder.pointee.initial_padding), Int64(((padFrom - origin) * rate).rounded())) }
+    /// Converts a decoded piece, with silence in front of it where its time says some is missing.
+    private func take(_ f: UnsafeMutablePointer<AVFrame>, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        let time = hasOwnTimes ? FFmpeg.seconds(reel_frame_timestamp(f), inputTimeBase) : nil
+        let rate = f.pointee.sample_rate > 0 ? f.pointee.sample_rate : decoder.pointee.sample_rate
+        if let held = doubted {
+            try fill(holes.settle(next: time, picture: picture), sink)
+            try convert(held)
+            av_frame_free(&doubted)
+        }
+        let place = holes.place(time: time, length: Double(f.pointee.nb_samples) / Double(max(1, rate)))
+        if place.hold { doubted = av_frame_clone(f); return }
+        try fill(place.silence, sink)
+        try convert(f)
+        try encodeAvailable(flush: false, sink)
+    }
+
+    private func fill(_ seconds: Double, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        guard seconds > 0 else { return }
+        filled += seconds
+        try writeSilence(Int((seconds * Double(encoder.pointee.sample_rate)).rounded()), sink)
+    }
+
+    private func writeSilence(_ samples: Int, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        var wanted = samples
         let channels = encoder.pointee.ch_layout.nb_channels
         while wanted > 0, !isStopped() {
             let count = Int32(min(wanted, 8192))
@@ -863,9 +939,19 @@ final class AudioTranscoder {
                 _ = av_audio_fifo_write(fifo, UnsafeMutableRawPointer(out.baseAddress!).assumingMemoryBound(to: UnsafeMutableRawPointer?.self), count)
             }
             wanted -= Int(count)
-            silent += Int(count)
             try encodeAvailable(flush: false, sink)
         }
+    }
+
+    /// Puts silence in front of the first sound, up to `until` (source time). Does nothing once the file's own sound has begun.
+    func silence(until: Double, _ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        guard let padFrom, let origin, !started else { return }
+        let rate = Double(encoder.pointee.sample_rate)
+        let wanted = Int(((until - padFrom) * rate).rounded()) - silent
+        guard wanted > 0 else { return }
+        if silent == 0 { nextPts = max(Int64(encoder.pointee.initial_padding), Int64(((padFrom - origin) * rate).rounded())) }
+        silent += wanted
+        try writeSilence(wanted, sink)
     }
 
     private func convert(_ f: UnsafeMutablePointer<AVFrame>) throws {
@@ -912,6 +998,7 @@ final class AudioTranscoder {
     }
 
     func drain(_ sink: (UnsafeMutablePointer<AVPacket>) throws -> Void) throws {
+        if let held = doubted { try convert(held); av_frame_free(&doubted) }
         try encodeAvailable(flush: true, sink)
         _ = avcodec_send_frame(encoder, nil)
         while avcodec_receive_packet(encoder, packet.pointer) >= 0 {

@@ -101,6 +101,24 @@ enum FFmpeg {
         r.den == 0 ? 0 : Double(r.num) / Double(r.den)
     }
 
+    /// Pictures a second as far as a file says, 0 when it does not. A recording a browser made names neither a rate nor a picture
+    /// length, and FFmpeg then gives that of its clock, 1000 a second. More than 240 counts only when the file's own average
+    /// says the same, as it does for a real slow-motion film of 480 or 960; otherwise the average is the rate, where the file has one.
+    static func pictureRate(_ context: UnsafeMutablePointer<AVFormatContext>?, _ stream: UnsafeMutablePointer<AVStream>) -> Double {
+        let stated = rationalDouble(av_guess_frame_rate(context, stream, nil))
+        guard stated > 240 else { return stated }
+        let average = rationalDouble(stream.pointee.avg_frame_rate)
+        return abs(average - stated) <= stated / 10 ? stated : average
+    }
+
+    /// The same as a fraction, for an encoder; nil when the file does not say.
+    static func pictureRateFraction(_ context: UnsafeMutablePointer<AVFormatContext>?, _ stream: UnsafeMutablePointer<AVStream>) -> AVRational? {
+        let guessed = av_guess_frame_rate(context, stream, nil)
+        let told = pictureRate(context, stream)
+        guard told > 0, guessed.num > 0, guessed.den > 0 else { return nil }
+        return told == rationalDouble(guessed) ? guessed : av_d2q(told, 100_000)
+    }
+
     static func pixelFormatName(_ fmt: AVPixelFormat) -> String? {
         guard let name = av_get_pix_fmt_name(fmt) else { return nil }
         return String(cString: name)

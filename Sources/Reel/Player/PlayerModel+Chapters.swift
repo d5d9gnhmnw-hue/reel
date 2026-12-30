@@ -4,9 +4,14 @@ extension PlayerModel {
     /// Seeks to the start of chapter `index` (zero-based) and says its name.
     func jumpToChapter(_ index: Int) {
         guard chapters.indices.contains(index) else { return }
-        seek(to: chapters[index].start)
+        seek(to: Self.chapterPlace(chapters[index].start))
         flash(symbol: "list.bullet", text: chapters[index].displayTitle(index: index), spoken: ChapterList.spoken(index: index, in: chapters))
     }
+
+    /// Where a jump to a chapter that begins at `start` goes: two milliseconds into it. MKV keeps picture times in whole milliseconds, and many chapter
+    /// lists are cut down to them, so the picture of the new scene can begin up to a millisecond after its chapter, and the system's player wants a place a
+    /// little behind it: the last picture of the scene before showed.
+    static func chapterPlace(_ start: Double) -> Double { start > 0 ? start + 0.002 : 0 }
 
     /// The last chapter has no next one: nothing happens (the playlist is not advanced).
     func nextChapter() {

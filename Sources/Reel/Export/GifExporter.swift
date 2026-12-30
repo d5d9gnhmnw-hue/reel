@@ -68,6 +68,8 @@ final class GifExporter {
     private(set) var hardwareDecode = false
     private var leftOutPictures = false
     private var framesWritten = 0
+    /// Where the file ends on the player's clock (0: it does not say).
+    private var fileSeconds = 0.0
     /// The hidden file the GIF is written to; it replaces the destination in one step when it is whole.
     private var writePath: String { (folder?.file(partialURL) ?? partialURL).path }
     /// The folder it goes into, which may get a new name while the work goes on.
@@ -127,6 +129,7 @@ final class GifExporter {
     /// the flag are added to the picture's own turns here (the crop and mirrors are already in stored space).
     private func turnLikeTheWindow() throws {
         guard let info = try? MediaProbe.probe(url, sharesNetworkSession: false) else { return }
+        fileSeconds = info.duration
         let turns = Self.fileTurnsClockwise(rotation: info.primaryVideo?.rotation ?? 0)
         guard turns != 0 else { return }
         var picture = options.picture
@@ -177,9 +180,13 @@ final class GifExporter {
         let offset = demuxer.startOffsetSeconds
         let endTime = options.start + options.seconds
         var done = false
+        // What stands on screen at the two ends of the range (a screen recording) is a picture of the GIF too.
+        func ticks(_ seconds: Double) -> Int64 { av_rescale_q(Int64((seconds * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), base) }
+        let standing = StandingPicture(start: ticks(options.start + offset), end: fileSeconds > 0 ? ticks(min(endTime, fileSeconds) + offset) : nil, timeBase: base,
+                                       rate: AVRational(num: Int32(options.frameRate), den: 1))
 
-        func take(_ picture: UnsafeMutablePointer<AVFrame>) throws {
-            guard !done, picture.pointee.pts != REEL_AV_NOPTS_VALUE, let seconds = FFmpeg.seconds(picture.pointee.pts, base) else { return }
+        func pass(_ picture: UnsafeMutablePointer<AVFrame>) throws {
+            guard !done, let seconds = FFmpeg.seconds(picture.pointee.pts, base) else { return }
             let t = seconds - offset
             if t > endTime + 0.05 { done = true; return }
             if picture.pointee.hw_frames_ctx != nil { hardwareDecode = true }
@@ -189,6 +196,11 @@ final class GifExporter {
                 picture.pointee.colorspace = picture.pointee.height >= 720 || picture.pointee.width >= 1280 ? AVCOL_SPC_BT709 : AVCOL_SPC_SMPTE170M
             }
             try body(picture, base, t)
+        }
+
+        func take(_ picture: UnsafeMutablePointer<AVFrame>) throws {
+            guard !done, picture.pointee.pts != REEL_AV_NOPTS_VALUE else { return }
+            try standing.take(picture, pass)
         }
 
         while !done {
@@ -207,6 +219,8 @@ final class GifExporter {
         // The decoder's last pictures (unless the range ended before them).
         done = false
         try decoder.send(nil, take)
+        done = false
+        try standing.finish(pass)
     }
 
     // MARK: Filters
@@ -261,7 +275,9 @@ final class GifExporter {
 
         let startAbs = options.start + offset
         let endAbs = startAbs + options.seconds
-        var steps = ["trim=start=\(String(format: "%.6f", startAbs)):end=\(String(format: "%.6f", endAbs))", "setpts=PTS-STARTPTS", "fps=\(options.frameRate)"]
+        // The second trim: the fps filter goes on to the time of the first picture past the range, which a still screen sends long after it.
+        var steps = ["trim=start=\(String(format: "%.6f", startAbs)):end=\(String(format: "%.6f", endAbs))", "setpts=PTS-STARTPTS", "fps=\(options.frameRate)",
+                     "trim=end=\(String(format: "%.6f", options.seconds))"]
         if f.pointee.hw_frames_ctx != nil {
             steps.append("hwdownload")
             steps.append("format=\(FFmpeg.pixelFormatName(swFormat(of: f)) ?? "nv12")")

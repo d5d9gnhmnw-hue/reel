@@ -217,8 +217,7 @@ enum MediaProbe {
             let sar = par.sample_aspect_ratio
             info.sampleAspectRatio = sar.num > 0 && sar.den > 0 ? Double(sar.num) / Double(sar.den) : 1
             info.rotation = reel_par_rotation(s.pointee.codecpar)
-            let rate = av_guess_frame_rate(ctx, s, nil)
-            info.frameRate = FFmpeg.rationalDouble(rate)
+            info.frameRate = FFmpeg.pictureRate(ctx, s)
             let average = FFmpeg.rationalDouble(s.pointee.avg_frame_rate)
             if average < info.frameRate * 0.9 { info.averageFrameRate = average }
             let fmt = AVPixelFormat(rawValue: par.format)
