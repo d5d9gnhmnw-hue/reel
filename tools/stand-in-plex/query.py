@@ -87,6 +87,10 @@ class Query:
                 self.records[kind].append(self.world.episode(number))
             self.orders = {key: order for key, order in self.orders.items() if key[0] != kind}
 
+    def forget(self):  # XP206
+        with self.lock:
+            self.orders = {}
+
     def order(self, kind, sort):
         """Numbers of all titles of a kind, sorted by "key[:desc][:nullsLast],..."."""
         records = self.source(kind)
@@ -101,7 +105,7 @@ class Query:
             found = None if live else self.orders.get((kind, tuple(keys)))
         if found is not None:
             return found
-        numbers = list(range(len(records)))
+        numbers = [n for n in range(len(records)) if str(BASES[kind] + n) not in self.world.gone]
         for name, descending, nulls_last in reversed(keys):
             if name == "lastViewedAt":
                 seen = {n: self.marks.get(str(BASES[kind] + n))[2] for n in numbers}
@@ -114,7 +118,7 @@ class Query:
                 numbers.sort(key=lambda n: records[n][name], reverse=descending)
         if not live:
             with self.lock:
-                if len(numbers) == len(records):  # else a title arrived meanwhile
+                if len(numbers) >= len(records) - len(self.world.gone):  # else a title arrived meanwhile
                     self.orders[(kind, tuple(keys))] = numbers
         return numbers
 

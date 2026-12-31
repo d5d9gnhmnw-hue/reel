@@ -1,4 +1,5 @@
 """Holds the world and what changed, counts each request, picks its faults and hands it to a role."""
+import os
 import ssl
 import threading
 import time
@@ -9,6 +10,8 @@ import server_api
 from counts import Counts
 from faults import Faults
 from items import Items
+from link import Link
+import play
 from marks import Marks
 from media import Media
 from pictures import Pictures
@@ -27,6 +30,8 @@ class App:
         self.pictures = Pictures()
         self.faults = Faults()
         self.counts = Counts()
+        self.link = Link()
+        self.web = os.environ.get("V206_WEB")
         self.certificates = certificates
         self.lock = threading.Lock()
         self.tokens_made = 0
@@ -90,6 +95,14 @@ class App:
         if request.faults.get("hostile", {}).get("kind") == "redirect":
             return Reply(302, headers={"Location": self.trap()})
         api = server_api if request.role == "server" else account_api
+        if self.web and request.path.startswith("/web/") and ".." not in request.path:  # lane V206: plain files, for Open URL
+            path = os.path.join(self.web, request.path[5:])
+            if not os.path.isfile(path):
+                return error_reply(404, {})
+            reply = play.file_reply(request, path)
+            if path.endswith(".m3u8"):
+                reply.headers["Content-Type"] = "application/vnd.apple.mpegurl"
+            return reply
         return api.answer(self, request)
 
     def control(self, request, door, connection):

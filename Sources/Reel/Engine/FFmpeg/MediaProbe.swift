@@ -9,8 +9,8 @@ enum MediaProbe {
 
     /// Opens and probes in one go so the extended engine can reuse the demuxer instead
     /// of opening the file (or connecting to the server) a second time.
-    static func open(_ url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false) throws -> (demuxer: Demuxer, info: MediaInfo) {
-        let demuxer = try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: sharesNetworkSession, shift: shift, follow: follow)
+    static func open(_ url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, keeps: Bool = false) throws -> (demuxer: Demuxer, info: MediaInfo) {
+        let demuxer = try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: sharesNetworkSession, shift: shift, follow: follow, keeps: keeps)
         return (demuxer, refined(demuxer.info, using: demuxer))
     }
 

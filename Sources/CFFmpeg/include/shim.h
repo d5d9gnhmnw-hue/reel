@@ -129,6 +129,25 @@ typedef struct ReelLimitedFile ReelLimitedFile;
 AVIOContext *reel_limited_file_open(const char *path, int64_t limit, ReelLimitedFile **handle);
 void reel_limited_file_close(AVIOContext **io, ReelLimitedFile *handle);
 
+/// What came last of a film on a server stays in memory: going back in it, or beginning it again for another sound track or other subtitles, asks
+/// nobody. A film is told by its first bytes and needs a server that says its size and can begin anywhere; lists, pages, stations and broadcasts are
+/// not touched. All calls come from the thread that reads.
+///
+/// NULL: `inner` is used as it is. Else the context to read in its place, to which `inner` belongs until `reel_kept_close` gives it back.
+AVIOContext *reel_kept_open(AVIOContext *inner);
+/// Nonzero for a context of `reel_kept_open`; the calls below do nothing for any other.
+int reel_kept_is(AVIOContext *io);
+/// The most that is kept (never less than the 32 MB it starts with).
+void reel_kept_limit(AVIOContext *io, int64_t bytes);
+/// What is kept is let go: the server was connected to anew, and may have another file.
+void reel_kept_forget(AVIOContext *io);
+/// The bytes that came from the server (for any other context: the bytes it has read).
+int64_t reel_kept_received(AVIOContext *io);
+/// Asks the server for one byte, far from where it was read last. 1: it answered.
+int reel_kept_answers(AVIOContext *io);
+/// Frees the keeper with all it holds and returns the context to close. NULL: `io` is no keeper.
+AVIOContext *reel_kept_close(AVIOContext *io);
+
 /// Installs a quiet log level (warnings only) once.
 void reel_configure_logging(int level);
 

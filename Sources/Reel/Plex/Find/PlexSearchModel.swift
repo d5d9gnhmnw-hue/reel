@@ -51,6 +51,8 @@ final class PlexSearchModel {
     private(set) var steps = 0
 
     @ObservationIgnored let desk: PlexDesk
+    /// How far down the page was, for the way back.
+    @ObservationIgnored var scrolled: CGFloat = 0
     @ObservationIgnored var libraries: [PlexLibrary]
     @ObservationIgnored var localFiles: @Sendable (String) async -> [URL] = PlexLocalFiles.shared.find
     @ObservationIgnored var pause = PlexSearchModel.pause
@@ -97,6 +99,7 @@ final class PlexSearchModel {
         let words = Self.words(typed)
         guard words != text else { return }
         text = words
+        scrolled = 0
         turn += 1
         let mine = turn
         task?.cancel()

@@ -48,6 +48,8 @@ final class PlexWatchModel {
     private(set) var isShown = false
     private(set) var failure: PlexError?
     var selection = Selection.stage
+    /// How far down the page was, for the way back.
+    @ObservationIgnored var scrolled: CGFloat = 0
     /// A mark or a removal the server did not take.
     private(set) var refusal: String?
     /// The episode list is asked for before an episode can be played.

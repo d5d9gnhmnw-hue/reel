@@ -1,11 +1,13 @@
 """The invented library, made by calculation: the same seed gives the same world, and no file is read."""
 import bisect
+import os
 
-FILMS = 20000
-SHOWS = 400
-EPISODES = 50000
-LONG_SHOW = 1000  # episodes of show 0
-MACHINE, SERVER_NAME = "stand-in-machine-0001", "Stand-in Server"
+# Lane XP206: other sizes and a second server, by the environment of the test.
+FILMS = int(os.environ.get("XP206_FILMS", 20000))
+SHOWS = int(os.environ.get("XP206_SHOWS", 400))
+EPISODES = int(os.environ.get("XP206_EPISODES", 50000))
+LONG_SHOW = min(1000, EPISODES // 2)  # episodes of show 0
+MACHINE, SERVER_NAME = os.environ.get("XP206_MACHINE", "stand-in-machine-0001"), os.environ.get("XP206_NAME", "Stand-in Server")
 EPOCH = 1_766_000_000  # "now" of the invented world, so that nothing depends on the clock
 
 FILM_BASE, SHOW_BASE, SEASON_BASE, EPISODE_BASE = 100000, 200000, 3000000, 4000000
@@ -52,6 +54,7 @@ class World:
     def __init__(self, seed, running_time=lambda number, invented: invented):
         """`running_time`: what a film or an episode says in place of the invented one (--real-durations)."""
         self.seed, self.running_time = seed, running_time
+        self.gone = set()  # XP206: rating keys that were taken off the server
         self.late = {}  # episodes that arrived later: number -> their own fields
         self.films = [self._film(i) for i in range(FILMS)]
         self.shows = [self._show(s) for s in range(SHOWS)]
@@ -59,7 +62,7 @@ class World:
         self.first_episode = [0]
         for n in counts:
             self.first_episode.append(self.first_episode[-1] + n)
-        self.season_size = [50 if s == 0 else (8, 10, 13)[mix(seed, 9, s) % 3] for s in range(SHOWS)]
+        self.season_size = [int(os.environ.get("XP206_SEASON", 50)) if s == 0 else (8, 10, 13)[mix(seed, 9, s) % 3] for s in range(SHOWS)]
 
     def _name(self, h):
         form = h % 5
@@ -96,6 +99,8 @@ class World:
 
     def _episode_counts(self):
         rest, others = EPISODES - LONG_SHOW, SHOWS - 1
+        if SHOWS < 1:
+            return []
         counts = [rest // others + (1 if s < rest % others else 0) for s in range(others)]
         for pair in range(others // 2):  # unequal shows, same total
             d = mix(self.seed, 3, pair) % 60
@@ -159,6 +164,8 @@ class World:
         if not (rating_key.isascii() and rating_key.isdigit() and len(rating_key) < 9):
             return None
         n = int(rating_key)
+        if str(n) in self.gone:
+            return None
         if FILM_BASE <= n < FILM_BASE + len(self.films):
             return "movie", n - FILM_BASE
         if SHOW_BASE <= n < SHOW_BASE + SHOWS:

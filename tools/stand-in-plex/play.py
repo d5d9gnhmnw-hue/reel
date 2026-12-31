@@ -91,7 +91,7 @@ def part_of(app, part_id):
 
 def serve_part(app, request, groups):
     path = part_of(app, groups[0])[1]
-    return file_reply(request, path) if path else error(404, "no such file")
+    return file_reply(request, path) if path and os.path.isfile(path) else error(404, "no such file")
 
 
 def serve_stream(app, request, groups):

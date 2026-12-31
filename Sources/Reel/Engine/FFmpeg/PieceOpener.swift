@@ -71,10 +71,13 @@ final class PieceOpener: @unchecked Sendable {
     private let refusesParts: Bool
     /// It asked for one.
     private(set) var refusedParts = false
+    /// What came last of the film stays in memory (`reel_kept_open`): only for the player's own reader.
+    private let keepsWhatCame: Bool
 
     /// Has to outlive `context`. `isPlayer`: the player makes its own tries afterward, so one piece must not hold the picture for as long as a job may wait.
-    init(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?, mode: NetworkCacheMode, isPlayer: Bool, isRetry: Bool = false, refusesParts: Bool = false) {
+    init(_ context: UnsafeMutablePointer<AVFormatContext>, session: NetworkSession?, mode: NetworkCacheMode, isPlayer: Bool, isRetry: Bool = false, refusesParts: Bool = false, keeps: Bool = false) {
         self.session = session
+        keepsWhatCame = keeps
         self.refusesParts = refusesParts
         self.isRetry = isRetry
         patience = isPlayer ? min(10, Double(mode.ffmpegTotalDelay)) : Double(mode.ffmpegTotalDelay)
@@ -120,7 +123,12 @@ final class PieceOpener: @unchecked Sendable {
         // The address itself (its kind is not known yet), and everything that is no list.
         guard let ffmpegOpen else { return Self.failed }
         if refusesParts, s.pointee.iformat != nil { refusedParts = true; return NetworkError.protocolNotFound }
-        guard let format = s.pointee.iformat?.pointee.name, strcmp(format, "hls") == 0, let pb else { return ffmpegOpen(s, pb, url, flags, options) }
+        guard let format = s.pointee.iformat?.pointee.name, strcmp(format, "hls") == 0, let pb else {
+            let result = ffmpegOpen(s, pb, url, flags, options)
+            // The address itself, asked for exactly as ever; what it turns out to hold is looked at afterward.
+            if result >= 0, keepsWhatCame, s.pointee.iformat == nil, let pb, let kept = reel_kept_open(pb.pointee) { pb.pointee = kept }
+            return result
+        }
         if gaveUp { return Self.failed }
         let isFilm = s.pointee.duration > 0, kind = kind(of: pb, options?.pointee), began = Self.now()
         var waited = 0.0, pause = 0.5
@@ -167,6 +175,7 @@ final class PieceOpener: @unchecked Sendable {
     }
 
     private func close(_ s: UnsafeMutablePointer<AVFormatContext>, _ pb: UnsafeMutablePointer<AVIOContext>?) -> Int32 {
+        if let inner = reel_kept_close(pb) { return ffmpegClose?(s, inner) ?? Self.failed }
         // A piece that broke off in its middle and could not be gone on with: the list reader takes the next one.
         if let pb, s.pointee.duration > 0, pb.pointee.error != 0, pb.pointee.error != REEL_AVERROR_EOF, pb.pointee.error != NetworkError.exit { holes += 1 }
         if let pb, moved.remove(UInt(bitPattern: pb)) != nil {

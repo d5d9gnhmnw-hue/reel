@@ -84,8 +84,9 @@ final class Demuxer {
     /// Opens a file, a stream URL, or a disc (a VIDEO_TS or BDMV folder, a disc image, a mounted disc; see DiscRouter).
     /// `sharesNetworkSession: false` is for a second reader of an address that is playing (Record, Convert): its reconnects are counted apart and it
     /// never takes over the session the player window and its stall watcher read.
+    /// `keeps`: of a film on a server, what came last stays in memory (`reel_kept_open`). Only the player's own reader asks for it.
     /// `shift` asks for a pause-and-rewind buffer (Shift/): it applies only to a live network stream, and the player's own open is the only caller that passes it.
-    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, looksLonger: Bool = false) throws {
+    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, looksLonger: Bool = false, keeps: Bool = false) throws {
         let token = interrupt ?? IOInterruptToken()
         if let stream = try DiscRouter.openStream(for: url, interrupt: token) {
             try self.init(disc: stream, url: url, token: token)
@@ -95,7 +96,7 @@ final class Demuxer {
             if follow, GrowthFollower.looksActive(url), GrowthFollower.confirmsGrowth(url), let follower = GrowthFollower(url: url, interrupt: token) {
                 try self.init(growing: follower, url: url, token: token)
             } else {
-                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift, looksLonger: looksLonger)
+                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift, looksLonger: looksLonger, keeps: keeps)
             }
         }
     }
@@ -117,7 +118,7 @@ final class Demuxer {
     /// A file that is still being written (Growth/): the demuxer waits at its end while the file grows.
     private(set) var growth: GrowthFollower?
 
-    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil, looksLonger: Bool = false) throws {
+    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil, looksLonger: Bool = false, keeps: Bool = false) throws {
         _ = FFmpeg.configure
         if Self.isUnreadableSpecialFile(url) { throw FFmpegError(-1, "\(url.lastPathComponent) is not a regular file") }
         self.url = url
@@ -149,7 +150,7 @@ final class Demuxer {
                                                        mode: NetworkSettings.shared.cacheMode, keepCounts: again, registered: registered)
             network = session
             isRetry = again && registered
-            if networkEntry.id == "web" { pieces = PieceOpener(allocated, session: session, mode: session.cacheMode, isPlayer: registered, isRetry: again && registered, refusesParts: url.isSourceItem) }
+            if networkEntry.id == "web" { pieces = PieceOpener(allocated, session: session, mode: session.cacheMode, isPlayer: registered, isRetry: again && registered, refusesParts: url.isSourceItem, keeps: keeps) }
         } else {
             network = nil
             av_dict_set(&options, "protocol_whitelist", isSDP ? Self.sdpProtocols : Self.localProtocols, 0)
@@ -204,7 +205,10 @@ final class Demuxer {
         Self.keepBroadcastConnected(opened, session: network)
         opener?.noteOpened(isFilm: opened.pointee.duration > 0)
         if opener != nil, opened.pointee.iformat?.pointee.name.map({ String(cString: $0) }) == "hls" { network?.markInPieces(hasLength: opened.pointee.duration > 0) }
-        if network != nil, let pb = opened.pointee.pb { serverFilmSize = avio_size(pb) }
+        if let mode = network?.cacheMode, let pb = opened.pointee.pb {
+            serverFilmSize = avio_size(pb)
+            reel_kept_limit(pb, mode.keptBytes(size: serverFilmSize, duration: Double(opened.pointee.duration) / Double(AV_TIME_BASE)))
+        }
         info = MediaProbe.info(from: opened, url: url)
         activeStreams = Set(0..<Int(opened.pointee.nb_streams))
         startOffsetSeconds = Self.startOffset(of: opened, local: url.isFileURL)
@@ -458,6 +462,12 @@ final class Demuxer {
         return rate > 0 ? rate : FFmpeg.rationalDouble(s.pointee.avg_frame_rate)
     }
 
+    /// How many packets a sound track has a second (at most 2,000). DTS does not say; it has 94, so 100 stand for what is not known.
+    func packetsPerSecond(_ index: Int) -> Double {
+        guard let p = stream(index).pointee.codecpar, p.pointee.frame_size > 0, p.pointee.sample_rate > 0 else { return 100 }
+        return min(2_000, Double(p.pointee.sample_rate) / Double(p.pointee.frame_size))
+    }
+
     private(set) var activeStreams: Set<Int> = []
 
     /// Tells libavformat which streams to bother with; others are skipped cheaply.
@@ -678,6 +688,8 @@ final class Demuxer {
         guard serverCheck.questions < 50 else { return true }
         serverCheck.questions += 1
         clearStickyReadError()
+        // (With a keeper the question goes past it: what is here says nothing of the server, and the reading does not move.)
+        if reel_kept_is(pb) != 0 { return breakable { reel_kept_answers(pb) } == 1 && !serverCheck.lost }
         guard avio_seek(pb, place > size / 2 ? 0 : size - 1, SEEK_SET) >= 0 else { return false }
         _ = breakable { avio_r8(pb) }
         guard !serverCheck.lost, pb.pointee.error == 0, pb.pointee.eof_reached == 0 else { return false }

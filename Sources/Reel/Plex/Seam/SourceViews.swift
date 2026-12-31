@@ -29,6 +29,8 @@ struct SourceOpening: View {
 /// In place of the failure card for a title: what its source says, else what Reel can say. The same card, with one button at most.
 struct SourceFailureCard: View {
     let card: SourceCard
+    /// Texts the card may come to say: the room for the longest is taken from the start, so that the button does not move.
+    var mayAlsoSay: [String] = []
     let retry: () -> Void
 
     var body: some View {
@@ -41,10 +43,10 @@ struct SourceFailureCard: View {
                 .font(.headline)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
-            Text(card.text)
-                .font(.callout)
-                .foregroundStyle(.hdrSecondary)
-                .multilineTextAlignment(.center)
+            ZStack(alignment: .top) {
+                ForEach(mayAlsoSay, id: \.self) { text($0).hidden() }
+                text(card.text)
+            }
             if let button = card.button {
                 Button(button) { if let action = card.action { action() } else { retry() } }
                     .buttonStyle(.hdrGlass)
@@ -58,6 +60,13 @@ struct SourceFailureCard: View {
         .padding(.bottom, 80)
         .accessibilityElement(children: .contain)
     }
+
+    private func text(_ words: String) -> some View {
+        Text(words)
+            .font(.callout)
+            .foregroundStyle(.hdrSecondary)
+            .multilineTextAlignment(.center)
+    }
 }
 
 extension PlayerModel {
@@ -66,6 +75,9 @@ extension PlayerModel {
     /// What the failure card says for a title; nil for a file or a web address.
     func sourceCard(for message: String) -> SourceCard? {
         guard let item = failedAddress, item.isSourceItem else { return nil }
+        // While the server is asked whether it is back the card stands as it came; a no is said on the same card, with the same button.
+        if let card = networkPlayback.waitingCard { return card }
+        if let words = networkPlayback.serverSaidNo, words == message { return SourceCard(heading: Self.cannotPlay(item), text: words, button: "Try Again") }
         if let card = SourceItems.provider(for: item)?.card(item) { return card }
         // What the source said is meant for people, also behind "5 more tries did not work." (there it is cut after 120 characters); the wording below is for what FFmpeg says.
         if let words = networkPlayback.sourceWords, message == words || message.hasSuffix(words.prefix(120)) { return SourceCard(heading: Self.cannotPlay(item), text: words, button: "Try Again") }

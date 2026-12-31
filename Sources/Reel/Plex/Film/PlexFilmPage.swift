@@ -54,6 +54,12 @@ struct PlexFilmPage: View {
     @State private var stand = PlexFilmStand()
     /// The words and the wide picture fade in while the poster flies.
     @State private var isThere = false
+    /// The server has said nothing for a while: the page says so instead of only boxes.
+    @State private var isSlow = false
+    /// Seconds.
+    static let slowAfter = 6.0
+    /// Tests: false, and the page is never told where its poster lies.
+    static var posterTells = true
 
     static let posterSize = CGSize(width: 180, height: 270)
     static let played = Notification.Name.plexPlayed
@@ -69,7 +75,8 @@ struct PlexFilmPage: View {
             if model.isGone {
                 PlexStatePage(error: .gone, words: PlexFilmWords.gone, button: "Back") { navigation.back() }
             } else {
-                page(model)
+                // (Unseen while the wall still stands over its place: nothing of the page lies on the posters.)
+                page(model).opacity(navigation.wallStays ? 0 : 1)
             }
         }
         .background {
@@ -82,6 +89,11 @@ struct PlexFilmPage: View {
             if model.isHeld { try? await Task.sleep(for: PlexLookOverlay.rest) }
             if !Task.isCancelled { await ask(model) }
         }
+        .task(id: model.id) {
+            isSlow = false
+            try? await Task.sleep(for: .seconds(Self.slowAfter))
+            if !Task.isCancelled { isSlow = true }
+        }
         .onChange(of: model.id) { stand.scroll.by = 0 }
         .onChange(of: model.title?.title) { _, name in navigation.pageTitle = name }
         .onChange(of: model.position, initial: true) { _, count in navigation.pageCount = count }
@@ -91,6 +103,7 @@ struct PlexFilmPage: View {
         .onChange(of: house?.error) { old, new in if old != nil, new == nil, stand.mayAskAgain() { load(model) } }
         // Something was played, and the server knows by now where it stopped (posted by the house; the window comes to the front before that).
         .onReceive(NotificationCenter.default.publisher(for: Self.played)) { _ in load(model) }
+        .onChange(of: model.isGone, initial: true) { _, gone in if gone { navigation.wallLeaves() } }
         // (Should the poster never be laid out, the words still come.)
         .task { try? await Task.sleep(for: .seconds(0.6)); isThere = true }
         .gesture(MagnifyGesture().onEnded { if $0.magnification < 0.8 { navigation.back() } })
@@ -158,22 +171,25 @@ struct PlexFilmPage: View {
     /// The poster has its place: it flies there from the wall it was opened from.
     private func arrive(_ model: PlexFilmModel, to frame: CGRect, in window: NSWindow) {
         stand.poster = frame
-        guard !stand.hasArrived else { return }
+        guard !stand.hasArrived else { return navigation.wallLeaves() }
         stand.hasArrived = true
         var flew = false
         if case .library = navigation.behind.last, let window = window as? PlexWindow, let grid = PlexWallSpot.wall(window, model.catalog), let index = model.index,
            let from = PlexWallSpot.poster(index, on: grid) {
             flew = PlexFlight.shared.fly(model.id, image: model.poster, from: from, to: frame, in: window, seconds: PlexFlight.out)
-            // (The wall is hidden already: what it showed fades over the page.)
+            // (The wall goes now: what it showed fades over the page.)
             PlexFlight.shared.fadeAway(PlexWallSpot.pictures(on: grid, without: flew ? index : nil), in: window)
         }
+        navigation.wallLeaves()
+        (window as? PlexWindow)?.settleWall()   // (in the same moment as the poster flies off, not a turn later)
         withAnimation(.easeOut(duration: flew ? 0.25 : PlexFlight.fade).delay(flew ? 0.1 : 0)) { isThere = true }
     }
 
     /// Back to the wall: the same in reverse. It was never taken apart, so the poster's place is where it was.
     private func leave(_ model: PlexFilmModel) {
         stand.asking?.cancel()
-        guard navigation.isOnWall, let window = stand.window as? PlexWindow ?? PlexFilmStand.window(of: navigation), let from = stand.posterView?.place ?? stand.poster else { PlexFlight.shared.land(); return }
+        // (Back before the page had arrived: no poster flew out, so none flies back.)
+        guard stand.hasArrived, navigation.isOnWall, let window = stand.window as? PlexWindow ?? PlexFilmStand.window(of: navigation), let from = stand.posterView?.place ?? stand.poster else { PlexFlight.shared.land(); return }
         if let wide = model.wide, let backdrop = stand.backdropView?.place ?? stand.backdrop { PlexFlight.shared.fadeAway([(wide, backdrop, 0)], in: window, goesDown: true) }
         guard let grid = PlexWallSpot.wall(window, model.catalog), let index = model.index, let to = PlexWallSpot.poster(index, on: grid) else { PlexFlight.shared.land(); return }
         let cell = grid.cells[index]
@@ -247,6 +263,7 @@ struct PlexFilmPage: View {
         .shadow(color: .black.opacity(0.45), radius: 28, y: 10)
         .opacity(PlexFlight.shared.flying.contains(model.id) ? 0 : 1)
         .background(PlexAnchor { view, frame, window in
+            guard Self.posterTells else { return }
             stand.posterView = view
             arrive(model, to: frame, in: window)
         })
@@ -295,7 +312,7 @@ struct PlexFilmPage: View {
     /// Names are plain words: no list of the server's films by a person can be asked for yet.
     private func about(_ model: PlexFilmModel) -> some View {
         let details = model.details
-        let summary = details.map { $0.summary.isEmpty ? PlexFilmWords.noSummary : $0.summary } ?? (model.error == nil ? " " : PlexFilmWords.waiting)
+        let summary = details.map { $0.summary.isEmpty ? PlexFilmWords.noSummary : $0.summary } ?? (model.error == nil && !isSlow ? " " : PlexFilmWords.waiting)
         let directors = details?.directors ?? [], cast = details?.cast ?? []
         return VStack(alignment: .leading, spacing: 14) {
             PlexSummary(text: summary)

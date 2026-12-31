@@ -429,6 +429,7 @@ extension Demuxer {
             context.pointee.event_flags &= ~AVFMT_EVENT_FLAG_METADATA_UPDATED
             session.setTitle(FFmpeg.dictionaryValue(context.pointee.metadata, "StreamTitle"))
         }
+        Demuxer.noteSong(session, in: context, packet: packet)
         return giveUp
     }
 

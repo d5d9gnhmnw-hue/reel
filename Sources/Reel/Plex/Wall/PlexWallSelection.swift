@@ -84,7 +84,8 @@ struct PlexTypeAhead: Sendable {
         var low = 0, high = count
         while low < high {
             let middle = (low + high) / 2
-            if PlexArrangement.folded(sortTitle(middle) ?? "") < key { low = middle + 1 } else { high = middle }
+            // (The wall's own comparison: digits and signs do not stand in the order of their characters.)
+            if PlexTitleStore.order(sortTitle(middle) ?? "", key) == .orderedAscending { low = middle + 1 } else { high = middle }
         }
         return count == 0 ? nil : min(low, count - 1)
     }

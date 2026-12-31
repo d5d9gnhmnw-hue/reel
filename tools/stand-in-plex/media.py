@@ -13,9 +13,20 @@ KNOWN = {
     "pattern-av1-opus.mkv": dict(video="av1", audio="opus", seconds=6.008),
 }
 DEFAULT = list(KNOWN)
+KNOWN["way.mkv"] = dict(video="h264", audio="aac", seconds=60.0, subtitle=True, size=(1280, 720), fps=25, channels=2)   # made by HuntK207WayTests
+# lane V206
+for _kind in ("mkv", "mp4"):
+    KNOWN["hunt10." + _kind] = dict(video="h264", audio="aac", seconds=120.0, subtitle=True, size=(1920, 1080), fps=25, channels=2)
+    KNOWN["hunt2." + _kind] = dict(video="h264", audio="aac", seconds=60.0, subtitle=True, size=(1920, 1080), fps=25, channels=2)
+    KNOWN["hunt4k." + _kind] = dict(video="hevc", audio="aac", seconds=60.0, subtitle=True, size=(3840, 2160), fps=25, channels=2, depth=10)
 STAMP = 1700000000
 TYPES = {"mkv": "video/x-matroska", "mp4": "video/mp4", "m4v": "video/mp4", "mov": "video/quicktime", "webm": "video/webm",
          "ts": "video/mp2t", "avi": "video/x-msvideo", "srt": "application/x-subrip", "vtt": "text/vtt", "ass": "text/x-ssa"}
+
+
+def size_of(path):
+    """0 for a film that was taken away while the server runs (Tests: HuntV206)."""
+    return os.path.getsize(path) if os.path.exists(path) else 0
 
 
 class Media:
@@ -23,7 +34,7 @@ class Media:
         fixtures = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "Fixtures")
         paths = files or [os.path.join(fixtures, name) for name in DEFAULT]
         self.files = [os.path.abspath(p) for p in paths]
-        self.subtitle = os.path.abspath(subtitle or os.path.join(fixtures, "pattern.srt"))
+        self.subtitle = os.path.abspath(subtitle or os.environ.get("V206_SUBTITLE") or os.path.join(fixtures, "pattern.srt"))
         self.real_durations = real_durations
         for path in self.files + [self.subtitle]:
             if not os.path.isfile(path):
@@ -72,7 +83,7 @@ class Media:
             container = os.path.splitext(path)[1][1:].lower()
             width, height = info.get("size", (1280, 720))
             media = {"id": int(rating_key) * 10 + v, "duration": sum(lengths), "container": container,
-                     "bitrate": int(os.path.getsize(path) * 8 / info["seconds"] / 1000), "width": width, "height": height,
+                     "bitrate": int(size_of(path) * 8 / info["seconds"] / 1000), "width": width, "height": height,
                      "videoResolution": str(height), "videoCodec": info["video"], "videoFrameRate": "%dp" % info.get("fps", 30),
                      "videoProfile": "main 10" if info.get("depth") == 10 else "main" if info["video"] != "h264" else "high",
                      "Part": []}
@@ -83,7 +94,7 @@ class Media:
                 file = self.files[file_number]
                 name = "file." + container
                 piece = {"id": part_id, "key": "/library/parts/%d/%d/%s" % (part_id, STAMP, name),
-                         "file": "/stand-in/media/%s.%s" % (rating_key, container), "size": os.path.getsize(file),
+                         "file": "/stand-in/media/%s.%s" % (rating_key, container), "size": size_of(file),
                          "duration": lengths[p], "container": container}
                 if with_streams:
                     piece["Stream"] = self.streams(part_id, number, info)

@@ -18,6 +18,8 @@ private struct PlexWatchContent: View {
     let navigation: PlexNavigation
     let look: @MainActor (PlexTitle) -> Void
     @FocusState private var hasKeys: Bool
+    @State private var position = ScrollPosition()
+    @State private var isUp = false
 
     static let margin: CGFloat = 28
 
@@ -80,6 +82,12 @@ private struct PlexWatchContent: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .ignoresSafeArea(.container, edges: model.stage == nil && model.isShown ? [] : .top)
+            .scrollPosition($position)
+            .onAppear {
+                if model.scrolled > 1 { position.scrollTo(y: model.scrolled) }
+                isUp = true
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in if isUp, model.isInFront { model.scrolled = y } }
             .onChange(of: model.selection) { _, selection in
                 if selection == .stage { scroll.scrollTo("top", anchor: .top) } else { scroll.scrollTo(selection) }
             }

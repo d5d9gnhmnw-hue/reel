@@ -24,7 +24,7 @@ FAULTS = {
 }
 ACTIONS = ("revoke", "move")  # happen once, when asked
 CHOICES = {
-    ("status", "code"): ("401", "498", "422", "429", "503"),
+    ("status", "code"): ("401", "498", "422", "429", "500", "503"),
     ("status", "state"): ("genericStartup", "databaseMigration"),
     ("paging", "mode"): ("ignored", "nototal", "wrongtotal", "samepage"),
     ("picture", "kind"): ("huge", "empty", "giant", "html"),

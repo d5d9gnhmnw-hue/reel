@@ -470,6 +470,7 @@ final class PlexHouse {
     }
 
     private func answered() {
+        let wasDown = error != nil
         if signIn == .expired { signIn = .signedIn }
         error = nil
         signInProblem = nil
@@ -481,9 +482,12 @@ final class PlexHouse {
         seenAt = services.now()
         askedAt = seenAt
         (isOld, isFromDisk) = (false, false)
+        // (Pictures that did not come get their turn again.)
+        if wasDown { (desk?.pictures as? PlexPictures)?.forgetRests() }
         // What could not be told before is told now. With nothing unsent this asks nobody.
         if let reports = desk?.reports { Task { await reports.sendWaiting() } }
         look()
+        if wasDown { NotificationCenter.default.post(name: .plexBack, object: nil) }
     }
 
     /// The pages look for news: every wall that is shown or lies beneath a page, and whatever follows `news`.
@@ -494,6 +498,20 @@ final class PlexHouse {
             guard let id = window.navigation.library, let library = libraries.first(where: { $0.id == id }), let catalog = window.catalog(library) else { continue }
             // (One that is being read for the first time is new as it is. One that could not be read is read now.)
             if catalog.version > 0 { catalog.check() } else if catalog.failure != nil { catalog.loadAgain() }
+            PlexCommands.wall(in: window.contentView, of: catalog)?.askForMissing()
+        }
+    }
+
+    /// From the player: this title's mark is another one now, also on a wall that does not show it (In Progress). An episode changes its show's mark.
+    func renew(_ item: PlexItemID, isEpisode: Bool, on server: PlexServerKey) {
+        guard let desk, desk.server.id == server else { return }
+        if !isEpisode {
+            for library in libraries where library.kind == .movie { desk.catalog(library).renew(item) }
+        } else if libraries.contains(where: { $0.kind == .show && desk.catalog($0).version > 0 }) {
+            Task {
+                guard let show = try? await desk.queries.details(item).episode?.show, desk === self.desk else { return }
+                for library in libraries where library.kind == .show { desk.catalog(library).renew(show) }
+            }
         }
     }
 

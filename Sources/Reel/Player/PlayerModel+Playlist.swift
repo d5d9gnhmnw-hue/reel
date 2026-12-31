@@ -17,8 +17,8 @@ struct PlaylistPanelState: Equatable {
 
 /// Folder and drop handling for the playlist. Everything here may touch the disk, so callers run it off the main thread.
 enum PlaylistImport {
-    /// Upper bound for what one dropped folder adds.
-    static let maxFolderItems = 1000
+    /// Upper bound for what one dropped folder adds: what a playlist file may hold.
+    static let maxFolderItems = PlaylistFile.maximumEntries
     /// Most files looked at while choosing those (a tree of millions must not stall the drop).
     static let maxFolderScan = 50_000
     /// Most entries of any kind looked at (a home folder or a whole disk chosen by mistake must come to an end).
@@ -27,6 +27,8 @@ enum PlaylistImport {
     static let queueBefore = 50
     static let queueAfter = 250
     static let maxSavedItems = 500
+    /// A longer list is kept too, compressed, up to this many (see PlaylistStore).
+    static let maxLongSavedItems = 5000
 
     /// An existing file (a link is followed), not a folder.
     static func isPlayableFile(_ path: String) -> Bool {
@@ -160,38 +162,100 @@ enum PlaylistImport {
             // The cut-off falls on the natural order, so the whole folder is listed first (bounded, for a runaway tree).
             if files.count >= maxFolderScan { break }
         }
-        return files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }.prefix(maxFolderItems).map(\.url)
+        let kept = files.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }.prefix(maxFolderItems)
+        if files.count > kept.count {
+            // (The walk itself stops at its own limits: then there may be more than were counted.)
+            leftOutOfFolders.note(folder, FolderCut(count: files.count - kept.count, atLeast: files.count >= maxFolderScan || entries > maxFolderEntries))
+        }
+        return kept.map(\.url)
+    }
+
+    struct FolderCut: Equatable { var count: Int; var atLeast: Bool }
+
+    /// What the limit left out of a folder, until the window that takes the folder's files says it. (The walk runs far from any window.)
+    final class FolderCuts: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cuts: [String: FolderCut] = [:]
+        func note(_ folder: URL, _ cut: FolderCut) { lock.lock(); cuts[folder.path + "/"] = cut; lock.unlock() }
+        func take(for files: [URL]) -> FolderCut? {
+            lock.lock(); defer { lock.unlock() }
+            guard !cuts.isEmpty else { return nil }
+            for (folder, cut) in cuts where files.contains(where: { $0.path.hasPrefix(folder) }) { cuts[folder] = nil; return cut }
+            return nil
+        }
+    }
+    static let leftOutOfFolders = FolderCuts()
+
+    static func sentence(_ cut: FolderCut) -> String {
+        let number = cut.count.formatted(.number.locale(Locale(identifier: "en_US")))
+        let most = maxFolderItems.formatted(.number.locale(Locale(identifier: "en_US")))
+        return "\(cut.atLeast ? "More than " : "")\(number) \(cut.count == 1 && !cut.atLeast ? "file was" : "files were") left out: a folder adds \(most) at most"
     }
 }
 
 /// The playlist as it is kept between launches: plain file paths and the playing position, nothing else.
+///
+/// Two settings. "savedPlaylist" holds up to 500 entries around the playing one, in the form every version of Reel reads; it is written
+/// at every song. A longer list (up to 5,000) is in "savedPlaylistLong" as well, compressed, and is written only when the list changes,
+/// so that the settings are not rewritten with hundreds of kilobytes at every song.
 enum PlaylistStore {
     private struct Saved: Codable { var paths: [String]; var index: Int }
 
-    /// Encodes the local files of a list; nil when there is nothing worth keeping (fewer than two files).
-    static func encode(_ playlist: Playlist) -> Data? {
+    /// Entries kept before the playing one: in the short form (below 500, so that an older Reel still finds the place) and in the long one.
+    static let shortLead = 250, longLead = 500
+
+    /// The `limit` entries that are kept of `count` with the playing one at `place`.
+    static func window(count: Int, place: Int, limit: Int, lead: Int) -> Range<Int> {
+        let from = max(0, min(place - lead, count - limit))
+        return from..<min(count, from + limit)
+    }
+
+    /// The local files of a list and the place of the playing one; nil when there is nothing worth keeping (fewer than two files).
+    static func local(of playlist: Playlist) -> (urls: [URL], place: Int)? {
         guard playlist.isExplicit else { return nil }
         let local = playlist.items.filter(\.isFileURL)
         guard local.count >= 2 else { return nil }
-        let capped = Array(local.prefix(PlaylistImport.maxSavedItems))
-        let index = playlist.current.flatMap { capped.firstIndex(of: $0) } ?? 0
-        return try? JSONEncoder().encode(Saved(paths: capped.map(\.path), index: index))
+        return (local, playlist.current.flatMap { local.firstIndex(of: $0) } ?? 0)
     }
 
-    /// `data` with the place moved to the entry at `path`; nil when it is not in there.
-    static func moved(_ data: Data, to path: String) -> Data? {
-        guard var saved = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
-        let wanted = URL(fileURLWithPath: path).standardized.path
-        guard let index = saved.paths.firstIndex(where: { URL(fileURLWithPath: $0).standardized.path == wanted }) else { return nil }
-        saved.index = index
-        return try? JSONEncoder().encode(saved)
+    static func encode(_ playlist: Playlist) -> Data? {
+        local(of: playlist).flatMap { encode($0.urls.lazy.map(\.path), place: $0.place) }
+    }
+
+    /// The short form of `paths`.
+    static func encode<C: RandomAccessCollection>(_ paths: C, place: Int) -> Data? where C.Element == String, C.Index == Int {
+        let kept = window(count: paths.count, place: place, limit: PlaylistImport.maxSavedItems, lead: shortLead)
+        return try? JSONEncoder().encode(Saved(paths: Array(paths[kept]), index: place - kept.lowerBound))
+    }
+
+    /// The long form; nil for a list the short one holds completely.
+    static func encodeLong<C: RandomAccessCollection>(_ paths: C, place: Int) -> (data: Data, range: Range<Int>)? where C.Element == String, C.Index == Int {
+        guard paths.count > PlaylistImport.maxSavedItems else { return nil }
+        let kept = window(count: paths.count, place: place, limit: PlaylistImport.maxLongSavedItems, lead: longLead)
+        guard let plain = try? JSONEncoder().encode(Array(paths[kept])), let small = try? (plain as NSData).compressed(using: .lzfse) else { return nil }
+        return (small as Data, kept)
+    }
+
+    /// Everything that is saved: the long list when the short one is a piece of it (an older Reel that wrote since has its own, shorter list),
+    /// else the short one.
+    static func whole(_ data: Data, long: Data? = nil) -> (paths: [String], index: Int, isLong: Bool)? {
+        guard let short = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
+        // (A long form is written beside a full short one only. A shorter list was made since, by an older Reel, also when it is a piece of the long one.)
+        if let long, short.paths.count == PlaylistImport.maxSavedItems, let plain = try? (long as NSData).decompressed(using: .lzfse),
+           let paths = try? JSONDecoder().decode([String].self, from: plain as Data) {
+            let count = short.paths.count
+            for from in paths.indices where paths[from] == short.paths[0] && from + count <= paths.count && paths[from..<(from + count)].elementsEqual(short.paths) {
+                return (paths, from + max(0, min(short.index, count - 1)), true)
+            }
+        }
+        return (short.paths, short.index, false)
     }
 
     /// The saved files that still exist (checked by `exists`), as an explicit playlist. Garbage and relative paths are dropped.
-    static func decode(_ data: Data, exists: (String) -> Bool = { PlaylistImport.isPlayableFile($0) && MediaTypes.isMedia(URL(fileURLWithPath: $0)) }) -> Playlist? {
-        guard let saved = try? JSONDecoder().decode(Saved.self, from: data) else { return nil }
+    static func decode(_ data: Data, long: Data? = nil, exists: (String) -> Bool = { PlaylistImport.isPlayableFile($0) && MediaTypes.isMedia(URL(fileURLWithPath: $0)) }) -> Playlist? {
+        guard let saved = whole(data, long: long) else { return nil }
         let wanted = saved.index >= 0 && saved.index < saved.paths.count ? saved.paths[saved.index] : nil
-        let urls = saved.paths.prefix(PlaylistImport.maxSavedItems)
+        let urls = saved.paths.prefix(saved.isLong ? PlaylistImport.maxLongSavedItems : PlaylistImport.maxSavedItems)
             .filter { $0.hasPrefix("/") && !$0.contains("\0") && exists($0) }
             .map { URL(fileURLWithPath: $0).standardized }   // "/a/../a/b.mp4" and "/a/b.mp4" are one file
         guard !urls.isEmpty else { return nil }
@@ -200,6 +264,21 @@ enum PlaylistStore {
         list.index = wantedPath.flatMap { path in list.items.firstIndex { $0.path == path } } ?? 0
         return list
     }
+}
+
+/// A restored list that may have entries whose drive is away: the whole of it, and where each entry stands.
+struct RestoredList {
+    var shown: [URL]
+    var paths: [String]
+    var places: [String: Int]
+
+    init(shown: [URL], paths: [String]) {
+        self.shown = shown
+        self.paths = paths
+        places = Dictionary(paths.enumerated().map { (URL(fileURLWithPath: $0.element).standardized.path, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func place(of url: URL) -> Int? { places[URL(fileURLWithPath: url.path).standardized.path] }
 }
 
 extension PlayerModel {
@@ -249,6 +328,7 @@ extension PlayerModel {
         next.repeatMode = old.repeatMode
         if old.isShuffled { next.setShuffle(true) }
         playlist = next
+        if given != nil { sayWhatAFolderLeftOut(next.items) }
         listPanel.selection = listPanel.selection.intersection(Set(next.items))
         if queue { onceTheDriveAnswers { [weak self] in self?.queueFollowingFiles(of: url) } }
         if walksFolder(of: url, in: next) { onceTheDriveAnswers { [weak self] in self?.loadFolderWalk(of: url) } }   // Previous / Next still step through the folder, without listing it (PlayerModel+FolderWalk.swift)
@@ -277,6 +357,11 @@ extension PlayerModel {
         next.repeatMode = playlist.repeatMode
         if playlist.isShuffled { next.setShuffle(true) }
         playlist = next
+    }
+
+    func sayWhatAFolderLeftOut(_ files: [URL]) {
+        guard let cut = PlaylistImport.leftOutOfFolders.take(for: files) else { return }
+        flash(symbol: "exclamationmark.triangle", text: PlaylistImport.sentence(cut), duration: 5)
     }
 
     // MARK: - Editing from the panel
@@ -331,6 +416,7 @@ extension PlayerModel {
             listPanel.selection = Set(media)
             return
         }
+        sayWhatAFolderLeftOut(media)
         let added = playlist.insert(media, at: position ?? playlist.count)
         if !added.isEmpty { playlist.isExplicit = true }
         listPanel.selection = Set(added)
@@ -412,33 +498,47 @@ extension PlayerModel {
         panelRows.update(items: playlist.items, filter: listPanel.filter)
         // As long as the restored list is as it was, only the place in it changes: the entries that are away stay saved.
         if let kept = savedBeyondShown {
-            if kept.shown == playlist.items, let current = playlist.current, let data = PlaylistStore.moved(kept.saved, to: current.path) {
-                preferences.savedPlaylistData = data
+            if kept.shown == playlist.items, let current = playlist.current, let place = kept.place(of: current) {
+                keepPlaylist(kept.paths, place: place)
                 return
             }
             savedBeyondShown = nil
         }
-        if let data = PlaylistStore.encode(playlist) {
-            preferences.savedPlaylistData = data
+        if let local = PlaylistStore.local(of: playlist) {
+            keepPlaylist(local.urls.lazy.map(\.path), place: local.place)
         } else if playlist.items.isEmpty {
             preferences.savedPlaylistData = nil
         }
     }
 
+    /// Writes the short form at once, and the long one only when the one in the settings is not of this list any more.
+    private func keepPlaylist<C: RandomAccessCollection>(_ paths: C, place: Int) where C.Element == String, C.Index == Int {
+        guard let short = PlaylistStore.encode(paths, place: place) else { return }
+        preferences.savedPlaylistData = short
+        guard paths.count > PlaylistImport.maxSavedItems else { preferences.savedPlaylistLongData = nil; return }
+        let needed = PlaylistStore.window(count: paths.count, place: place, limit: PlaylistImport.maxSavedItems, lead: PlaylistStore.shortLead)
+        if let written = longListWritten, written.items == playlist.items, written.range.lowerBound <= needed.lowerBound,
+           written.range.upperBound >= needed.upperBound, preferences.savedPlaylistLongData == written.data { return }
+        let long = PlaylistStore.encodeLong(paths, place: place)
+        preferences.savedPlaylistLongData = long?.data
+        longListWritten = long.map { (playlist.items, $0.range, $0.data) }
+    }
+
     func applyRestored(_ restored: Playlist?) {
         guard let restored, playlist.items.isEmpty, status == .empty else { return }
         // Entries on a drive that is not connected are not in `restored`; a start without it must not take them out of the saved list.
-        let saved = preferences.savedPlaylistData
+        let saved = preferences.savedPlaylist
         playlist = restored
-        preferences.savedPlaylistData = saved
-        savedBeyondShown = saved.map { (restored.items, $0) }
+        preferences.savedPlaylist = saved
+        savedBeyondShown = saved.short.flatMap { PlaylistStore.whole($0, long: saved.long) }.map { RestoredList(shown: restored.items, paths: $0.paths) }
     }
 
     /// At launch: the list of last time, minus files that are gone. Never over something already opened.
     func restoreSavedPlaylist() {
         guard playlist.items.isEmpty, status == .empty, let data = preferences.savedPlaylistData else { return }
+        let long = preferences.savedPlaylistLongData
         Task.detached(priority: .utility) { [model = self] in
-            let restored = PlaylistStore.decode(data)
+            let restored = PlaylistStore.decode(data, long: long)
             await model.applyRestored(restored)
         }
     }

@@ -152,12 +152,26 @@ struct PlexSearchPage: View {
     let text: String
     @State private var held: PlexSearchModel?
     @State private var waits = false
+    @State private var position = ScrollPosition()
+    @State private var isUp = false
+
+    init(desk: PlexDesk, navigation: PlexNavigation, text: String) {
+        (self.desk, self.navigation, self.text) = (desk, navigation, text)
+        // (Back from a result: the page as it was left. One the server did not answer is asked for anew.)
+        if let kept = navigation.results, kept.desk === desk, kept.error == nil, kept.text == PlexSearchModel.words(text) { _held = State(initialValue: kept) }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 if let model = held { results(model).padding(28) }
             }
+            .scrollPosition($position)
+            .onAppear {
+                if let kept = held, kept.scrolled > 1 { position.scrollTo(y: kept.scrolled) }
+                isUp = true
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in if isUp, case .search = navigation.place { held?.scrolled = y } }
             .onChange(of: held?.steps) { if let chosen = held?.chosen { proxy.scrollTo(chosen) } }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -165,6 +179,7 @@ struct PlexSearchPage: View {
         .task(id: text) {
             let model = held ?? PlexFind.model(desk: desk)
             held = model
+            navigation.results = model
             PlexFind.register(model, for: navigation)
             model.type(text)
             waits = false

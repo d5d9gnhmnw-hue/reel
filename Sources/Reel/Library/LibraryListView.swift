@@ -76,7 +76,7 @@ struct LibraryListRow: View {
             model.select(item.id, extend: flags.contains(.shift), toggle: flags.contains(.command))
         }
         .draggable(item.file.url)
-        .contextMenu { LibraryContextMenu(model: model, ids: selectedOrSelf) }
+        .contextMenu { LibraryContextMenu(model: model, id: item.id) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.accessibilityLabel)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -136,9 +136,12 @@ struct LibraryListRow: View {
 /// The right-click menu of a file or of a selection, the same in the grid and the list.
 struct LibraryContextMenu: View {
     let model: LibraryModel
-    let ids: [String]
+    /// The file it was opened on. The selection is gone through when the menu opens, not for every cell that comes into view.
+    let id: String
+    private var chosen: [String] { model.selection.contains(id) ? model.flatIDs.filter { model.selection.contains($0) } : [id] }
 
     var body: some View {
+        let ids = chosen
         Button(ids.count > 1 ? "Play \(ids.count) Files" : "Play") { model.play(ids) }
         Button("Add to Playlist") { model.addToPlaylist(ids) }
         Divider()

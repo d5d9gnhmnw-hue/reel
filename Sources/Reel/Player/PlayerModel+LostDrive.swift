@@ -32,7 +32,7 @@ extension PlayerModel {
     }
 
     /// Nobody is there to hear or see it any more (the screen locked, the headphones are gone, the sleep timer ran out): the film whose drive comes back stands.
-    func keepLostFilmStanding() { if lostDrive != nil { pausedByViewer = true } }
+    func keepLostFilmStanding() { if lostDrive != nil || networkPlayback.isAwaitingServer { pausedByViewer = true } }
 
     private func askLostDrive() {
         guard let lost = lostDrive, let url, let file = openedFile, Date().timeIntervalSince(returnedAt) > Self.returnPause else { return }

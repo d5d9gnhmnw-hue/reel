@@ -171,6 +171,10 @@ final class PlexWindow: NSWindow, WantsKeysBeforeMenu, ShowsOwnStatistics {
         let isTaken = house.windows.contains { $0 !== self && $0.lists[library.id] === first }
         let made = isTaken || hasClosed ? first.companion() : first
         lists[library.id] = made
+        // (The order is the person's way through a library: the next start has it again. By kind, so that nothing of a server stays in the settings. A filter is not kept: films would seem to be missing.)
+        let key = "xelpOrder-\(library.kind)"
+        if let sort = StateIsolation.defaults.string(forKey: key).flatMap(PlexSort.init), sort != made.sort { made.arrange(sort, show: made.show) }
+        made.keepOrder = { StateIsolation.defaults.set($0.rawValue, forKey: key) }
         return made
     }
 
@@ -216,8 +220,10 @@ final class PlexWindow: NSWindow, WantsKeysBeforeMenu, ShowsOwnStatistics {
         let isSeen = isOnWall
         // (First the keys: AppKit would hand those of a hidden view to the next one, the search field.)
         if !isSeen, firstResponder === wall { makeFirstResponder(nil) }
-        if let scroll = wall.enclosingScrollView, scroll.isHidden == isSeen {
-            scroll.isHidden = !isSeen
+        // (Still seen for the moment before a film's poster flies; its keys and clicks are gone all the same.)
+        let shows = isSeen || house.showsServer && navigation.wallStays
+        if let scroll = wall.enclosingScrollView, scroll.isHidden == shows {
+            scroll.isHidden = !shows
             // (Back from a show: what was marked among its episodes is a mark of its poster too.)
             if isSeen, case .show = navigation.ahead.last { wall.catalog.check() }
         }
@@ -420,13 +426,13 @@ struct PlexRootView: View {
     private func pages(_ desk: PlexDesk, isShown: Bool) -> some View {
         ZStack {
             if let library = navigation.library.flatMap({ id in house.libraries.first { $0.id == id } }) {
-                wall(desk, library, isSeen: isShown && navigation.isOnWall)
+                wall(desk, library, isSeen: isShown && navigation.isOnWall, stays: isShown && navigation.wallStays)
             }
             if !navigation.isOnWall || house.libraries.allSatisfy({ .library($0.id) != navigation.place }) { page(desk).id(pageID) }
         }
     }
 
-    private func wall(_ desk: PlexDesk, _ library: PlexLibrary, isSeen: Bool) -> some View {
+    private func wall(_ desk: PlexDesk, _ library: PlexLibrary, isSeen: Bool, stays: Bool) -> some View {
         let catalog = catalog(desk, library)
         return PlexWall(desk: desk, catalog: catalog, search: navigation.wallSearch, look: look, menu: menu, open: open)
             // Never seen, and the server does not give it: why, with the way on. (The notice beneath may say it already; then no second button.)
@@ -442,10 +448,10 @@ struct PlexRootView: View {
                 if PlexPage.search.isOffered, house.notice == nil { PlexSearchMore(desk: desk, navigation: navigation, library: library) }
             }
             .task { if catalog.version == 0 { catalog.arrange(catalog.sort, show: catalog.show) } }
-            .opacity(isSeen ? 1 : 0)
+            .opacity(isSeen || stays ? 1 : 0)
             .allowsHitTesting(isSeen)
             // (After this update, when the wall and the page are where they belong.)
-            .onChange(of: isSeen, initial: true) { DispatchQueue.main.async(execute: wallMoved) }
+            .onChange(of: [isSeen, stays], initial: true) { DispatchQueue.main.async(execute: wallMoved) }
             .id(ObjectIdentifier(catalog))
     }
 

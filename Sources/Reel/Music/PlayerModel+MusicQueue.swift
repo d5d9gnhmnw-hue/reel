@@ -18,6 +18,8 @@ final class GaplessSlot {
     var preparing: URL?
     /// Bumped whenever the preparation is dropped, so a late probe result knows it is stale.
     var token = 0
+    /// Stops the measurement of the next song's level when the preparation is dropped.
+    var levelInterrupt: IOInterruptToken?
     /// When the prepared engine was told to start, on the host clock.
     var scheduledHost: CMTime?
     /// Set while `open` is taking the prepared track over; `startEngine` then adopts its engine.
@@ -57,6 +59,13 @@ extension PlayerModel {
     nonisolated static let gaplessPrepareLead = 10.0
     /// How long before the start moment the host-clock start is handed to the engine.
     nonisolated static let gaplessScheduleLead = 1.5
+    /// How long the next song's level may be waited for, and how long before the end it has to be open whatever the level.
+    nonisolated static let levelWait = 3.0
+    nonisolated static let levelMargin = 4.0
+    /// Tests only: seconds that opening the next song takes on a slow drive.
+    nonisolated(unsafe) static var slowOpenForTests = 0.0
+    /// How long before the start moment the system player is told to start at any speed but 1x.
+    nonisolated static let gaplessSpeedLead = 0.05
     /// Prediction error that cancels a scheduled start (a seek, a pause, a speed change moved the end).
     nonisolated static let gaplessTolerance = 0.15
 
@@ -159,11 +168,27 @@ extension PlayerModel {
         let start = CMTime(seconds: startSeconds, preferredTimescale: 1_000_000_000)
         slot.scheduledHost = start
         if xf > 0 { prepared.engine.volume = 0 }
-        prepared.engine.startPlaying(atHostTime: start)
+        startPrepared(prepared, at: start)
         if xf > 0 {
             let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.beginCrossfade() } }
             slot.fadeStart = work
             DispatchQueue.main.asyncAfter(deadline: .now() + max(0, remaining - xf), execute: work)
+        }
+    }
+
+    /// At any speed but 1x the system player starts (1 - 1/speed) of the lead too early (measured: 450 ms at 1.5x with a lead of 1.4 s,
+    /// 0 to 4 ms with 0.05 s), so it is told only then. A main thread that was busy makes the start late by that much, never one in the past:
+    /// that would cut off the song's beginning.
+    private func startPrepared(_ prepared: GaplessSlot.Prepared, at start: CMTime) {
+        let lead = start.seconds - CMClockGetTime(CMClockGetHostTimeClock()).seconds - Self.gaplessSpeedLead
+        guard prepared.kind == .native, abs(prepared.engine.rate - 1) > 0.001, lead > 0 else { prepared.engine.startPlaying(atHostTime: start); return }
+        let slot = music.gapless
+        DispatchQueue.main.asyncAfter(deadline: .now() + lead) {
+            MainActor.assumeIsolated {
+                guard slot.scheduledHost == start, slot.prepared?.engine === prepared.engine else { return }
+                let now = CMClockGetTime(CMClockGetHostTimeClock())
+                prepared.engine.startPlaying(atHostTime: CMTimeMaximum(start, now + CMTime(seconds: 0.02, preferredTimescale: 1000)))
+            }
         }
     }
 
@@ -174,8 +199,21 @@ extension PlayerModel {
         let token = slot.token
         let interrupt = IOInterruptToken()
         let model = self
+        // Normalize Volume: the next song gets its level before its first sound. A level that must be measured is waited for only as
+        // long as this song has time to spare; the next one starts on time either way.
+        let leveling = audioStage.levelQuestion(for: next)
+        let spare = (engine.map { max(0, $0.duration - $0.currentTime) / Double(max(0.1, $0.rate)) } ?? 0) - crossfadeSeconds - Self.levelMargin
+        let latest = Date().addingTimeInterval(spare)   // a moment, not a length: a slow drive uses this time up while it opens the song
+        let levelInterrupt = IOInterruptToken()
+        slot.levelInterrupt = levelInterrupt
+        let slow = Self.slowOpenForTests
         Task.detached(priority: .userInitiated) {
             let result = Result { let o = try MediaProbe.open(next, interrupt: interrupt); o.demuxer.joinTimeline(); return o }
+            if slow > 0 { try? await Task.sleep(for: .seconds(slow)) }
+            var level: AudioStageCoordinator.Level?
+            if let leveling, let info = (try? result.get())?.info, info.isAudioOnly {
+                level = await leveling.answer(for: info, within: min(Self.levelWait, latest.timeIntervalSinceNow), interrupt: levelInterrupt)
+            }
             await MainActor.run {
                                 let slot = model.music.gapless
                 guard slot.token == token, slot.preparing == next else { return }
@@ -188,10 +226,11 @@ extension PlayerModel {
                     : NativeEngine(url: next, info: opened.info, alwaysNative: model.preferences.engineMode == .native)
                 engine.volume = Float(model.volume * model.sleepFade)
                 engine.isMuted = model.isMuted
-                engine.rate = model.rate
+                engine.rate = model.speedForNextSong(next, info: opened.info)
                 (engine as? HybridEngine)?.downmixMode = model.gaplessDownmix(for: next)   // before Night Mode: Night Downmix turns it on
                 engine.setAudioEnhancement(night: model.preferences.nightMode, dialogue: model.preferences.dialogueBoost)
                 model.audioStage.carry(to: engine)
+                if let level { model.audioStage.know(level, in: engine) }
                 if let hybrid = engine as? HybridEngine { hybrid.audioDelay = model.gaplessAudioDelay(for: next) }
                 if let native = engine as? NativeEngine, let playing = model.engine as? NativeEngine { native.carryOutputRoute(from: playing) }
                 engine.load()
@@ -209,6 +248,17 @@ extension PlayerModel {
         if engine.duration - engine.currentTime > 0.25 { cancelPreparedSchedule() }
     }
 
+    /// The volume and the speed chosen in the last seconds of a song are the next one's from its first moment.
+    func passOnToPreparedSong() {
+        let slot = music.gapless
+        guard let next = slot.prepared else { return }
+        let speed = speedForNextSong(next.url, info: next.info)
+        // A start that is already ordered was worked out for the old speed, and an engine told to run changes its speed by starting.
+        if next.engine.rate != speed { cancelPreparedSchedule(); next.engine.rate = speed }
+        // (One that is about to fade in starts at nothing; the fade follows the volume.)
+        if slot.scheduledHost == nil || crossfadeSeconds == 0 { next.engine.volume = Float(volume * sleepFade) }
+    }
+
     /// Stops a scheduled start (the prepared engine waits again).
     func cancelPreparedSchedule() {
         let slot = music.gapless
@@ -223,6 +273,8 @@ extension PlayerModel {
     func cancelPreparedTrack() {
         let slot = music.gapless
         slot.token += 1
+        slot.levelInterrupt?.cancel()
+        slot.levelInterrupt = nil
         slot.preparing = nil
         slot.fadeStart?.cancel()
         slot.fadeStart = nil

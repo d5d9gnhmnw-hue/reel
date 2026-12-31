@@ -72,6 +72,8 @@ final class PlexProvider: SourceItemProvider, @unchecked Sendable {
     @MainActor var watch: (hold: @MainActor () -> Void, release: @MainActor () -> Void) = ({ PlexHouse.shared.holdWatch() }, { PlexHouse.shared.releaseWatch() })
     /// A title of this server was closed or seen to its end, and the server knows it (or does not answer): what the pages show of it is old.
     @MainActor var wasPlayed: @MainActor (PlexServerKey) -> Void = { PlexHouse.shared.played(on: $0) }
+    /// Which title it was: its mark is another one now.
+    @MainActor var wasPlayedTitle: @MainActor (PlexItemID, Bool, PlexServerKey) -> Void = { PlexHouse.shared.renew($0, isEpisode: $1, on: $2) }
     /// What went wrong with a title may concern the whole window.
     @MainActor var wentWrong: @MainActor (PlexError, PlexServerKey) -> Void = { PlexHouse.shared.playerFailed($0, on: $1) }
 

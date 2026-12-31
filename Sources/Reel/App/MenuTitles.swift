@@ -4,6 +4,12 @@ import Foundation
 /// The titles of menu items whose wording changes with the state (Play / Pause, Show / Hide …), kept in one place so the menu bar and the
 /// Keyboard Shortcuts window (which lists every shortcut by a name that never flips) cannot drift apart.
 enum MenuTitles {
+    /// The key that chose the command is still held and sends itself again: what switches between two states does so once a press.
+    @MainActor static var isHeldKey: Bool {
+        guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }   // (isARepeat raises an exception for other events)
+        return event.isARepeat
+    }
+
     /// Pairs of titles that are one command in two states: (shown while it is off, shown while it is on), and the name the shortcut list uses.
     struct Flip {
         let off: String

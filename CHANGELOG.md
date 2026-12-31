@@ -2,6 +2,41 @@
 
 ## Unreleased
 
+## 2.0.7 — 2026-12-30
+
+- Fixed: After a few steps back from the end of a film, Play goes on from the picture you see instead of starting the film over.
+- Fixed: A film you stopped with Previous Frame or Next Frame no longer plays by itself when its server or drive comes back.
+- Fixed: Holding the Space bar a little too long pauses once, instead of pausing and playing in turn. The same goes for the keys of Mute, Mini Video Player and Full Screen.
+- Changed: A film from a server keeps what came last in memory, so another sound track, subtitles on or off and 10 seconds back are usually there in about a second or less instead of after a long wait.
+- Changed: With the Normal network cache, a film from a server is now read about 12 seconds ahead (2 before), so a short gap in the network goes unseen.
+- Changed: While a film from a server plays, Reel uses more memory: about 50 MB more for a 1080p film, about 130 MB more for a usual 4K film, and up to about 400 MB more for a very large one, such as a copy of a 4K disc.
+- Fixed: When a server was away for longer than Reel kept trying, the film stayed stopped. It now goes on by itself when the server is back within 10 minutes, and waits paused if that took more than a minute.
+- Fixed: Moving, renaming or deleting many files at once while the Library is open no longer makes Reel stop answering.
+- Fixed: A file whose details were edited for several files at once in the Library keeps its place and its watched mark when it is renamed or moved later.
+- Changed: The Library remembers what was watched for 20,000 files instead of 5,000, so the oldest watched marks no longer go so soon.
+- Changed: Scrolling a large Library stays smooth when everything is selected, and Edit Details opens at once for a film with hundreds of chapters.
+- Fixed: In Edit Details, a long message no longer pushes the buttons out of the window.
+- Fixed: In Xelp Streaming the wall of films no longer goes dark for a moment before the poster flies to the film's page.
+- Fixed: Going back to Watch puts you where you were on the page, not at the top.
+- Fixed: A library's wall keeps its place and selection when you look at another page from the sidebar and come back.
+- Fixed: Search results are where you left them when you come back from a result.
+- Fixed: Posters that stayed gray after the server was away now load by themselves when it answers again.
+- Fixed: A film you just started in Reel appears under In Progress, and a show under In Progress once you have finished one of its episodes.
+- Fixed: Typing a title that begins with a number or a symbol now selects the right film on the wall.
+- Fixed: After you mark a title and it leaves a filtered wall, the arrow keys go on from where it was.
+- Changed: Reel remembers how you sorted your films and your shows.
+- Changed: A film or show page says the rest appears when your server answers if the server stays silent for a few seconds.
+- Fixed: The radio page and the Mini Player now follow the song a station announces, not only the first one.
+- Fixed: Ogg and Opus stations now show the title of the song that is playing.
+- Changed: A long playlist now comes back after a restart with up to 5,000 entries, at the song you were on.
+- Fixed: Pausing in the last moment of a song no longer lets the next song start by itself.
+- Fixed: With Normalize Volume on, the next song has its level from the first sound when Reel knows it or can measure it in time.
+- Changed: A folder now adds up to 30,000 files (it was 1,000), and Reel says how many were left out beyond that.
+- Fixed: After an audiobook, music and films play again at the speed you had before the book.
+- Fixed: At speeds other than 1x, the next song no longer starts too early or too late.
+- Fixed: Volume, speed or sleep fade changes made just before a song ends now apply to the next song too.
+- Fixed: In a small window the song title is no longer cut off.
+
 ## 2.0.6 — 2026-12-30
 
 - Fixed: Zoom in a window that plays music no longer quits Reel, and the window can be resized by its edges again.

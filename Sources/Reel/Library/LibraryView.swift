@@ -362,7 +362,7 @@ struct LibraryCell: View {
             model.select(item.id, extend: flags.contains(.shift), toggle: flags.contains(.command))
         }
         .draggable(item.file.url)
-        .contextMenu { LibraryContextMenu(model: model, ids: selectedOrSelf) }
+        .contextMenu { LibraryContextMenu(model: model, id: item.id) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(item.accessibilityLabel)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)

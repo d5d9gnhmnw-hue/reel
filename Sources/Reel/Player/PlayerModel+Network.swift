@@ -1,4 +1,5 @@
 import AppKit
+import CFFmpeg
 import Foundation
 
 /// One window's network playback bookkeeping (PlayerModel+Network.swift): the retry schedule, the stall watcher, the title observer.
@@ -13,6 +14,16 @@ struct NetworkPlayback {
     var stalled = false
     /// Reconnects already announced (FFmpeg resumes some drops inside a read, with no failure to react to).
     var announcedReconnects = 0
+    /// The card stands and the film's server is asked now and then whether it is back.
+    var isAwaitingServer = false
+    /// The card as it came, for a title of a source: what the questions turn up does not change it.
+    var waitingCard: SourceCard?
+    /// The server answered and said no: its words, in place of the card's.
+    var serverSaidNo: String?
+    /// Everything that card may come to say: it takes the room for the longest from the start, so that its buttons stay where they are.
+    var cardMayAlsoSay: [String] = []
+    /// How often it went on by itself because its server was back, since it last played for a while.
+    var returns = 0
     /// Set while a retry is the reason the stream is opening, so the open does not start the count again.
     var isRetrying = false
     /// A try is scheduled and has not opened yet.
@@ -110,6 +121,7 @@ extension PlayerModel {
     func networkWillOpen(_ url: URL) {
         let retrying = networkPlayback.isRetrying
         networkPlayback.isRetrying = false
+        forgetLostServer()
         networkPlayback.isAwaitingRetry = false
         // A file the viewer opens starts with a clean slate; a retry keeps a pause.
         if !retrying { pausedByViewer = false }
@@ -119,6 +131,7 @@ extension PlayerModel {
         networkPlayback.token += 1
         if !retrying {
             networkPlayback.attempts = 0
+            networkPlayback.returns = 0
             networkPlayback.resumeAt = nil
             networkPlayback.hasPlayed = false
             networkPlayback.isBroadcast = false
@@ -145,6 +158,7 @@ extension PlayerModel {
     }
 
     func networkShutdown() {
+        forgetLostServer()
         networkPlayback.isAwaitingRetry = false
         networkPlayback.retryTask?.cancel()
         networkPlayback.token += 1
@@ -255,7 +269,7 @@ extension PlayerModel {
             let answer = await Task.detached(priority: .userInitiated) { () -> Result<(demuxer: Demuxer, info: MediaInfo)?, Error> in
                 if let source { do { try await source.prepare(url, again: true, interrupt: interrupt) } catch { return .failure(error) } }
                 return Result {
-                    let opened = try MediaProbe.open(url, interrupt: interrupt, shift: shift)
+                    let opened = try MediaProbe.open(url, interrupt: interrupt, shift: shift, keeps: true)
                     if interrupt.isCancelled { throw FFmpegError(NetworkError.exit, "Called off") }   // nobody wants it: closed here, not on the main thread
                     if hadNoLength, opened.info.duration > 0 { return nil }   // it has an end now
                     opened.demuxer.joinTimeline()
@@ -331,6 +345,7 @@ extension PlayerModel {
         guard address == url, let place = networkPlayback.resumeAt, !networkPlayback.isBroadcast else { return false }
         _ = newOpenRequest()   // an older request that is still being read is no longer wanted
         networkPlayback.attempts = 0
+        networkPlayback.returns = 0
         goOnWithFilm(at: place, autoplay: autoplay)
         return true
     }
@@ -370,6 +385,7 @@ extension PlayerModel {
             let what = networkPlayback.hasPlayed ? "The connection was lost and \(tries) tries to reconnect did not work." : "The server did not answer, and \(tries) more tries did not work."
             // Not on to the next entry of a list: it is on the same server, or behind the same connection, and a later one would start when that is back.
             failLoad("\(what) \(Self.shortReason(reason))")
+            waitForLostServer(url)
             return true
         }
         networkPlayback.attempts = attempt
@@ -393,9 +409,118 @@ extension PlayerModel {
         return true
     }
 
+    // MARK: A server that is back
+
+    /// How long the server of a film that broke off is asked for, and how long between two questions. (Changed in tests.)
+    static var serverReturnsWithin: TimeInterval = 600
+    static var serverQuestionPause: TimeInterval = 10
+    /// It goes on by itself this many times without having played for a while in between: a server that answers but breaks off at the same place each time
+    /// (a bad spot on its disk) does not begin again and again, and the card stays to be read.
+    static var mostReturns = 3   // (changed in tests)
+    /// What a card says first when the server answers and says no.
+    nonisolated static let serverAnswersAgain = "The server answers again."
+
+    private enum ServerAnswer: Sendable { case away, back, no(String) }
+
+    /// The card stands, and the film had been playing: its server is asked now and then (it was started anew, or the router was), and then the film goes
+    /// on where it was, as it does when a drive comes back. Try Again, another film and closing the window end the asking (`forgetLostServer`).
+    private func waitForLostServer(_ url: URL) {
+        guard case .failed(let message) = status, networkPlayback.hasPlayed, !networkPlayback.isBroadcast, networkPlayback.resumeAt != nil,
+              networkPlayback.returns < Self.mostReturns,
+              url.isSourceItem || ["http", "https"].contains(NetworkSource.scheme(of: url)) else { return }
+        let refusals = url.isSourceItem
+            ? [PlexError.signInExpired.sentence, PlexError.gone.sentence, PlexError.refused(code: 403, serverSays: nil).sentence]
+            : [NetworkError.unauthorized, NetworkError.forbidden, NetworkError.notFound].compactMap { Self.refusedWords($0) }
+        networkPlayback.waitingCard = sourceCard(for: message)
+        networkPlayback.cardMayAlsoSay = [networkPlayback.waitingCard?.text ?? message] + refusals
+        networkPlayback.isAwaitingServer = true
+        let since = Date(), token = networkPlayback.token, source = sourceProvider
+        networkPlayback.retryTask?.cancel()
+        networkPlayback.retryTask = Task { [weak self] in
+            while Date().timeIntervalSince(since) < Self.serverReturnsWithin {
+                try? await Task.sleep(for: .seconds(Self.serverQuestionPause))
+                guard !Task.isCancelled, self?.stillWaits(for: url, token) == true else { return }
+                let interrupt = IOInterruptToken()
+                let answer = await withTaskCancellationHandler { await Self.askServer(url, source: source, interrupt: interrupt) } onCancel: { interrupt.cancel() }
+                guard !Task.isCancelled, let self, self.stillWaits(for: url, token) else { return }
+                switch answer {
+                case .away: continue
+                case .no(let words):
+                    self.networkPlayback.isAwaitingServer = false
+                    self.networkPlayback.waitingCard = nil
+                    self.networkPlayback.serverSaidNo = words
+                    self.failLoad(words)
+                    return
+                case .back:
+                    // As for a drive that is back: it plays on by itself only a short while after its card came.
+                    let plays = !self.pausedByViewer && Date().timeIntervalSince(since) < Self.returnPlaysWithin
+                    // (It counts as a try: an opening that fails all the same is followed by the next one, and then by this card again.)
+                    self.networkPlayback.attempts = 1
+                    self.networkPlayback.returns += 1
+                    self.goOnWithFilm(at: self.networkPlayback.resumeAt, autoplay: plays)
+                    if !plays { self.pausedByViewer = true }
+                    return
+                }
+            }
+            self?.networkPlayback.isAwaitingServer = false
+        }
+    }
+
+    private func stillWaits(for url: URL, _ token: Int) -> Bool {
+        guard case .failed = status else { return false }
+        return NetworkSettings.shared.reconnectAutomatically && networkPlayback.isAwaitingServer && networkPlayback.token == token && self.url == url
+    }
+
+    private func forgetLostServer() {
+        if networkPlayback.isAwaitingServer { networkPlayback.retryTask?.cancel() }
+        networkPlayback.isAwaitingServer = false
+        networkPlayback.waitingCard = nil
+        networkPlayback.serverSaidNo = nil
+        networkPlayback.cardMayAlsoSay = []
+    }
+
+    private nonisolated static func refusedWords(_ code: Int32) -> String? { NetworkError.plain(code: code).map { "\(serverAnswersAgain) \($0)" } }
+
+    /// One small question. For a title its source prepares it, as before every try; for a web address one byte of the file is asked for, with the same
+    /// settings as when it is opened.
+    private nonisolated static func askServer(_ url: URL, source: (any SourceItemProvider)?, interrupt: IOInterruptToken) async -> ServerAnswer {
+        if let source {
+            do {
+                try await source.prepare(url, again: true, interrupt: interrupt)
+                return .back
+            } catch {
+                guard let error = error as? PlexError else { return .away }
+                switch error {
+                case .gone, .notSignedIn, .signInExpired, .certificateRefused, .certificateIncomplete, .encryptionUnavailable, .ended: return .no(error.sentence)
+                // (A server's own trouble, 500 and on, is no answer about the film.)
+                case .refused(let code, _): return (500..<600).contains(code) ? .away : .no(error.sentence)
+                default: return .away
+                }
+            }
+        }
+        return await Task.detached(priority: .utility) { () -> ServerAnswer in
+            guard case .allowed(let entry) = NetworkSource.decisionToOpen(url), entry.id == "web" else { return .away }
+            var options: OpaquePointer?
+            NetworkOptions.apply(to: &options, url: url, entry: entry)
+            defer { av_dict_free(&options) }
+            for (name, value) in [("reconnect", "0"), ("reconnect_streamed", "0"), ("multiple_requests", "0"), ("end_offset", "1"), ("rw_timeout", "8000000"), ("timeout", "8000000")] {
+                av_dict_set(&options, name, value, 0)
+            }
+            var callback = AVIOInterruptCB(callback: reel_interrupt_callback, opaque: UnsafeMutableRawPointer(interrupt.flag))
+            var io: UnsafeMutablePointer<AVIOContext>?
+            let result = withExtendedLifetime(interrupt) { avio_open2(&io, NetworkSource.address(for: url), AVIO_FLAG_READ, &callback, &options) }
+            if result >= 0 { avio_closep(&io); return .back }
+            guard [NetworkError.unauthorized, NetworkError.forbidden, NetworkError.notFound].contains(result), let words = refusedWords(result) else { return .away }
+            return .no(words)
+        }.value
+    }
+
     /// A stream that played for a while before dropping starts a fresh count.
     private func startCountAnew() {
-        if let since = networkPlayback.readySince, Date().timeIntervalSince(since) > 30 { networkPlayback.attempts = 0 }
+        if let since = networkPlayback.readySince, Date().timeIntervalSince(since) > 30 {
+            networkPlayback.attempts = 0
+            networkPlayback.returns = 0
+        }
     }
 
     private func saveRetryPosition(_ position: Double?, url: URL) {
@@ -437,6 +562,7 @@ extension PlayerModel {
         networkPlayback.titleObserver = NotificationCenter.default.addObserver(forName: .reelNetworkTitleChanged, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
                 guard let self, let session = note.object as? NetworkSession, session === self.networkSession else { return }
+                self.stationTitles += 1   // the server sends a notice only for a title that differs
                 self.windowController?.updateTitle()
                 NowPlayingController.shared.update(for: self)
             }

@@ -141,10 +141,11 @@ final class HuntK6NetworkTests: XCTestCase {
         K6.spin(8) { model.currentTime > 40.5 }
         s.answers(.silent)
         let pulse = K6.Pulse()
-        model.seek(to: 3)
+        // Back to a place that was never read (the start and what was read ahead of it are in memory, and so is what came after 40).
+        model.seek(to: 25)
         K6.spin(7) { model.hud?.text == "Waiting for the stream…" }
         XCTAssertEqual(model.hud?.text, "Waiting for the stream…")
-        XCTAssertEqual(model.currentTime, 3, accuracy: 0.01)
+        XCTAssertEqual(model.currentTime, 25, accuracy: 0.01)
         XCTAssertTrue(model.isPlaying)
         XCTAssertLessThan(pulse.stop(), K6.held)
     }

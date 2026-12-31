@@ -34,6 +34,11 @@ final class PlexCatalog {
     /// What a wall said last that it shows.
     @ObservationIgnored private var inView = 0..<0
 
+    /// Where the wall stood when the person went to another page, for the way back.
+    @ObservationIgnored var left: PlexWallPlace?
+    /// The person chose another order (from the menu).
+    @ObservationIgnored var keepOrder: (PlexSort) -> Void = { _ in }
+
     init(store: any PlexTitleStoring) { self.store = store }
 
     deinit { listener?.cancel() }
@@ -106,6 +111,12 @@ final class PlexCatalog {
         Task { [store] in await store.set(watched, place: place, of: items) }
     }
 
+    /// This title was just played here: its mark is asked for, also when the wall does not show it (In Progress).
+    func renew(_ item: PlexItemID) {
+        guard let live = store as? any PlexLiveStore else { return }
+        Task { await live.renew([item]) }
+    }
+
     /// Everything is asked for again.
     func loadAgain() {
         reported = []
@@ -160,4 +171,16 @@ final class PlexCatalog {
             return key.isEmpty ? nil : arrangement.keys.indices.filter { arrangement.keys[$0].contains(key) }
         }.value
     }
+}
+
+/// What a wall kept when it was taken away.
+struct PlexWallPlace {
+    struct Held { let id: PlexItemID, fromTop: CGFloat }
+    /// Each window has its own place; the list of the first window is used again by the next one.
+    let window: ObjectIdentifier
+    let sort: PlexSort, show: PlexShow, quality: PlexQuality?
+    /// The titles in view, the first first.
+    let held: [Held]
+    let atTop: Bool
+    let selection: PlexWallSelection
 }

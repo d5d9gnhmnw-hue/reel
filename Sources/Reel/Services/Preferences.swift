@@ -105,7 +105,19 @@ final class Preferences {
     /// The last several-file playlist as plain paths (see PlaylistStore); not observed by views.
     var savedPlaylistData: Data? {
         get { defaults.data(forKey: "savedPlaylist") }
-        set { if let newValue { defaults.set(newValue, forKey: "savedPlaylist") } else { defaults.removeObject(forKey: "savedPlaylist") } }
+        set {
+            if let newValue { defaults.set(newValue, forKey: "savedPlaylist") } else { defaults.removeObject(forKey: "savedPlaylist"); savedPlaylistLongData = nil }
+        }
+    }
+    /// A list of more than 500 entries, compressed (see PlaylistStore).
+    var savedPlaylistLongData: Data? {
+        get { defaults.data(forKey: "savedPlaylistLong") }
+        set { if let newValue { defaults.set(newValue, forKey: "savedPlaylistLong") } else { defaults.removeObject(forKey: "savedPlaylistLong") } }
+    }
+    /// Both, to be put back as they were.
+    var savedPlaylist: (short: Data?, long: Data?) {
+        get { (savedPlaylistData, savedPlaylistLongData) }
+        set { savedPlaylistData = newValue.short; savedPlaylistLongData = newValue.long }
     }
     var resumePlayback: Bool { didSet { defaults.set(resumePlayback, forKey: "resumePlayback") } }
     /// Opening a whole DVD shows its menu (when it has one) instead of playing the main title.
@@ -308,6 +320,16 @@ final class Preferences {
     private func keepFileFacts(for key: String) {
         var facts = fileFacts
         if let file = openedFiles[key] { facts[key] = file }
+        setFileFacts(facts)
+    }
+
+    /// Edit Details put a new file in the place of the one at `url`: what is kept for it stays, and says which file it is now.
+    func fileWasRewritten(_ file: FileIdentity, at url: URL) {
+        let key = NetworkSource.storageKey(url)
+        if openedFiles[key] != nil { openedFiles[key] = file }
+        var facts = fileFacts
+        guard facts[key] != nil else { return }
+        facts[key] = file
         setFileFacts(facts)
     }
 

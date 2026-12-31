@@ -162,7 +162,7 @@ struct PlexArrangeChoices: View {
     var body: some View {
         Section(header: Text("Sort By").hdrControl()) {
             ForEach(PlexSort.allCases, id: \.self) { sort in
-                Toggle(sort.words, isOn: Binding(get: { catalog.sort == sort }, set: { _ in catalog.arrange(sort, show: catalog.show) }))   // HDR-exempt: a menu item
+                Toggle(sort.words, isOn: Binding(get: { catalog.sort == sort }, set: { _ in catalog.arrange(sort, show: catalog.show); catalog.keepOrder(sort) }))   // HDR-exempt: a menu item
             }
         }
         Section(header: Text("Show").hdrControl()) {

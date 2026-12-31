@@ -16,6 +16,16 @@ def answer(app, request, door, connection):
     if what == "requests":
         last = query.get("last", "50")
         return Reply.json({"requests": app.counts.recent(int(last) if last.isdigit() else 50)})
+    if what == "link":
+        app.link.set(query.get("bits"), query.get("rtt"), query.get("hole"))
+        return Reply.json(state(app))
+    if what == "parts":  # every file request: what it asked for, what it got, when
+        now = __import__("time").monotonic()
+        with app.counts.lock:
+            return Reply.json({"now": now, "parts": [
+                {"path": r["path"], "range": next((v for k, v in r["headers"].items() if k.lower() == "range"), ""), "sent": r.get("sent", 0),
+                 "ago": now - r.get("began", now), "took": r.get("ended", now) - r.get("began", now), "client": r.get("client", 0), "kind": r["kind"]}
+                for r in app.counts.requests if r["role"] == "server"]})
     if what == "reset":
         app.counts.reset()
         app.faults.clear()
@@ -26,6 +36,26 @@ def answer(app, request, door, connection):
             for number, pin in app.pins.items():
                 if query.get("id") in (None, str(number)):
                     pin["claimed"] = True
+        return Reply.json(state(app))
+    if what == "remove":  # XP206: a title is taken off the server
+        app.world.gone.add(query["key"])
+        app.query.forget()
+        app.arrivals[query.get("kind", "movie")] += 1
+        return Reply.json(state(app))
+    if what == "change":  # XP206: fields of a film or a show, for names and years no invented one has
+        found = app.world.find(query.pop("key"))
+        fields = {k: int(v) if v.lstrip("-").isdigit() and k in ("year", "duration", "addedAt") else v for k, v in query.items()}
+        if "title" in fields:
+            from world import sort_title
+            fields.setdefault("titleSort", sort_title(fields["title"]))
+        if "noPoster" in fields:
+            fields["noPoster"] = True
+        (app.world.films if found[0] == "movie" else app.world.shows)[found[1]].update(fields)
+        app.query.forget()
+        app.arrivals[found[0]] += 1
+        return Reply.json(state(app))
+    if what == "also":  # XP206: a second server of the same account: url=, token=, machine=, name=
+        app.also = dict(query)
         return Reply.json(state(app))
     if what == "add":
         return add(app, query)

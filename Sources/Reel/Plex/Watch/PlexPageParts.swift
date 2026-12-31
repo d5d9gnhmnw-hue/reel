@@ -6,6 +6,8 @@ import SwiftUI
 extension Notification.Name {
     /// Something played from a server has ended or stopped, and the server knows it (posted by the house, `PlexHouse.played`).
     static let plexPlayed = Notification.Name("plexPlayed")
+    /// The server answers again after it did not: pictures that did not come are asked for once more.
+    static let plexBack = Notification.Name("plexBack")
     /// Something was changed by hand: the pages of the same server show it too. Object: the desk; "change": a `PlexHandChange`.
     static let plexPageMarked = Notification.Name("plexPageMarked")
 }
@@ -210,6 +212,10 @@ struct PlexArt: View {
     var ground: UInt32 = 0
     @State private var image: CGImage?
     @State private var shownFor: PlexPictureKey?
+    /// Goes up when the server is back and this picture never came.
+    @State private var again = 0
+
+    private struct Want: Equatable { let key, fallback: PlexPictureKey?, again: Int }
 
     var body: some View {
         let ready = key.flatMap(pictures.ready)
@@ -224,7 +230,8 @@ struct PlexArt: View {
             .clipped()
             .allowsHitTesting(false)
             .animation(.easeOut(duration: 0.12), value: shownFor)
-            .task(id: [key, fallback]) { await load() }
+            .task(id: Want(key: key, fallback: fallback, again: again)) { await load() }
+            .onReceive(NotificationCenter.default.publisher(for: .plexBack)) { _ in if key != nil, key.flatMap(pictures.ready) == nil, shownFor != key { again += 1 } }
     }
 
     private func load() async {

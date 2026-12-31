@@ -12,6 +12,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from link import Way
+
 LOOPBACK = "127.0.0.1"
 
 
@@ -57,7 +59,7 @@ class Reply:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
-    timeout = 120  # an idle connection kept open
+    timeout = float(os.environ.get("V206_IDLE", 120))  # an idle connection kept open
 
     def log_message(self, *arguments):
         pass
@@ -77,12 +79,23 @@ class Handler(BaseHTTPRequestHandler):
             self.send(app.control(request, self.server.door, self.connection), None)  # neither counted nor faulted
             return
         record = app.arrive(request)
+        record.update(sent=0, began=time.monotonic(), client=self.client_address[1])
+        self.record = record
         try:
+            if app.link.rtt or not app.link.open():
+                if not hasattr(self, "way"):
+                    self.way = Way(app.link)
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                self.wait(self.way.before_answer())
+                while not app.link.open():
+                    if not self.wait(0.05):
+                        raise BrokenPipeError
             self.answer(app, request, lambda: app.counts.end(record))
         except (BrokenPipeError, ConnectionResetError, ssl.SSLError, socket.timeout):
             app.counts.add("canceled")
             self.close_connection = True
         finally:
+            record["ended"] = time.monotonic()
             app.counts.end(record)
 
     def answer(self, app, request, done):
@@ -138,12 +151,23 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             return
         sent = 0
-        for piece in self.pieces(reply, limit, 16384 if bits else 1 << 18):
+        way = getattr(self, "way", None)
+        for piece in self.pieces(reply, limit, 16384 if bits or way else 1 << 18):
             # Before a piece, never after the last one: then the client owes nothing, and its next request on this connection
             # would look like "gone".
             if bits and not self.wait(len(piece) * 8 / bits):
                 raise BrokenPipeError
+            if way:
+                arrives = way.until(len(piece))
+                while not way.link.open():  # a hole: what is under way waits
+                    if not self.wait(0.05):
+                        raise BrokenPipeError
+                left = arrives - time.monotonic()
+                if left > 0 and not self.wait(left):
+                    raise BrokenPipeError
             sent += len(piece)
+            if counts:
+                self.record["sent"] += len(piece)
             if counts:
                 counts.add("bytes", len(piece))
             if sent >= limit and reply.cut is None:

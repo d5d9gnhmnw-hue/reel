@@ -24,14 +24,14 @@ class Marks:
         self.start = {}
         # Watched episodes of each show, kept up to date: a page of shows needs them all.
         self.seen = [world.episode_count(s) if watched_at_start(s) else 0 for s in range(len(world.shows))]
-        for rank, i in enumerate(STARTED):
+        for rank, i in enumerate(i for i in STARTED if i < len(world.films)):
             film = world.films[i]
             self.start[str(FILM_BASE + i)] = (film["duration"] * (rank + 2) // 12, 0, EPOCH - rank * 86400)
-        for show in range(3):
+        for show in range(min(3, len(world.shows))):
             first = world.first_episode[show]
             self._begin(show, 3, EPOCH - show * 36000)
             self.start[str(EPISODE_BASE + first + 3)] = (world.episode(first + 3)["duration"] // 3, 0, EPOCH - show * 7200 - 100)
-        for show, count in FINISHED:
+        for show, count in ((s, c) for s, c in FINISHED if s < len(world.shows)):
             self._begin(show, count or world.season_size[show], EPOCH - show * 40000)
 
     def _begin(self, show, count, when):

@@ -51,6 +51,8 @@ extension Demuxer {
     func noteNetworkRead(_ session: NetworkSession, result: Int32, packet: Packet) -> Bool {
         let reconnects = ReconnectLog.take()
         session.noteReconnects(reconnects)
+        // A server that was connected to anew may have another file by now.
+        if reconnects > 0 { reel_kept_forget(context.pointee.pb) }
         // (Pieces bring their own waits, and never start again from their beginning.)
         let giveUp = !session.isInPieces && session.govern(reconnects: reconnects, cancelled: { [interrupt] in interrupt.isCancelled })
         guard result == 0 else { return giveUp }
@@ -58,12 +60,25 @@ extension Demuxer {
         if packet.pts != REEL_AV_NOPTS_VALUE || packet.dts != REEL_AV_NOPTS_VALUE {
             pts = FFmpeg.seconds(packet.pts != REEL_AV_NOPTS_VALUE ? packet.pts : packet.dts, timeBase(packet.streamIndex)).map { $0 - startOffsetSeconds }
         }
-        session.noteRead(bytesRead: context.pointee.pb?.pointee.bytes_read ?? 0, pts: pts, payload: Int(packet.pointer.pointee.size))
+        // (With a keeper only what came from the server counts, and a packet may be one from memory.)
+        let kept = reel_kept_is(context.pointee.pb) != 0
+        session.noteRead(bytesRead: reel_kept_received(context.pointee.pb), pts: pts, payload: kept ? 0 : Int(packet.pointer.pointee.size))
         if context.pointee.event_flags & AVFMT_EVENT_FLAG_METADATA_UPDATED != 0 {
             context.pointee.event_flags &= ~AVFMT_EVENT_FLAG_METADATA_UPDATED
             session.setTitle(FFmpeg.dictionaryValue(context.pointee.metadata, "StreamTitle"))
         }
+        Self.noteSong(session, in: context, packet: packet)
         return giveUp
+    }
+
+    /// A station in Ogg says what it plays with the tags of its stream: every song begins with new ones. A file (it has a length) is left as it is.
+    static func noteSong(_ session: NetworkSession, in context: UnsafeMutablePointer<AVFormatContext>, packet: Packet) {
+        let index = packet.streamIndex
+        guard index >= 0, index < Int(context.pointee.nb_streams), let stream = context.pointee.streams[index],
+              stream.pointee.event_flags & AVSTREAM_EVENT_FLAG_METADATA_UPDATED != 0 else { return }
+        stream.pointee.event_flags &= ~AVSTREAM_EVENT_FLAG_METADATA_UPDATED
+        guard context.pointee.duration <= 0 || session.isLive, let title = FFmpeg.dictionaryValue(stream.pointee.metadata, "title") else { return }
+        session.setTitle(FFmpeg.dictionaryValue(stream.pointee.metadata, "artist").map { "\($0) - \(title)" } ?? title)
     }
 
     /// A file of known length from a server that cannot resume (no Range support): FFmpeg's in-place reconnect would

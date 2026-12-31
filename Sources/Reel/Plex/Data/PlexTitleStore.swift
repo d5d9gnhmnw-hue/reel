@@ -6,12 +6,18 @@ protocol PlexLiveStore: PlexTitleStoring {
     func check() async
     /// These are on the screen. Their marks are asked for if they may be old: titles from disk, and all after a `check` that found no change. Once each.
     func seen(_ items: [PlexItemID]) async
+    /// Their marks are asked for now, in view or not.
+    func renew(_ items: [PlexItemID]) async
     /// The server took a mark that was set here: what it answers from now on is believed.
     func taken(_ watched: PlexWatched, of items: [PlexItemID]) async
     /// The server did not take it: what was there before comes back.
     func takeBack(_ watched: PlexWatched, of items: [PlexItemID]) async
     /// Why the last asking failed, nil when it worked.
     func trouble() async -> PlexError?
+}
+
+extension PlexLiveStore {
+    func renew(_ items: [PlexItemID]) async {}
 }
 
 /// All titles of one library: read from disk at once, then from the server page by page (design 15.1); ordered and filtered here,
@@ -23,9 +29,10 @@ actor PlexTitleStore: PlexLiveStore {
     static let atOnce = 120
     /// A mark that the server never took is forgotten after this long, like an unsent one.
     static let marksHold = 30.0 * 86_400
-    /// Names are ordered as the Finder and Reel's Library do: "Film 2" before "Film 10".
+    /// Names are ordered as the Finder and Reel's Library do: "Film 2" before "Film 10". The one comparison of the wall's order; type-ahead uses it too.
+    static func order(_ a: String, _ b: String) -> ComparisonResult { a.localizedStandardCompare(b) }
     static func isBefore(_ a: PlexTitle, _ b: PlexTitle) -> Bool {
-        let order = a.sortTitle.localizedStandardCompare(b.sortTitle)
+        let order = order(a.sortTitle, b.sortTitle)
         return order == .orderedSame ? a.id.raw < b.id.raw : order == .orderedAscending
     }
 
@@ -434,6 +441,11 @@ actor PlexTitleStore: PlexLiveStore {
             guard disk.generation(client.server) == generation, await askForMarks(Array(left.prefix(Self.atOnce))) else { return askedAbout.subtract(left) }
             left = left.dropFirst(Self.atOnce)
         }
+    }
+
+    func renew(_ items: [PlexItemID]) async {
+        let mine = items.filter { place($0) != nil }
+        if !mine.isEmpty { _ = await askForMarks(mine) }
     }
 
     /// false: no answer.

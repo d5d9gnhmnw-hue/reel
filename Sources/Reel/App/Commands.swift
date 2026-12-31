@@ -195,7 +195,7 @@ struct ReelCommands: Commands {
                     .keyboardShortcut(.downArrow, modifiers: [])
                     .disabled(!hasMedia || !keysFree || listKeysOwned || arrowsOwned || model?.passingThrough == true)
                     .help(MenuReasons.when(!hasMedia, MenuReasons.noVideo) + MenuReasons.when(model?.passingThrough == true, PlayerModel.passThroughReason))
-                Toggle("Mute", isOn: Binding(get: { model?.isMuted ?? false }, set: { _ in model?.toggleMute() }))
+                Toggle("Mute", isOn: Binding(get: { model?.isMuted ?? false }, set: { _ in if !MenuTitles.isHeldKey { model?.toggleMute() } }))
                     .keyboardShortcut("m", modifiers: [])
                     .disabled(!hasMedia || !keysFree)
                     .help(MenuReasons.when(!hasMedia, MenuReasons.noVideo))
@@ -275,7 +275,7 @@ struct ReelCommands: Commands {
             Group {
                 FloatOnTopMenuItem(manager: manager, keys: true)
                 // Named apart from the music window preset below ("Mini Player" in MusicViewMenuItems), which the shortcut editor already knows by that name.
-                Toggle("Mini Video Player", isOn: Binding(get: { model?.isMiniPlayer == true }, set: { _ in model?.windowController?.toggleMiniPlayer() }))
+                Toggle("Mini Video Player", isOn: Binding(get: { model?.isMiniPlayer == true }, set: { _ in if !MenuTitles.isHeldKey { model?.windowController?.toggleMiniPlayer() } }))
                     .keyboardShortcut("m", modifiers: [.command, .control])
                     .disabled(!(model?.windowController?.canToggleMini ?? false))
                     .help(MenuReasons.when(!(model?.windowController?.canToggleMini ?? false), hasMedia ? (model?.isAudioOnly == true ? MenuReasons.noMiniVideoMusic : MenuReasons.noPicture) : MenuReasons.noVideo))
@@ -306,7 +306,7 @@ struct PlayPauseMenuItem: View {
     let model: PlayerModel?
 
     var body: some View {
-        Button(MenuTitles.title(MenuTitles.playPause, isOn: model?.playIsWanted == true)) { model?.togglePlayPause() }
+        Button(MenuTitles.title(MenuTitles.playPause, isOn: model?.playIsWanted == true)) { if !MenuTitles.isHeldKey { model?.togglePlayPause() } }
             .help(MenuReasons.when(!(model?.canPlayPause ?? false), MenuReasons.noVideo))
     }
 }
@@ -461,6 +461,7 @@ struct FullScreenMenuItem: View {
     var body: some View {
         let own = keys ? PlexHouse.inFront : nil
         Button(MenuTitles.title(MenuTitles.fullScreen, isOn: own?.facts.isFullScreen ?? (model?.isFullScreen == true))) {
+            if MenuTitles.isHeldKey { return }
             if let own { own.toggleFullScreen(nil) } else { model?.windowController?.toggleFullScreen() }
         }
             .menuKey(keys, "f", [])

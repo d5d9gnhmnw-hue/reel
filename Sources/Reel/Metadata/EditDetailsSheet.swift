@@ -355,12 +355,17 @@ struct EditDetailsSheet: View {
             if (model.edits.chapters ?? []).isEmpty {
                 Text("No chapters").font(.callout).foregroundStyle(.hdrSecondary)
             }
-            ForEach(Array((model.edits.chapters ?? []).enumerated()), id: \.element.id) { index, chapter in
-                ChapterEditRow(chapter: chapter, index: index, flagged: model.unreadableTimes.contains(chapter.id), reads: { model.chapterTime(chapter.id, reads: $0) }) { updated in
-                    if let at = model.edits.chapters?.firstIndex(where: { $0.id == chapter.id }) { model.edits.chapters?[at] = updated }
-                } remove: { model.removeChapter(chapter.id) }
-            }
+            // 300 rows at once made the sheet stand for a second. (Few rows are all made: one that is made only when it is seen forgets a time that cannot be read.)
+            if (model.edits.chapters ?? []).count > 60 { LazyVStack(alignment: .leading, spacing: 6) { chapterRows } } else { chapterRows }
             if let problem = model.chapterProblem { Text(problem).font(.caption).foregroundStyle(.hdr(.red)).accessibilityLabel("Chapter problem: \(problem)") }
+        }
+    }
+
+    private var chapterRows: some View {
+        ForEach(Array((model.edits.chapters ?? []).enumerated()), id: \.element.id) { index, chapter in
+            ChapterEditRow(chapter: chapter, index: index, flagged: model.unreadableTimes.contains(chapter.id), reads: { model.chapterTime(chapter.id, reads: $0) }) { updated in
+                if let at = model.edits.chapters?.firstIndex(where: { $0.id == chapter.id }) { model.edits.chapters?[at] = updated }
+            } remove: { model.removeChapter(chapter.id) }
         }
     }
 
@@ -397,7 +402,7 @@ struct EditDetailsSheet: View {
             }
         }
         .padding()
-        .frame(height: 96, alignment: .top)
+        .frame(minHeight: 96, alignment: .top)   // (a long sentence takes its room from the fields above, never from the buttons)
     }
 }
 

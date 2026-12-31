@@ -113,8 +113,28 @@ extension PlayerModel {
 
     /// A book (M4B, genre audiobook, over two hours of sound) starts at the speed it was last listened at.
     func applyBookSpeed() {
-        guard MusicPreferences.shared.remembersBookSpeed, let url, let info, info.isAudioOnly, BookSpeed.isBook(url: url, info: info, tags: music.tags) else { return }
+        guard let url, let info else { return }
+        guard info.isAudioOnly, BookSpeed.isBook(url: url, info: info, tags: music.tags) else { return restoreSpeedFromBeforeBook() }
+        guard MusicPreferences.shared.remembersBookSpeed else { return }
+        if music.speedBeforeBook == nil { music.speedBeforeBook = music.speedAtOpen ?? rate }
         if let saved = BookSpeed.speed(for: url), saved != rate { rate = saved }
+    }
+
+    /// What comes after a book goes on at the speed from before it. A series' own speed for this file has been set already and wins;
+    /// the speed that comes back was not chosen now, so no series takes note of it.
+    private func restoreSpeedFromBeforeBook() {
+        guard let before = music.speedBeforeBook else { return }
+        music.speedBeforeBook = nil
+        if preferences.carrySeriesSpeed, seriesCarry?.rate != nil { return }
+        applyingSeriesRate = true
+        rate = before
+        applyingSeriesRate = false
+    }
+
+    /// The speed the song after the playing one starts at: the speed from before the book, when a song follows a book.
+    func speedForNextSong(_ url: URL, info: MediaInfo) -> Float {
+        guard let before = music.speedBeforeBook, !BookSpeed.isBook(url: url, info: info, tags: MusicTags(info.tags)) else { return rate }
+        return before
     }
 
     /// Called when the speed changes: remember it for a book.

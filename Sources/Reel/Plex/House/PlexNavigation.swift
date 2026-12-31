@@ -18,6 +18,13 @@ final class PlexNavigation {
     var pageTitle: String?
     /// And what stands under it ("12 of 1,204").
     var pageCount: String?
+    /// The results page as it was left, for Back. A new search takes its place.
+    @ObservationIgnored var results: PlexSearchModel?
+    /// A film was opened from the wall and its page's poster has not flown yet: the wall is still what is seen (it takes no click and no key).
+    private(set) var wallStays = false
+    @ObservationIgnored private var stays = 0
+    /// The longest the wall waits for the page. Should the poster never be laid out, the page comes all the same.
+    static var wallWaits = 0.6
 
     init(_ place: PlexPlace = .watch) {
         self.place = place
@@ -69,6 +76,8 @@ final class PlexNavigation {
         } else if !text.isEmpty {
             behind.append(place)
             ahead = []
+            results = nil
+            wallLeaves()
             place = .search(text)
         }
     }
@@ -84,6 +93,8 @@ final class PlexNavigation {
         behind = []
         ahead = []
         library = nil
+        results = nil
+        wallLeaves()
         searchText = ""
         searchBeneath = ""
         (pageTitle, pageCount) = (nil, nil)
@@ -92,6 +103,8 @@ final class PlexNavigation {
 
     /// `returning`: by Back or Forward, so the wall that is still there keeps its search.
     private func arrive(_ next: PlexPlace, returning: Bool = false) {
+        // (Said before the place changes, so that the wall is not hidden for a moment.)
+        if isOnWall, case .film = next { holdWall() } else { wallLeaves() }
         if isOnWall { searchBeneath = searchText }
         let before = library
         library = Self.wall(of: next, after: behind)
@@ -103,6 +116,19 @@ final class PlexNavigation {
         }
         (pageTitle, pageCount) = (nil, nil)
         place = next
+    }
+
+    /// The page is there (or there is none to wait for): the wall goes.
+    func wallLeaves() { if wallStays { wallStays = false } }
+
+    private func holdWall() {
+        stays += 1
+        let mine = stays
+        wallStays = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.wallWaits))
+            if self?.stays == mine { self?.wallLeaves() }
+        }
     }
 
     /// A film, a show and a search belong to the library they were opened from.

@@ -141,7 +141,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// Retries, stall watcher and title observer of a network source (PlayerModel+Network.swift).
     @ObservationIgnored var networkPlayback = NetworkPlayback()
     /// The sleep timer's fade: the share of the viewer's volume that is audible (1 = all of it). The volume setting itself is never touched.
-    var sleepFade = 1.0 { didSet { if sleepFade != oldValue { engine?.volume = handOverVolume } } }
+    var sleepFade = 1.0 { didSet { if sleepFade != oldValue { engine?.volume = handOverVolume; passOnToPreparedSong() } } }
     /// The last minute of a sleep timer, after a key or click: "Keep Watching" is on offer.
     var sleepOfferVisible = false
     /// Skip Intro / Recap / Credits (see PlayerModel+SkipMarkers.swift): what the pill shows now, and the skip the Playback menu can do.
@@ -266,7 +266,9 @@ final class PlayerModel: PlaybackEngineDelegate {
     private(set) var sourceAnswered = false
     var pendingSeek: Double?
     /// The list restored at launch and what was saved, which may hold more: entries on a drive that is away (PlayerModel+Playlist.swift).
-    @ObservationIgnored var savedBeyondShown: (shown: [URL], saved: Data)?
+    @ObservationIgnored var savedBeyondShown: RestoredList?
+    /// The long form of the saved list as this window last wrote it: of which entries, which part of them.
+    @ObservationIgnored var longListWritten: (items: [URL], range: Range<Int>, data: Data)?
     /// A saved place behind the length a recording gives for itself. It is kept until the recording has been read through and its true length is known
     /// (TimelineMap.swift): then playback goes there, unless the viewer has gone somewhere else meanwhile.
     @ObservationIgnored private var awaitedPlace: Double?
@@ -411,7 +413,9 @@ final class PlayerModel: PlaybackEngineDelegate {
     var canStepFrames: Bool { hasMedia && !isAudioOnly && live == nil }
     /// View ▸ Picture in Picture.
     var canPictureInPicture: Bool { hasMedia && !isAudioOnly && live == nil }
-    var title: String { live?.title ?? Self.streamTitle(for: url) ?? sourceTitle ?? url.flatMap { OpticalTitles.shared.title(for: $0) } ?? info?.displayTitle ?? url?.shownStem ?? "Reel" }
+    /// Counts the titles a station has sent: the title is read from the connection, which no view can watch.
+    var stationTitles = 0
+    var title: String { _ = stationTitles; return live?.title ?? Self.streamTitle(for: url) ?? sourceTitle ?? url.flatMap { OpticalTitles.shared.title(for: $0) } ?? info?.displayTitle ?? url?.shownStem ?? "Reel" }
     var displayTime: Double { isScrubbing ? scrubTime : currentTime }
     var remainingTime: Double { max(0, duration - displayTime) }
     var progress: Double { duration > 0 ? min(1, max(0, displayTime / duration)) : 0 }
@@ -440,6 +444,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     var rate: Float = 1 {
         didSet {
             engine?.rate = rate
+            if rate != oldValue { passOnToPreparedSong() }
             if rate != oldValue { NowPlayingController.shared.update(for: self) }
             if rate != oldValue { flash(symbol: rate > 1 ? "forward" : (rate < 1 ? "backward" : "speedometer"), text: Self.rateLabel(rate)) }
             if rate != oldValue, !applyingSeriesRate { recordSeriesSpeed() }
@@ -467,6 +472,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             let clamped = Self.clampedVolume(volume)
             if clamped != volume { volume = clamped; return }
             engine?.volume = handOverVolume
+            passOnToPreparedSong()
             preferences.volume = volume
             if volume > 0, isMuted { isMuted = false }
         }
@@ -663,7 +669,7 @@ final class PlayerModel: PlaybackEngineDelegate {
                 do { try await source.prepare(url, again: again, interrupt: interrupt) } catch { refusal = error }
                 await MainActor.run { [weak self] in if let self, self.loadGeneration == generation { self.sourceAnswered = true } }
             }
-            let probe = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy); o.demuxer.joinTimeline(); return o }
+            let probe = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy, keeps: true); o.demuxer.joinTimeline(); return o }
             let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.pendingInterrupt === interrupt else { return }
@@ -737,6 +743,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         pendingSeek = nil
         fallbackSeek = nil
         controlsVisible = true
+        music.speedBeforeBook = nil
         rate = 1
         liveEngine.delegate = self
         liveEngine.volume = Float(min(1, volume * sleepFade))
@@ -782,7 +789,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             engine.delegate = self
             engine.volume = handOverVolume
             engine.isMuted = isMuted
-            engine.rate = rate
+            // After a book: the speed it already runs at (applyBookSpeed makes it the window's), unless its series has one of its own.
+            engine.rate = preferences.carrySeriesSpeed && seriesCarry?.rate != nil ? rate : speedForNextSong(url, info: prepared.info)
             engine.setAudioEnhancement(night: preferences.nightMode, dialogue: preferences.dialogueBoost)
             // `open` asked for playback; a pause while the probe task was on its way took that back.
             let held = !pendingPlay
@@ -865,7 +873,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         Task.detached(priority: .userInitiated) {
             var refusal: Error?
             if let source { do { try await source.prepare(url, again: again, interrupt: interrupt) } catch { refusal = error } }
-            let result = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt); o.demuxer.joinTimeline(); return o }
+            let result = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, keeps: true); o.demuxer.joinTimeline(); return o }
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.pendingInterrupt === interrupt else { return }
                 self.pendingInterrupt = nil
@@ -1151,6 +1159,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         pendingPlay = false
         pausedByViewer = true
         pauseHandOver()
+        cancelPreparedSchedule()   // also in the last moment of a song, where the engine's own stop could be its end
         engine?.pause()
     }
 
@@ -1185,8 +1194,14 @@ final class PlayerModel: PlaybackEngineDelegate {
     func skipForward() { seek(by: preferences.skipInterval) }
     func skipBackward() { seek(by: -preferences.skipInterval) }
 
+    /// A step stops the film: the viewer's own pause, so that nothing plays on by itself afterward (a reconnect, a drive that comes back). A step back
+    /// also leaves the end: Play goes on from the picture that is seen.
     func stepFrame(forward: Bool) {
         projection.wake()
+        pendingPlay = false
+        pausedByViewer = true
+        pauseHandOver()
+        if !forward { reachedEnd = false }
         engine?.stepFrame(forward: forward)
         flash(symbol: forward ? "forward.frame" : "backward.frame")
     }

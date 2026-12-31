@@ -2132,12 +2132,16 @@ private final class Session: @unchecked Sendable {
         let aheadSeconds = max(0, -audioDelay.seconds)
         let framesPerSecond = video.map { max(24, demuxer.averageFrameRate($0.1)) } ?? 24
         // Network cache ▸ Long: a network source may be read further ahead (0 for files and for the other settings).
-        let networkAhead = demuxer.network?.cacheMode.extraReadAheadSeconds ?? 0
+        // (Normal reads ahead in a film only: a broadcast has nothing ahead.)
+        let networkAhead = demuxer.network.map { $0.cacheMode == .long || demuxer.info.duration > 0 ? $0.cacheMode.extraReadAheadSeconds : 0 } ?? 0
+        // (Ten seconds of a very fat film are too much to keep waiting: at 160 MB of pictures Normal has enough.)
+        let pictureBytes = demuxer.network?.cacheMode == .normal ? Self.bytesAhead : Int.max
         // Sound can lie seconds behind its picture in the file (broadcast recordings): while it has run dry, the queue takes up to four seconds more (`needsSound`).
         let usual = 48 + Int(min(600, (aheadSeconds * framesPerSecond).rounded(.up))) + Int((networkAhead * framesPerSecond).rounded(.up))
-        videoPackets = video != nil ? BoundedQueue(capacity: usual + (audio != nil ? Int(min(960, (4 * framesPerSecond).rounded(.up))) : 0), usual: usual) : nil
+        videoPackets = video != nil ? BoundedQueue(capacity: usual + (audio != nil ? Int(min(960, (4 * framesPerSecond).rounded(.up))) : 0), usual: usual, byteLimit: pictureBytes, fewest: 48, weight: \.bytes) : nil
         // And the sound queue while the picture for the place is still to come (`needsPicture`).
-        let usualSound = 96 + Int(networkAhead * 50)
+        // (As many as the sound has in that time: 50 a second is usual, DTS has 94, TrueHD 1,200. A full sound queue holds up the picture too.)
+        let usualSound = 96 + Int((networkAhead * (audio.map { max(50, demuxer.packetsPerSecond($0.1)) } ?? 50)).rounded(.up))
         audioPackets = audio != nil ? BoundedQueue(capacity: usualSound + (video != nil ? Self.packetsForPicture : 0), usual: usualSound) : nil
         videoSamples = video != nil ? BoundedQueue(capacity: 5) : nil
         audioSamples = audio != nil ? BoundedQueue(capacity: 12) : nil
@@ -2461,6 +2465,7 @@ private final class Session: @unchecked Sendable {
         }
     }
 
+    static let bytesAhead = 160 << 20
     /// The most that waits in the picture queue beyond its usual length: lossless pictures are megabytes each.
     private static let bytesForSound = 128 << 20
     private let videoBytes = Atomic<Int>(0)

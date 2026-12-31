@@ -110,9 +110,12 @@ extension PlexProvider {
     @MainActor private func news(_ tracker: PlexTracker, of server: PlexServerKey) {
         tracker.isNews = false
         guard let reports = link(server)?.reports else { return }
+        // (Read now: the player forgets the title when it closes.)
+        let item = PlexItemAddress(tracker.item)?.item, isEpisode = seriesKey(tracker.item) != nil
         Task { @MainActor in
             await reports.sendWaiting()
             wasPlayed(server)
+            if let item { wasPlayedTitle(item, isEpisode, server) }
         }
     }
 

@@ -23,6 +23,8 @@ private struct PlexShowContent: View {
     @State private var offset: CGFloat = 0
     @State private var viewport: CGFloat = 0
     @State private var revealed = -1
+    /// The server has said nothing for a while.
+    @State private var isSlow = false
 
     private var isStale: Bool { PlexHouse.shared.isStale }
 
@@ -77,6 +79,7 @@ private struct PlexShowContent: View {
         .focused($hasKeys)
         .onKeyPress(phases: [.down, .repeat]) { press($0) }
         .onChange(of: model.reveals) { reveal() }
+        .task { try? await Task.sleep(for: .seconds(PlexFilmPage.slowAfter)); if !Task.isCancelled { isSlow = true } }
     }
 
     /// Brings the list to the chosen row, once it has a size.
@@ -107,7 +110,7 @@ private struct PlexShowContent: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(model.show?.title.title ?? " ").font(.system(size: 28, weight: .semibold, design: .rounded)).foregroundStyle(.hdrWhite).lineLimit(1)
                     Text(model.facts.isEmpty ? " " : model.facts).font(.system(size: 13)).monospacedDigit().foregroundStyle(.hdrSecondary).lineLimit(1)
-                    Text(model.show?.summary ?? " ").font(.system(size: 13)).foregroundStyle(.hdrPrimary).lineLimit(2).frame(maxWidth: 620, minHeight: 34, alignment: .topLeading)
+                    Text(model.show?.summary ?? (isSlow ? PlexFilmWords.waiting : " ")).font(.system(size: 13)).foregroundStyle(.hdrPrimary).lineLimit(2).frame(maxWidth: 620, minHeight: 34, alignment: .topLeading)
                     HStack(spacing: 14) {
                         PlexPlayButton(word: (model.next?.title.place ?? 0) > 0 ? "Resume" : "Play") { model.resume() }
                             .disabled(isStale || model.next == nil)

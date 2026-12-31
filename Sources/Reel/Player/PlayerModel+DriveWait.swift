@@ -132,9 +132,9 @@ extension PlayerModel {
             before.repeatMode = playlist.repeatMode
             if before.isShuffled != playlist.isShuffled { before.setShuffle(playlist.isShuffled) }
             // Only a step on the way: what is kept for the next launch stays as it is (this window's list may be empty, and another window's is kept there).
-            let kept = preferences.savedPlaylistData
+            let kept = preferences.savedPlaylist
             playlist = before
-            preferences.savedPlaylistData = kept
+            preferences.savedPlaylist = kept
             list = nil
         }
         openedAsNext = wait.asNext

@@ -62,6 +62,9 @@ final class PlexPictures: PlexPictureSource, @unchecked Sendable {
 
     deinit { pressure?.cancel() }
 
+    /// The server is back: what did not come in time is not left alone any more.
+    func forgetRests() { lock.withLock { resting = [:] } }
+
     var counts: Counts { lock.withLock { counted } }
     /// Pictures in line for a turn at the server (tests).
     var waitingForServer: Int { fetching.waiting }

@@ -116,7 +116,12 @@ enum BatchEditing {
                 return .refused("The new file could not keep \(prepared.droppedTags.prefix(4).joined(separator: ", ")); the file was not changed.")
             }
             try MetadataWriter.commit(prepared)
-            Task { @MainActor in MetadataWriter.moveBelongings(prepared) }
+            // The file has a new number and size: what is kept about it goes by the new ones, or its next rename would lose its place and its marks.
+            let file = FileIdentity.of(url)
+            Task { @MainActor in
+                MetadataWriter.moveBelongings(prepared)
+                if let file { Preferences.shared.fileWasRewritten(file, at: url); LibraryHistory.shared.fileWasRewritten(file, at: url) }
+            }
             return .changed
         } catch {
             let message = error.localizedDescription

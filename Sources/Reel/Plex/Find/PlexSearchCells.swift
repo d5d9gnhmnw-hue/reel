@@ -6,6 +6,10 @@ struct PlexResultPicture: View {
     let title: PlexTitle?
     let size: CGSize
     @State private var image: CGImage?
+    /// Goes up when the server is back and this picture never came.
+    @State private var again = 0
+
+    private struct Want: Equatable { let key: PlexPictureKey?, again: Int }
 
     private var key: PlexPictureKey? { title?.picture.map { PlexPictureKey(server: desk.server.id, path: $0, size: title?.kind == .episode ? .still : .small) } }
 
@@ -20,7 +24,8 @@ struct PlexResultPicture: View {
         }
         .frame(width: size.width, height: size.height)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .task(id: key) { if let key { image = await desk.pictures.load(key, urgency: .inView) } }
+        .task(id: Want(key: key, again: again)) { if let key { image = await desk.pictures.load(key, urgency: .inView) } }
+        .onReceive(NotificationCenter.default.publisher(for: .plexBack)) { _ in if image == nil, key != nil { again += 1 } }
     }
 }
 

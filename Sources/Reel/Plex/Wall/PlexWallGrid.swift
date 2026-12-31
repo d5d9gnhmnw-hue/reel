@@ -87,7 +87,7 @@ final class PlexWallGrid: NSView {
 
     /// The scroll view it lives in.
     func scroller() -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = PlexWallScroll()
         scroll.documentView = self
         scroll.hasVerticalScroller = true
         scroll.verticalScroller = PlexWallScroller()
@@ -136,6 +136,33 @@ final class PlexWallGrid: NSView {
         if restyle { placeButton() }
     }
 
+    /// The person goes to another page of the sidebar: the list keeps where it stood, and what was selected.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        guard newWindow == nil, let window, geometry.count > 0, geometry.count == catalog.count else { return }
+        let held = visible.compactMap { at in catalog.title(at: at).map { PlexWallPlace.Held(id: $0.id, fromTop: geometry.frame(at).minY - offset) } }
+        catalog.left = PlexWallPlace(window: ObjectIdentifier(window), sort: catalog.sort, show: catalog.show, quality: catalog.quality, held: held, atTop: isAtTop, selection: selection)
+    }
+
+    /// Here again: where it stood. Another order or filter begins at the top, as ever; a title that is gone meanwhile gives its place to the next one that was in view.
+    private func comeBack() {
+        guard let left = catalog.left, let window, geometry.count > 0, geometry.count == catalog.count else { return }
+        catalog.left = nil
+        guard left.window == ObjectIdentifier(window), left.sort == catalog.sort, left.show == catalog.show, left.quality == catalog.quality else { return }
+        let wanted = left.selection.ids.union(left.held.map(\.id))
+        var found: [PlexItemID: Int] = [:]
+        for index in 0..<catalog.count { if let id = catalog.title(at: index)?.id, wanted.contains(id) { found[id] = index } }
+        if !left.atTop, let held = left.held.first(where: { found[$0.id] != nil }), let index = found[held.id] {
+            change { scroll(to: geometry.frame(index).minY - held.fromTop) }
+        }
+        selection = left.selection
+        selection.keep { found[$0] != nil }
+        marks()
+    }
+
+    /// The server answers again: the posters that did not come are asked for once more.
+    func askForMissing() { if missingPictures > 0, !isFlying { ask(again: true) } }
+
     /// Another list. From the top, or, when the same list was read again, with the first title in view where it was.
     private func reload(fromTheTop: Bool) {
         var held: [(id: PlexItemID, fromTop: CGFloat)] = []
@@ -143,10 +170,18 @@ final class PlexWallGrid: NSView {
         // One way through the new list finds both: what is still there of the selection, and where the titles in view are now.
         var found: [PlexItemID: Int] = [:]
         if !held.isEmpty || !selection.ids.isEmpty {
-            let wanted = selection.ids.union(held.map(\.id))
+            // (And, when some are selected, those of the cells: beside them the arrows go on if the marked one leaves.)
+            let wanted = selection.ids.union(held.map(\.id)).union(selection.cursor == nil ? [] : cells.values.compactMap { $0.title?.id })
             for index in 0..<catalog.count { if let id = catalog.title(at: index)?.id, wanted.contains(id) { found[id] = index } }
+            // (Marked and gone from a filtered wall: the cells still show the old list.)
+            if let cursor = selection.cursor, found[cursor] == nil, let at = cells.first(where: { $0.value.title?.id == cursor })?.key {
+                // (Where the next one that stayed stands now; several may have left at once. At the end of the list: behind the last one before.)
+                func now(_ cell: Int) -> Int? { cells[cell]?.title.flatMap { found[$0.id] } }
+                follower = cells.keys.filter { $0 > at }.sorted().lazy.compactMap(now).first ?? cells.keys.filter { $0 < at }.sorted(by: >).lazy.compactMap(now).first.map { $0 + 1 } ?? at
+            }
             selection.keep { found[$0] != nil }
         }
+        if fromTheTop { follower = nil }
         hovered = nil
         change {
             geometry = places(size)
@@ -160,6 +195,7 @@ final class PlexWallGrid: NSView {
             }
             keepLoads()
         }
+        comeBack()
         placeButton()
         tellCatalog()
         // (Not put off again by every version: while a library is read they can come faster than the wall is said to stand, and right after the opening it asks for nothing before that.)
@@ -173,6 +209,8 @@ final class PlexWallGrid: NSView {
     }
     private var viewport: CGFloat { enclosingScrollView?.contentView.bounds.height ?? bounds.height }
     var offset: CGFloat { enclosingScrollView?.contentView.bounds.origin.y ?? 0 }
+    /// Where the selected title stood when it left the list: the next arrow goes on from there.
+    private var follower: Int?
     /// What lies over the wall's upper and lower edge: a toolbar.
     private var covered: (top: CGFloat, bottom: CGFloat) { enclosingScrollView.map { ($0.contentInsets.top, $0.contentInsets.bottom) } ?? (0, 0) }
     private var isAtTop: Bool { offset + covered.top <= 0 }
@@ -199,6 +237,7 @@ final class PlexWallGrid: NSView {
                 setFrameSize(NSSize(width: width, height: max(geometry.contentHeight, viewport)))
                 scroll(to: 0)
             }
+            comeBack()
             scheduleSettle()
         } else if width != geometry.width {
             isResizing = true
@@ -541,8 +580,13 @@ final class PlexWallGrid: NSView {
 
     // MARK: The pointer
 
+    /// Seen for the moment before a film's page arrives, but not there any more for the pointer.
+    private var isDeaf: Bool { (window as? PlexWindow)?.isOnWall == false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { isDeaf ? nil : super.hitTest(point) }
+
     private func pointer() -> CGPoint? {
-        guard let window, window.isKeyWindow else { return nil }
+        guard let window, window.isKeyWindow, !isDeaf else { return nil }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         return visibleRect.contains(point) ? point : nil
     }
@@ -586,7 +630,7 @@ final class PlexWallGrid: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         // A hand on the wheel moves the mouse as well. While the wall moves the button stays away; `settled` puts it where the pointer is then.
-        guard !isSettling else { return }
+        guard !isSettling, !isDeaf else { return }
         hover(at: convert(event.locationInWindow, from: nil))
     }
     override func mouseExited(with event: NSEvent) {
@@ -601,6 +645,7 @@ final class PlexWallGrid: NSView {
     var cursorIndex: Int? { selection.cursor.flatMap(place) }
 
     func select(_ index: Int, command: Bool = false, shift: Bool = false) {
+        follower = nil
         selection.select(index, command: command, shift: shift, count: catalog.count, id: ids, place: place)
         marks()
     }
@@ -615,7 +660,7 @@ final class PlexWallGrid: NSView {
         }
         // From between the posters: a frame.
         let keeping = command || shift ? selection.ids : []
-        if keeping.isEmpty { selection.clear(); marks() }
+        if keeping.isEmpty { selection.clear(); follower = nil; marks() }
         let layer = CALayer()
         layer.borderWidth = 1
         layer.borderColor = style?.hover
@@ -692,7 +737,13 @@ final class PlexWallGrid: NSView {
 
     func go(_ move: PlexWallSelection.Move, shift: Bool) {
         let page = max(1, Int((viewport - covered.top - covered.bottom) / geometry.pitch))
-        guard let to = selection.target(move, from: cursorIndex, count: catalog.count, columns: geometry.columns, page: page, firstVisible: visible.lowerBound) else { return }
+        var from = cursorIndex
+        // (The one that was marked has left the list, and the one after it moved into its place: the arrows go on beside it.)
+        if from == nil, let gone = follower, visible.contains(min(gone, catalog.count - 1)) {
+            from = min(max(0, move == .right || move == .down ? gone - 1 : gone), catalog.count - 1)
+            if gone == 0, move == .right || move == .down { follower = nil; select(0); reveal(0); return }
+        }
+        guard let to = selection.target(move, from: from, count: catalog.count, columns: geometry.columns, page: page, firstVisible: visible.lowerBound) else { return }
         select(to, shift: shift)
         reveal(to)
     }
@@ -813,6 +864,8 @@ final class PlexWallGrid: NSView {
             windowObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if let self { work(self) } } })
         }
         followStatistics()
+        // (A wall made anew has its titles and its width before it is in the window.)
+        comeBack()
         scheduleSettle()
     }
 
@@ -875,5 +928,14 @@ final class PlexWallLabel: NSView {
         text.string = string
         text.frame = CGRect(x: 0, y: 5, width: 150, height: 18)
         CATransaction.commit()
+    }
+}
+
+/// The scroll view of the wall. A page that opens over it takes the space beneath the toolbar from it (AppKit gives that to the one in front), and the wall would jump up by as much:
+/// seen for a moment while a film opens, and kept as its place when another page follows. Beneath a page it stays as it is.
+final class PlexWallScroll: NSScrollView {
+    override var contentInsets: NSEdgeInsets {
+        get { super.contentInsets }
+        set { if super.contentInsets.top == 0 || (window as? PlexWindow)?.isOnWall != false { super.contentInsets = newValue } }
     }
 }

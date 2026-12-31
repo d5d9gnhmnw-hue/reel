@@ -145,7 +145,7 @@ final class NetworkSourceTests: XCTestCase {
         XCTAssertNil(value("fflags", long))
         XCTAssertEqual(value("reconnect_delay_max", long), "20")
         XCTAssertEqual(NetworkCacheMode.long.extraReadAheadSeconds, 30)
-        XCTAssertEqual(NetworkCacheMode.normal.extraReadAheadSeconds, 0)
+        XCTAssertEqual(NetworkCacheMode.normal.extraReadAheadSeconds, 10)   // (2 s before 2.0.7)
         let udp = NetworkSource.address(for: URL(string: "udp://239.1.1.1:5004")!, mode: .normal)
         XCTAssertTrue(udp.contains("buffer_size=4194304") && udp.contains("overrun_nonfatal=1") && udp.contains("reuse=1"), udp)
         XCTAssertEqual(NetworkSource.address(for: URL(string: "https://x.test/a?b=1")!, mode: .normal), "https://x.test/a?b=1")

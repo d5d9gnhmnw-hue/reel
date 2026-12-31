@@ -127,7 +127,7 @@ final class LibraryStore: @unchecked Sendable {
 /// JSON file (nothing at all in tests and debug runs).
 final class LibraryHistory: @unchecked Sendable {
     static let shared = LibraryHistory()
-    static let limit = 5000
+    static let limit = 20_000
 
     private struct Saved: Codable {
         var played: [String: Date] = [:]
@@ -174,7 +174,7 @@ final class LibraryHistory: @unchecked Sendable {
         if let file {
             let path = url.path
             var facts = saved.facts ?? [:]
-            if saved.played[path] == nil, saved.finished[path] == nil, saved.cleared?[path] == nil, let found = FileIdentity.Index(facts).match(file, excluding: path) {
+            if saved.played[path] == nil, saved.finished[path] == nil, saved.cleared?[path] == nil, let found = FileIdentity.Index(facts.filter { $0.value.size == file.size }).match(file, excluding: path) {
                 saved.finished[path] = saved.finished[found.key]
                 if found.sameFile { saved.played[found.key] = nil; saved.finished[found.key] = nil; facts[found.key] = nil }
             }
@@ -196,6 +196,15 @@ final class LibraryHistory: @unchecked Sendable {
         Self.trim(&saved.finished)
         lock.unlock()
         scheduleSave()
+    }
+
+    /// Edit Details put a new file in the place of the one at `url`: its marks stay, and say which file it is now.
+    func fileWasRewritten(_ file: FileIdentity, at url: URL) {
+        lock.lock()
+        let isKept = saved.played[url.path] != nil || saved.finished[url.path] != nil
+        if isKept { saved.facts = (saved.facts ?? [:]).merging([url.path: file]) { _, new in new } }
+        lock.unlock()
+        if isKept { scheduleSave() }
     }
 
     /// Mark as Watched and Mark as Unwatched, for any number of files at once.
@@ -245,10 +254,10 @@ final class LibraryHistory: @unchecked Sendable {
         lock.unlock()
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.5) { [self] in
             lock.lock()
-            let data = try? JSONEncoder().encode(saved)
+            let now = saved
             pendingSave = false
             lock.unlock()
-            guard let data else { return }
+            guard let data = try? JSONEncoder().encode(now) else { return }
             try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: file, options: .atomic)
         }
@@ -422,7 +431,22 @@ enum LibraryScanner {
     static func apply(_ changes: Changes, to files: [LibraryFile]) -> [LibraryFile] {
         var result = files
         if !changes.removedPrefixes.isEmpty {
-            result.removeAll { file in changes.removedPrefixes.contains { file.path == $0 || file.path.hasPrefix($0 + "/") } }
+            // Looked up by name, the file's own and those of the folders above it: thousands can go at once, and this runs on the main thread.
+            // (Depth is counted in folders, not in bytes: an accent written as one or two characters is the same name with another length.)
+            let gone = Set(changes.removedPrefixes.map { path in var path = path[...]; path.makeContiguousUTF8(); return path })
+            let slash = UInt8(ascii: "/")
+            func depth(_ path: Substring) -> Int { path.utf8.reduce(0) { $1 == slash ? $0 + 1 : $0 } }
+            let least = gone.map(depth).min() ?? 0
+            result.removeAll { file in
+                var path = file.path[...], left = depth(path)
+                while left >= least {
+                    if gone.contains(path) { return true }
+                    guard let at = path.utf8.lastIndex(of: slash) else { return false }
+                    path = path[..<at]
+                    left -= 1
+                }
+                return false
+            }
         }
         if !changes.upserts.isEmpty {
             let incoming = Dictionary(changes.upserts.map { ($0.path, $0) }, uniquingKeysWith: { _, new in new })

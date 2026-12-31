@@ -56,7 +56,9 @@ struct MusicNowPlayingView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .padding(.horizontal, 20)
-                    .frame(width: size.width, height: usable)
+                    // (In a very low window the column is taller than the room: it starts at the top, the title whole.)
+                    .frame(width: size.width)
+                    .frame(minHeight: usable)
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .top)

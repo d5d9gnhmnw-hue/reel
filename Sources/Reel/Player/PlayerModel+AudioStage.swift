@@ -80,7 +80,12 @@ final class AudioStageCoordinator {
     func engineStarting() {
         generation += 1
         resetMeasurement()
+        ahead = nil
         apply()
+        // A song whose level is known (the file's tag, or measured the last time) has it from the first sound.
+        if let model, let url = model.url, let info = model.info, info.isAudioOnly, let engine = model.engine, let level = levelQuestion(for: url)?.known(for: info) {
+            know(level, in: engine)
+        }
     }
 
     /// The engine is ready: Normalize Volume starts measuring.
@@ -127,6 +132,10 @@ final class AudioStageCoordinator {
         // Before the engine is sent elsewhere, so that nothing is heard from the speakers.
         if headphones.heard(currentDevice, devices: devices, chosen: resolution.effectiveUID != nil, now: now()) { model.headphonesLost() }
         model.adoptOutputDeviceDelay(for: currentDevice)
+        let wanted = LevelSettings(normalize: audio.normalizeVolume, target: audio.normalizeTarget, mode: MusicPreferences.shared.replayGainMode)
+        // The next song was given its level (or none) for the old settings: it is prepared again.
+        if let levelSettings, levelSettings != wanted, model.music.gapless.prepared != nil || model.music.gapless.preparing != nil { model.cancelPreparedTrack() }
+        levelSettings = wanted
         passStatus = AudioPassThrough.status(switchOn: audio.passThrough, device: effectiveDevice(resolution, in: devices),
                                              codec: model.selectedAudioStream?.codecName, downmixToStereo: model.preferences.downmixToStereo)
         // The song prepared for a gapless or crossfade hand-over plays next, so it follows every change (the output device above all) before it makes a sound.
@@ -144,8 +153,8 @@ final class AudioStageCoordinator {
         // A compressed stream sent as it is cannot be scaled by the app: the receiver owns the volume (the engines hold their volume at 100 % meanwhile).
         if engaged != wasEngaged { wasEngaged = engaged; if let playing = model.engine { playing.volume = playing.volume } }
         if changed { engine.audioStageDidChange() }
-        updateNormalization()
         startAnalysisIfNeeded()
+        updateNormalization()
     }
 
     /// The device the sound goes to now (nil while none is known).
@@ -168,6 +177,81 @@ final class AudioStageCoordinator {
 
     // MARK: Normalize Volume
 
+    /// What is known of a song's level before it plays.
+    struct Level: Sendable {
+        var url: URL
+        var mode: ReplayGainInfo.Mode
+        var evidence: LoudnessEvidence
+    }
+
+    struct LevelQuestion: Sendable {
+        var url: URL
+        var mode: ReplayGainInfo.Mode
+        var remembered: Double?
+        /// Tests only: seconds that a measurement takes on a slow drive.
+        nonisolated(unsafe) static var slowScanForTests = 0.0
+
+        func known(for info: MediaInfo) -> Level? {
+            if let tag = LoudnessTags.parse(info.tags, mode: mode) { return Level(url: url, mode: mode, evidence: LoudnessEvidence(tag: tag)) }
+            return remembered.map { Level(url: url, mode: mode, evidence: LoudnessEvidence(remembered: $0)) }
+        }
+
+        /// What is known, else the measurement the player would make anyway, given `seconds` to finish. A half-done one is not used,
+        /// and a drive that does not answer is not waited for.
+        func answer(for info: MediaInfo, within seconds: Double, interrupt: IOInterruptToken) async -> Level? {
+            if let level = known(for: info) { return level }
+            guard seconds > 0, !interrupt.isCancelled else { return nil }
+            return await withCheckedContinuation { continuation in
+                let first = FirstAnswer(continuation)
+                let slow = Self.slowScanForTests
+                DispatchQueue.global(qos: .utility).async {
+                    if slow > 0 { Thread.sleep(forTimeInterval: slow) }
+                    let found = (try? LoudnessScanner(url: url, streamIndex: nil, interrupt: interrupt, tagMode: mode))?.run()
+                    guard let found, !interrupt.isCancelled else { return first.give(nil) }
+                    first.give(Level(url: url, mode: mode, evidence: LoudnessEvidence(tag: found.tag, scan: found.blocks)))
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + seconds) { interrupt.cancel(); first.give(nil) }
+            }
+        }
+    }
+
+    private final class FirstAnswer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Level?, Never>?
+        init(_ continuation: CheckedContinuation<Level?, Never>) { self.continuation = continuation }
+        func give(_ level: Level?) {
+            lock.lock()
+            let waiting = continuation
+            continuation = nil
+            lock.unlock()
+            waiting?.resume(returning: level)
+        }
+    }
+
+    private struct LevelSettings: Equatable { var normalize: Bool; var target: Double; var mode: ReplayGainInfo.Mode }
+    private var levelSettings: LevelSettings?
+    /// The level put on an engine before its measurement starts.
+    private var ahead: Level?
+
+    /// Nil while Normalize Volume is off.
+    func levelQuestion(for url: URL) -> LevelQuestion? {
+        guard let model, model.preferences.audio.normalizeVolume, !passThroughEngaged, url.isFileURL else { return nil }
+        return LevelQuestion(url: url, mode: MusicPreferences.shared.replayGainMode,
+                             remembered: model.preferences.rememberTracks ? model.preferences.rememberedTracks(for: url)?.loudness : nil)
+    }
+
+    /// Puts the level on an engine that has not made a sound yet: it starts there instead of gliding to it. (The limiter is on whenever
+    /// the gain is above 0 dB, from the first buffer.)
+    func know(_ level: Level, in engine: any PlaybackEngine) {
+        guard let model, let stage = (engine as? any AudioStageEngine)?.enhancementBox.stage, let lufs = level.evidence.estimate?.lufs else { return }
+        if engine === model.engine { ahead = level } else { waiting = (level.url, level) }
+        let gain = Loudness.gain(target: model.preferences.audio.normalizeTarget, measured: lufs)
+        stage.noteReached(.init(gainDB: gain, started: true, first: false))
+        stage.setNormalization(gainDB: gain)
+    }
+    /// The level of the song that is prepared, until it takes the window.
+    private var waiting: (url: URL, level: Level)?
+
     private var normalizing: Bool {
         guard let model else { return false }
         return model.preferences.audio.normalizeVolume && !passThroughEngaged && model.engine != nil
@@ -187,6 +271,15 @@ final class AudioStageCoordinator {
         _ = model.engine.flatMap { ($0 as? any AudioStageEngine)?.enhancementBox.stage.loudnessBlocks.drain() }
         startTimer()
         refreshEstimate()
+        // Looked up before it played (the next song of a list, or a file whose level was known): nothing left to do.
+        if let level = [ahead, waiting?.level].compactMap({ $0 }).first(where: { $0.url == url && $0.mode == tagMode }) {
+            ahead = nil
+            waiting = nil
+            evidence = level.evidence
+            scanState = .done(seconds: Double(level.evidence.scan.count) / 10, elapsed: 0)
+            refreshEstimate()
+            return
+        }
         guard url.isFileURL else { scanState = .unavailable("Measured as it plays (a stream cannot be scanned ahead)"); return }
         if evidence.remembered != nil {
             scanState = .done(seconds: 0, elapsed: 0)
@@ -246,7 +339,9 @@ final class AudioStageCoordinator {
     func updateNormalization() {
         guard let model, let engine = model.engine as? any AudioStageEngine else { return }
         let controls = engine.enhancementBox.stage
-        guard normalizing, let estimate else { controls.setNormalization(gainDB: nil); return }
+        // (Until the file is ready its measurement has not started: a level looked up before stays.)
+        let early = ahead.flatMap { $0.url == model.url ? $0.evidence.estimate : nil }
+        guard normalizing, let estimate = estimate ?? early else { controls.setNormalization(gainDB: nil); return }
         controls.setNormalization(gainDB: Loudness.gain(target: model.preferences.audio.normalizeTarget, measured: estimate.lufs))
     }
 

@@ -6,6 +6,8 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
 
 enum AVPixelFormat reel_get_format_videotoolbox(AVCodecContext *s, const enum AVPixelFormat *fmt) {
     for (const enum AVPixelFormat *p = fmt; *p != AV_PIX_FMT_NONE; p++) {
@@ -229,6 +231,194 @@ void reel_limited_file_close(AVIOContext **io, ReelLimitedFile *handle) {
         avio_context_free(io);
     }
     if (handle) { close(handle->fd); free(handle); }
+}
+
+// A film from a server, with what came last kept in memory (see shim.h). The file is seen as blocks of 64 KB; block n lies in slot n % count, so
+// that while a film is read on, the newest count blocks are there. The room is mapped once per size and takes memory only where it is written.
+#define KEPT_BLOCK 65536
+#define KEPT_FIRST 512   // 32 MB
+typedef struct { int64_t number; int from, to; } ReelKeptSlot;   // the bytes from..to of block `number` are here
+typedef struct {
+    AVIOContext *inner;
+    int64_t place, size;
+    uint8_t *bytes;
+    ReelKeptSlot *slot;
+    int count;
+} ReelKept;
+
+static uint8_t *reel_kept_room(int count) {
+    void *room = mmap(NULL, (size_t)count * KEPT_BLOCK, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    return room == MAP_FAILED ? NULL : room;
+}
+
+static void reel_kept_empty(ReelKept *k) { memset(k->slot, 0, (size_t)k->count * sizeof *k->slot); }
+
+static int reel_kept_has(const ReelKept *k, int64_t place) {
+    const ReelKeptSlot *s = &k->slot[(place / KEPT_BLOCK) % k->count];
+    int at = (int)(place % KEPT_BLOCK);
+    return s->number == place / KEPT_BLOCK && s->from <= at && at < s->to;
+}
+
+/// The server is asked: what stands in the way from the last time is taken away first, as the caller has done for its own context.
+/// Never for a place at the end of the film or behind it: FFmpeg's web reader notes such a place without emptying the line, and the next jump
+/// then waits 20 s for bytes that are not coming.
+static int reel_kept_go(ReelKept *k, int64_t place) {
+    k->inner->error = 0;
+    k->inner->eof_reached = 0;
+    if (avio_tell(k->inner) == place) return 0;
+    int64_t there = avio_seek(k->inner, place, SEEK_SET);
+    if (there >= 0) return 0;
+    return k->inner->error ? k->inner->error : (int)there;
+}
+
+/// A film whose size the server says anew as another one was changed: nothing of the old one is used again.
+static void reel_kept_look_at_size(ReelKept *k) {
+    int64_t size = avio_size(k->inner);
+    if (size > 0 && size != k->size) { reel_kept_empty(k); k->size = size; }
+}
+
+static int reel_kept_read(void *opaque, uint8_t *buffer, int size) {
+    ReelKept *k = opaque;
+    int64_t number = k->place / KEPT_BLOCK;
+    int slot = (int)(number % k->count), at = (int)(k->place % KEPT_BLOCK);
+    int n = size < KEPT_BLOCK - at ? size : KEPT_BLOCK - at;
+    ReelKeptSlot *s = &k->slot[slot];
+    if (reel_kept_has(k, k->place)) {
+        if (n > s->to - at) n = s->to - at;
+        memcpy(buffer, k->bytes + (size_t)slot * KEPT_BLOCK + at, n);
+        k->place += n;
+        return n;
+    }
+    if (k->place >= k->size) return AVERROR_EOF;
+    int failed = reel_kept_go(k, k->place);
+    if (failed < 0) return failed;
+    n = avio_read_partial(k->inner, buffer, n);
+    if (n <= 0) return n == 0 ? AVERROR_EOF : n;
+    // (Only after bytes came: an answer that says no has a length of its own.)
+    reel_kept_look_at_size(k);
+    if (s->number != number || at > s->to || at + n < s->from) { s->number = number; s->from = at; s->to = at + n; }
+    else { if (at < s->from) s->from = at; if (at + n > s->to) s->to = at + n; }
+    memcpy(k->bytes + (size_t)slot * KEPT_BLOCK + at, buffer, n);
+    k->place += n;
+    return n;
+}
+
+static int64_t reel_kept_seek(void *opaque, int64_t offset, int whence) {
+    ReelKept *k = opaque;
+    if (whence & AVSEEK_SIZE) return avio_size(k->inner);
+    whence &= ~AVSEEK_FORCE;
+    if (whence == SEEK_CUR) offset += k->place;
+    else if (whence == SEEK_END) { int64_t size = avio_size(k->inner); if (size < 0) return size; offset += size; }
+    if (offset < 0) return AVERROR(EINVAL);
+    // To a place that is not here the server is asked at once, so that one that fails says so at the jump, as it does without a keeper.
+    if (offset < k->size && !reel_kept_has(k, offset)) {
+        int failed = reel_kept_go(k, offset);
+        if (failed < 0) return failed;
+    }
+    return k->place = offset;
+}
+
+static ReelKept *reel_kept_of(AVIOContext *io) { return io && io->read_packet == reel_kept_read ? io->opaque : NULL; }
+
+static int reel_is_film(const uint8_t *b) {
+    static const uint8_t matroska[4] = { 0x1A, 0x45, 0xDF, 0xA3 }, program[4] = { 0, 0, 1, 0xBA }, asf[4] = { 0x30, 0x26, 0xB2, 0x75 };
+    if (!memcmp(b, matroska, 4) || !memcmp(b, program, 4) || !memcmp(b, asf, 4) || !memcmp(b, "OggS", 4) || !memcmp(b, "FLV\1", 4)) return 1;
+    if (!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4)) return 1;
+    static const char *boxes[] = { "ftyp", "moov", "mdat", "free", "wide", "skip" };
+    for (int i = 0; i < 6; i++) if (!memcmp(b + 4, boxes[i], 4)) return 1;
+    return (b[0] == 0x47 && b[188] == 0x47) || (b[4] == 0x47 && b[196] == 0x47);   // a transport stream, of 188 or 192 bytes a packet
+}
+
+static void reel_kept_free(ReelKept *k) {
+    if (k->bytes) munmap(k->bytes, (size_t)k->count * KEPT_BLOCK);
+    free(k->slot);
+    free(k);
+}
+
+AVIOContext *reel_kept_open(AVIOContext *inner) {
+    if (!inner || !(inner->seekable & AVIO_SEEKABLE_NORMAL) || avio_tell(inner) != 0) return NULL;
+    int64_t size = avio_size(inner);
+    if (size <= 4096) return NULL;
+    ReelKept *k = calloc(1, sizeof *k);
+    if (!k) return NULL;
+    k->inner = inner;
+    k->size = size;
+    k->count = KEPT_FIRST;
+    k->bytes = reel_kept_room(k->count);
+    k->slot = calloc(k->count, sizeof *k->slot);
+    unsigned char *buffer = av_malloc(32768);
+    AVIOContext *io = k->bytes && k->slot && buffer ? avio_alloc_context(buffer, 32768, 0, k, reel_kept_read, NULL, reel_kept_seek) : NULL;
+    if (!io) { av_free(buffer); reel_kept_free(k); return NULL; }
+    // What the film begins with is read through the keeper, so that it is not asked for again.
+    uint8_t first[200];
+    int got = 0;
+    while (got < (int)sizeof first) {
+        int n = reel_kept_read(k, first + got, (int)sizeof first - got);
+        if (n <= 0) break;
+        got += n;
+        // Text is no film (a list, a page), and that is seen at its first byte: read no further, so that the beginning stays in the buffer.
+        if (first[0] && strchr("#<[ \t\r\n\xEF", first[0])) break;
+    }
+    if (got < (int)sizeof first || !reel_is_film(first)) {
+        // Not a film (a list, a page): the connection goes on as if nobody had looked. The beginning is still in its buffer.
+        avio_seek(inner, 0, SEEK_SET);
+        av_freep(&io->buffer);
+        avio_context_free(&io);
+        reel_kept_free(k);
+        return NULL;
+    }
+    k->place = 0;
+    io->seekable = inner->seekable;
+    return io;
+}
+
+int reel_kept_is(AVIOContext *io) { return reel_kept_of(io) != NULL; }
+
+void reel_kept_limit(AVIOContext *io, int64_t bytes) {
+    ReelKept *k = reel_kept_of(io);
+    if (!k) return;
+    int count = (int)(bytes / KEPT_BLOCK);
+    if (count <= k->count) return;
+    uint8_t *room = reel_kept_room(count);
+    ReelKeptSlot *slot = calloc(count, sizeof *slot);
+    if (!room || !slot) { if (room) munmap(room, (size_t)count * KEPT_BLOCK); free(slot); return; }
+    for (int i = 0; i < k->count; i++) {
+        ReelKeptSlot s = k->slot[i];
+        if (s.to <= s.from) continue;
+        int to = (int)(s.number % count);
+        slot[to] = s;
+        memcpy(room + (size_t)to * KEPT_BLOCK + s.from, k->bytes + (size_t)i * KEPT_BLOCK + s.from, s.to - s.from);
+    }
+    munmap(k->bytes, (size_t)k->count * KEPT_BLOCK);
+    free(k->slot);
+    k->bytes = room;
+    k->slot = slot;
+    k->count = count;
+}
+
+void reel_kept_forget(AVIOContext *io) { ReelKept *k = reel_kept_of(io); if (k) reel_kept_empty(k); }
+
+int64_t reel_kept_received(AVIOContext *io) {
+    ReelKept *k = reel_kept_of(io);
+    return k ? k->inner->bytes_read : io ? io->bytes_read : 0;
+}
+
+int reel_kept_answers(AVIOContext *io) {
+    ReelKept *k = reel_kept_of(io);
+    if (!k) return 0;
+    if (reel_kept_go(k, avio_tell(k->inner) > k->size / 2 ? 0 : k->size - 1) < 0) return 0;
+    avio_r8(k->inner);
+    return !k->inner->error && !k->inner->eof_reached;
+}
+
+AVIOContext *reel_kept_close(AVIOContext *io) {
+    ReelKept *k = reel_kept_of(io);
+    if (!k) return NULL;
+    AVIOContext *inner = k->inner;
+    av_freep(&io->buffer);
+    avio_context_free(&io);
+    reel_kept_free(k);
+    return inner;
 }
 
 #include <arm_neon.h>

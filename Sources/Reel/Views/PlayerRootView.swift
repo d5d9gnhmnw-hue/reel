@@ -102,11 +102,11 @@ private struct PlayerRootContent: View {
                 if case .failed(let message) = model.status, let live = model.live {
                     LiveFailureCard(message: message, title: live.title, settingsKind: model.liveFailureSettingsKind)
                 } else if case .failed(let message) = model.status, let card = model.sourceCard(for: message) {
-                    SourceFailureCard(card: card) { model.retryFailedOpen() }
+                    SourceFailureCard(card: card, mayAlsoSay: model.networkPlayback.cardMayAlsoSay) { model.retryFailedOpen() }
                 } else if case .failed(let message) = model.status {
                     let address = model.failedAddress
                     FailureCard(message: message, fileName: address?.lastPathComponent ?? "", fileURL: address, isRemote: address.map { !$0.isFileURL } ?? false,
-                                retry: address == nil ? nil : { model.retryFailedOpen() })
+                                retry: address == nil ? nil : { model.retryFailedOpen() }, mayAlsoSay: model.networkPlayback.cardMayAlsoSay)
                 }
                 if model.showsStatistics, model.hasMedia, !topPills(in: geometry.size).hideStatistics {
                     VStack {
@@ -417,6 +417,7 @@ enum FailureWording {
                       "host", "connection to", "input/output error", "connection was lost", "can no longer be read"].contains(where: text.contains) {
             return "Reel could not reach the server. Check your network connection and the address, then try again."
         }
+        if isRemote, message.hasPrefix(PlayerModel.serverAnswersAgain) { return "The server is back, but it no longer gives out this film." }
         if UTType(filenameExtension: (fileName as NSString).pathExtension)?.conforms(to: .midi) == true { return "Reel cannot play MIDI files." }
         // The two cases the engine words itself (a file with headers and no media; a drive that went away mid-play).
         if text.contains("no picture or sound that can be played") { return ResilienceWording.nothingToPlay }
@@ -438,6 +439,8 @@ struct FailureCard: View {
     var fileURL: URL?
     var isRemote = false
     var retry: (() -> Void)? = nil
+    /// Messages the card may come to show: the room for the longest is taken from the start, so that the buttons do not move.
+    var mayAlsoSay: [String] = []
     @State var fileExists = true
 
     var body: some View {
@@ -450,16 +453,10 @@ struct FailureCard: View {
                 .font(.headline)
                 .lineLimit(2)
                 .truncationMode(.middle)
-            Text(FailureWording.plain(for: message, fileExists: fileExists, isRemote: isRemote, fileName: fileName))
-                .font(.callout)
-                .foregroundStyle(.hdrSecondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
-            Text(message)
-                .font(.caption)
-                .foregroundStyle(.hdrTertiary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 380)
+            ZStack(alignment: .top) {
+                ForEach(mayAlsoSay, id: \.self) { words($0).hidden() }
+                words(message)
+            }
             HStack(spacing: 10) {
                 if let retry { Button("Try Again", action: retry) }
                 if isRemote {
@@ -479,6 +476,22 @@ struct FailureCard: View {
         .task(id: fileURL) {
             guard let fileURL, fileURL.isFileURL else { return }
             fileExists = await FileFacts.isThere(fileURL)
+        }
+    }
+
+    /// The plain words and, smaller, the reason as it came.
+    private func words(_ message: String) -> some View {
+        VStack(spacing: 10) {
+            Text(FailureWording.plain(for: message, fileExists: fileExists, isRemote: isRemote, fileName: fileName))
+                .font(.callout)
+                .foregroundStyle(.hdrSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.hdrTertiary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
         }
     }
 }

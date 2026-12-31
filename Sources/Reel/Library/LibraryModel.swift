@@ -152,6 +152,7 @@ final class LibraryModel {
     /// Listening for disks that come and go, while the window is open.
     @ObservationIgnored private var diskObservers: [any NSObjectProtocol] = []
     @ObservationIgnored private var pendingChanges: [UUID: Set<String>] = [:]
+    @ObservationIgnored private var lookingAt: Set<UUID> = []
     /// Paths that changed while their folder was being scanned: looked at again when the scan's list is in place.
     @ObservationIgnored private var changedWhileScanning: [UUID: Set<String>] = [:]
     /// Folders that have answered (only these are watched), and folders asked about that have not answered yet.
@@ -485,12 +486,18 @@ final class LibraryModel {
             any = true
         }
         guard any else { return }
-        let batches = pendingChanges
-        pendingChanges = [:]
-        for (id, changed) in batches {
+        lookAtChanges()
+    }
+
+    /// One look per folder at a time: what comes in meanwhile is looked at together afterward (a thousand moved files come in thirty batches).
+    private func lookAtChanges() {
+        for (id, changed) in pendingChanges where !lookingAt.contains(id) {
+            pendingChanges[id] = nil
             guard let folder = folders.first(where: { $0.id == id }) else { continue }
             if scanTasks[id] != nil { changedWhileScanning[id, default: []].formUnion(changed) }
+            lookingAt.insert(id)
             Task { [weak self] in
+                defer { if let self { self.lookingAt.remove(id); if self.isOpen { self.lookAtChanges() } } }
                 let changes = await Task.detached(priority: .utility) { LibraryScanner.changes(for: Array(changed), in: folder) }.value
                 guard let self, !changes.isEmpty, self.folders.contains(where: { $0.id == id }) else { return }
                 if changes.folderOffline {

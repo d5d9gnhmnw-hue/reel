@@ -22,6 +22,11 @@ struct MusicState {
     /// The folder the picture was found in, so the next track of the same album keeps it while its own is looked up.
     var artFolder: URL?
 
+    /// The speed the window had before a book set its own; what comes after the book goes back to it.
+    var speedBeforeBook: Float?
+    /// The speed the window had when this file was opened (the speed of its series is set before anybody knows whether it is a book).
+    var speedAtOpen: Float?
+
     /// The next track, open and waiting (gapless and crossfade).
     var gapless = GaplessSlot()
 
@@ -34,6 +39,8 @@ extension PlayerModel {
         var next = MusicState()
         next.showsLyrics = MusicPreferences.shared.showsLyrics
         next.gapless = music.gapless
+        next.speedBeforeBook = music.speedBeforeBook
+        next.speedAtOpen = rate
         if music.artFolder == url.deletingLastPathComponent() { next.art = music.art; next.backdrop = music.backdrop; next.artFolder = music.artFolder }
         music = next
     }
@@ -139,11 +146,14 @@ extension PlayerModel {
         return CueSheet.track(forChapterStart: chapters[index].start, in: cue, file: ownFile)
     }
 
-    var musicTitle: String { currentCueTrack?.title ?? music.tags.title ?? title }
-    var musicArtist: String? { currentCueTrack?.performer ?? music.cue?.performer ?? music.tags.artist ?? music.tags.albumArtist }
-    var musicAlbum: String? { music.cue?.title ?? music.tags.album }
+    /// What a station says it plays now; the tags it began with are those of its first song.
+    fileprivate var stationSong: String? { _ = stationTitles; return Self.streamTitle(for: url) }
+    var musicTitle: String { currentCueTrack?.title ?? stationSong ?? music.tags.title ?? title }
+    var musicArtist: String? { stationSong != nil ? nil : currentCueTrack?.performer ?? music.cue?.performer ?? music.tags.artist ?? music.tags.albumArtist }
+    var musicAlbum: String? { stationSong != nil ? nil : music.cue?.title ?? music.tags.album }
     /// "Track 3 of 9 · 2024".
     var musicDetail: String? {
+        guard stationSong == nil else { return nil }
         var tags = music.tags
         if let cue = currentCueTrack, let sheet = music.cue {
             tags.track = cue.number
@@ -178,9 +188,11 @@ enum MusicNowPlaying {
         info[MPMediaItemPropertyTitle] = model.musicTitle
         if let artist = model.musicArtist { info[MPMediaItemPropertyArtist] = artist } else { info[MPMediaItemPropertyArtist] = nil }
         if let album = model.musicAlbum { info[MPMediaItemPropertyAlbumTitle] = album }
-        if let genre = model.music.tags.genre { info[MPMediaItemPropertyGenre] = genre }
-        if let track = model.currentCueTrack?.number ?? model.music.tags.track { info[MPMediaItemPropertyAlbumTrackNumber] = track }
-        if let total = model.music.cue?.tracks.count ?? model.music.tags.trackTotal { info[MPMediaItemPropertyAlbumTrackCount] = total }
+        if model.stationSong == nil {   // (a station's tags are those of its first song)
+            if let genre = model.music.tags.genre { info[MPMediaItemPropertyGenre] = genre }
+            if let track = model.currentCueTrack?.number ?? model.music.tags.track { info[MPMediaItemPropertyAlbumTrackNumber] = track }
+            if let total = model.music.cue?.tracks.count ?? model.music.tags.trackTotal { info[MPMediaItemPropertyAlbumTrackCount] = total }
+        }
         if let image = model.music.art?.image {
             if made?.image !== image {
                 let size = CGSize(width: image.width, height: image.height)

@@ -55,11 +55,17 @@ def answer(app, request):
         # not documented: the shape of this list is python-plexapi's (api.md 2.1); connection fields are the spec's.
         connection = {"protocol": "https" if app.server.tls else "http", "address": LOOPBACK, "port": app.server.port,
                       "uri": app.server.url(), "local": True, "relay": False, "IPv6": False}
-        return Reply.json([{"name": SERVER_NAME, "product": "Plex Media Server", "productVersion": "1.43.6.0",
+        found = [{"name": SERVER_NAME, "product": "Plex Media Server", "productVersion": "1.43.6.0",
                             "platform": "macOS", "clientIdentifier": MACHINE, "provides": "server",
                             "accessToken": app.server_token, "owned": True, "home": False, "presence": True,
                             "publicAddressMatches": True, "httpsRequired": False, "relay": False,
                             "dnsRebindingProtection": False, "natLoopbackSupported": True, "sourceTitle": None,
                             "lastSeenAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                            "connections": [connection]}])
+                            "connections": [connection]}]
+        also = getattr(app, "also", None)  # XP206
+        if also:
+            port = int(also["url"].rsplit(":", 1)[1])
+            found.append(dict(found[0], name=also["name"], clientIdentifier=also["machine"], accessToken=also["token"],
+                              connections=[dict(connection, port=port, uri=also["url"])]))
+        return Reply.json(found)
     return Reply.json({"errors": [{"code": 404, "message": "unknown"}]}, 404)

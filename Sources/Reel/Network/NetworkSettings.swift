@@ -19,13 +19,22 @@ enum NetworkCacheMode: String, CaseIterable, Identifiable {
     var explanation: String {
         switch self {
         case .lowLatency: "Starts fast and keeps about 2 seconds ahead. Gives up on a silent server after 8 seconds. Good for live radio and cameras on a good network."
-        case .normal: "Starts at an ordinary pace and keeps about 2 seconds ahead. Gives up on a silent server after 20 seconds."
+        case .normal: "Starts at an ordinary pace and reads about 12 seconds ahead. Gives up on a silent server after 20 seconds."
         case .long: "Reads about 30 seconds ahead, so short network drops go unnoticed. Starts a little slower and uses more memory."
         }
     }
 
     /// Seconds of media the reader may run ahead of what is playing (the engine's packet queues), on top of its normal depth.
-    var extraReadAheadSeconds: Double { self == .long ? 30 : 0 }
+    var extraReadAheadSeconds: Double { switch self { case .lowLatency: 0; case .normal: 10; case .long: 30 } }
+
+    /// How much of a film from a server stays in memory, from what the film needs a second: what is read ahead of the clock (the usual 2 s and the
+    /// cache's own) and 15 s behind it, for a jump back or another sound track. At least 32 MB, at most 192 MB, on a Mac with 8 GB or less 96 MB.
+    func keptBytes(size: Int64, duration: Double, memory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> Int64 {
+        let most: Int64 = memory <= 8 << 30 ? 96 << 20 : 192 << 20
+        guard size > 0, duration > 0 else { return 32 << 20 }
+        let wanted = Double(size) / duration * (extraReadAheadSeconds + 2 + 15)
+        return min(most, max(32 << 20, wanted.isFinite ? Int64(min(wanted, Double(most))) : most))
+    }
     var timeoutSeconds: Int { switch self { case .lowLatency: 8; case .normal: 20; case .long: 30 } }
     var probeSize: Int? { switch self { case .lowLatency: 256_000; case .normal: nil; case .long: 10_000_000 } }
     var analyzeMicroseconds: Int? { switch self { case .lowLatency: 1_000_000; case .normal: nil; case .long: 10_000_000 } }
