@@ -200,6 +200,8 @@ final class TimeShiftBuffer: @unchecked Sendable {
             if type == AVMEDIA_TYPE_VIDEO, s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0, video < 0 { video = i }
             if type == AVMEDIA_TYPE_AUDIO, audio < 0 { audio = i }
         }
+        hasTimes = (context.pointee.iformat?.pointee.flags ?? 0) & AVFMT_NOTIMESTAMPS == 0
+        comesInPieces = context.pointee.iformat?.pointee.name.map { ["hls", "dash"].contains(String(cString: $0)) } ?? false
         hasVideoAnchor = video >= 0
         anchorStream = video >= 0 ? video : max(0, audio)
         folder = policy.useDisk ? TimeShiftFolders.makeRunFolder() : nil
@@ -252,12 +254,30 @@ final class TimeShiftBuffer: @unchecked Sendable {
 
     // MARK: Pump
 
+    /// The stream says when its pictures belong. A web camera that sends one JPEG after another does not: FFmpeg takes 25 a second for granted, so a camera with ten
+    /// would always seem to be late, and to be waited for. Its pictures are shown as they come.
+    let hasTimes: Bool
+    /// The stream comes as a list of pieces.
+    let comesInPieces: Bool
+    /// A list brings a whole piece at a time: how long nothing comes between two of them (the middle one of the last five waits, so that one outage does not
+    /// count; the very first is only the rest of a piece). 0 for a stream that comes evenly.
+    private var waits: [Double] = []
+    private var waited = 0
+    var usualWait: Double { state.lock(); defer { state.unlock() }; return waits.isEmpty ? 0 : min(10, waits.sorted()[waits.count / 2]) }
+    private func note(wait seconds: Double) {
+        state.lock(); defer { state.unlock() }
+        waited += 1
+        guard waited > 1 else { return }
+        waits.append(seconds)
+        if waits.count > 5 { waits.removeFirst() }
+    }
+
     /// Tests only: called before every read of the connection (a read nothing can end is stood in for here).
     nonisolated(unsafe) static var beforeRead: (@Sendable () -> Void)?
 
     private func pump() {
         var errors = 0
-        var lastAnchor = -Double.infinity
+        var lastAnchor = -Double.infinity, silentUntil = -Double.infinity
         // A live stream whose clock jumps (an ad splice, a restarted encoder) is stored on one running timeline, so playing at the live
         // edge goes on and the rewind history is kept.
         let jumps = context.pointee.iformat?.pointee.name.map { ["mpegts", "mpeg", "hls", "flv"].contains(String(cString: $0)) } ?? false
@@ -271,12 +291,16 @@ final class TimeShiftBuffer: @unchecked Sendable {
         while !isStopped, !gate.pumpCancelled {
             guard let packet = Packet() else { store.end(code: -12); return }
             Self.beforeRead?()
+            let asked = ProcessInfo.processInfo.systemUptime
             let r = av_read_frame(context, packet.pointer)
             if onRead(r, packet) {
                 // Reconnects came faster than the limit: end the stream here so the player's own retry (with waits) decides.
                 store.end(code: Demuxer.connectionGaveUp)
                 return
             }
+            let now = ProcessInfo.processInfo.systemUptime
+            if comesInPieces, now - asked > 0.3 { note(wait: now - asked) }
+            if now - asked > 1 { silentUntil = now }
             if r < 0 {
                 if r == REEL_AVERROR_EOF { store.end(code: 0); return }
                 if gate.pumpCancelled { return }
@@ -296,7 +320,7 @@ final class TimeShiftBuffer: @unchecked Sendable {
             if jumps {
                 let program = av_find_program_from_stream(context, nil, Int32(index))?.pointee.id ?? -1
                 let raw = FFmpeg.seconds(packet.pointer.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointer.pointee.dts : packet.pointer.pointee.pts, stream.pointee.time_base)
-                continuity[program, default: TimelineContinuity()].apply(packet.pointer, timeBase: stream.pointee.time_base, leads: type != AVMEDIA_TYPE_SUBTITLE)
+                continuity[program, default: TimelineContinuity()].apply(packet.pointer, timeBase: stream.pointee.time_base, leads: type != AVMEDIA_TYPE_SUBTITLE, afterWait: now - silentUntil < 1)
                 if index == anchorStream, let raw, let shift = continuity[program]?.usedSeconds { noteClock(shift: shift, raw: raw) }
             }
             let p = packet.pointer.pointee

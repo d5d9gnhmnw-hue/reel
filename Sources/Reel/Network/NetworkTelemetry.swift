@@ -85,6 +85,11 @@ final class NetworkSession: @unchecked Sendable {
     private var lackedAtStart: Int?
     func noteMissingAtStart(_ n: Int) { lock.lock(); lackedAtStart = n; lock.unlock() }
 
+    /// A station, by its own headers.
+    var isStation: Bool { lock.lock(); defer { lock.unlock() }; return station != nil }
+    /// Cameras and multicasts, by their protocol.
+    var isCamera: Bool { ["RTSP / RTP", "UDP / RTP multicast", "Secure RTP"].contains(protocolLabel) }
+
     /// Radio, cameras and broadcasts: a source that ending means the connection dropped, not that a program finished.
     var isLive: Bool {
         lock.lock(); defer { lock.unlock() }

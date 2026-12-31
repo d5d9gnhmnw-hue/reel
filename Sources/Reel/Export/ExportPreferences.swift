@@ -42,8 +42,7 @@ final class ExportPreferences {
         recordingFolderPath = defaults.string(forKey: "export.recordingFolderPath")
         notifyWhenDone = defaults.object(forKey: "export.notifyWhenDone") as? Bool ?? true
         exportFolderPath = defaults.string(forKey: "export.exportFolderPath") ?? ""
-        let q = defaults.object(forKey: "export.defaultQuality") as? Double ?? 0.6
-        defaultQuality = min(max(q, 0), 1)
+        defaultQuality = Preferences.number(defaults.object(forKey: "export.defaultQuality"), default: 0.6, in: 0...1)
         liveContainer = defaults.string(forKey: "export.liveContainer") ?? "auto"
     }
 

@@ -182,10 +182,19 @@ enum PlaylistFile {
         return result
     }
 
-    /// The comma that starts the title: the first comma outside quotes after the last quote, else the last comma outside quotes. One pass
-    /// (a hostile line of a million commas and a closing quote once took minutes, when every comma looked ahead for a quote).
+    /// The comma that starts the title: the first comma outside quotes after the last quoted attribute value (`key="…"`; a quote elsewhere belongs to the
+    /// title), else the first comma. With quotes that do not add up, the last comma outside quotes. Two passes (a hostile line of a million commas and a closing
+    /// quote once took minutes, when every comma looked ahead for a quote).
     static func lastCommaOutsideQuotes(in text: String) -> String.Index? {
-        let lastQuote = text.lastIndex(of: "\"")
+        var lastQuote: String.Index?
+        var open = false, before: Character = " "
+        for i in text.indices {
+            let ch = text[i]
+            if ch == "\"" {
+                if open { open = false; lastQuote = i } else if before == "=" { open = true }
+            }
+            before = ch
+        }
         var inQuotes = false
         var last: String.Index?
         var i = text.startIndex

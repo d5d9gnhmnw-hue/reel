@@ -95,13 +95,14 @@ final class TimeShiftStreamTests: XCTestCase {
     }
 
     func testTheFolderIsGoneWhenTheDemuxerIsReleased() throws {
+        let openBefore = TimeShiftFolders.openFolderCount      // (TimeShiftStoreTests makes folders that only the end of the process removes)
         let url = try serveLive(try Self.liveFile(seconds: 10), speed: 2)
         var demuxer: Demuxer? = try Demuxer(url: url, shift: ShiftPolicy(maxSeconds: 300, maxBytes: 1 << 30))
         XCTAssertNotNil(demuxer?.shift)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path).count, 1)
         demuxer = nil
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: base.path).count, 0)
-        XCTAssertEqual(TimeShiftFolders.openFolderCount, 0)
+        XCTAssertEqual(TimeShiftFolders.openFolderCount, openBefore)
     }
 
     func testAFileWithALengthIsNeverBuffered() throws {

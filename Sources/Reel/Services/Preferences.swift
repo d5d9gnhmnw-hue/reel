@@ -199,22 +199,22 @@ final class Preferences {
 
     /// The title (as the URL with its #title fragment) a disc was last played at, so opening the whole disc again resumes there.
     func lastDiscURL(for identity: String) -> URL? {
-        guard let text = (defaults.dictionary(forKey: "discLastTitle") as? [String: String])?[identity] else { return nil }
+        guard let text = (defaults.table("discLastTitle") as [String: String])[identity] else { return nil }
         return URL(string: text)
     }
 
     /// What the disc at `identity` looked like when `setLastDiscURL` was last called (`DiscFingerprint`); nil for a disc noted before this existed.
-    func discFingerprint(for identity: String) -> String? { (defaults.dictionary(forKey: "discFingerprint") as? [String: String])?[identity] }
+    func discFingerprint(for identity: String) -> String? { (defaults.table("discFingerprint") as [String: String])[identity] }
 
     func setDiscFingerprint(_ value: String?, for identity: String) {
-        var all = (defaults.dictionary(forKey: "discFingerprint") as? [String: String]) ?? [:]
+        var all = defaults.table("discFingerprint") as [String: String]
         if let value { all[identity] = value } else { all.removeValue(forKey: identity) }
         while all.count > 100, let drop = all.keys.sorted().first { all.removeValue(forKey: drop) }
         defaults.set(all, forKey: "discFingerprint")
     }
 
     func setLastDiscURL(_ url: URL?, for identity: String) {
-        var all = (defaults.dictionary(forKey: "discLastTitle") as? [String: String]) ?? [:]
+        var all = defaults.table("discLastTitle") as [String: String]
         if let url { all[identity] = url.absoluteString } else { all.removeValue(forKey: identity) }
         while all.count > 100, let drop = all.keys.sorted().first { all.removeValue(forKey: drop) }
         defaults.set(all, forKey: "discLastTitle")
@@ -240,7 +240,7 @@ final class Preferences {
         var all = positions
         let had = all[key] != nil
         var lengths = positionDurations
-        var order = (defaults.stringArray(forKey: "positionsOrder") ?? []).filter { all[$0] != nil && $0 != key }
+        var order = (defaults.strings("positionsOrder")).filter { all[$0] != nil && $0 != key }
         // Entries saved before the order list existed have no age; they go first (oldest) in key order.
         let unordered = all.keys.filter { !order.contains($0) && $0 != key }.sorted()
         order = unordered + order
@@ -273,7 +273,8 @@ final class Preferences {
             defaults.set(all.filter { !$0.key.hasPrefix(prefix) }, forKey: table)
         }
         for list in ["positionsOrder", "trackChoicesOrder", "seriesChoicesOrder", "settledPlaces"] {
-            guard let all = defaults.stringArray(forKey: list), all.contains(where: { $0.hasPrefix(prefix) }) else { continue }
+            let all = defaults.strings(list)
+            guard all.contains(where: { $0.hasPrefix(prefix) }) else { continue }
             defaults.set(all.filter { !$0.hasPrefix(prefix) }, forKey: list)
         }
         ProjectionMemory.forgetEntries(prefix: prefix)
@@ -305,7 +306,7 @@ final class Preferences {
     }
 
     /// The addresses that have had a place of their own (cleared since) or have taken over a copy's: they take no other file's again.
-    private var settledPlaces: [String] { defaults.stringArray(forKey: "settledPlaces") ?? [] }
+    private var settledPlaces: [String] { defaults.strings("settledPlaces") }
 
     private func settle(_ key: String) {
         defaults.set(Array((settledPlaces.filter { $0 != key } + [key]).suffix(500)), forKey: "settledPlaces")
@@ -344,9 +345,9 @@ final class Preferences {
            found.sameFile || !settledPlaces.contains(key) {
             let old = found.key
             if !found.sameFile { settle(key) }
-            var order = defaults.stringArray(forKey: "positionsOrder") ?? []
+            var order = defaults.strings("positionsOrder")
             var lengths = positionDurations, hidden = continueWatchingHidden
-            var trackOrder = defaults.stringArray(forKey: "trackChoicesOrder") ?? []
+            var trackOrder = defaults.strings("trackChoicesOrder")
             if let place = places[old] { Self.insertCapped(key: key, value: place, into: &places, order: &order, cap: 200) }
             if let length = lengths[old] { lengths[key] = length }
             if let at = hidden[old] { hidden[key] = at }
@@ -383,13 +384,13 @@ final class Preferences {
     }
 
     private var positionDurations: [String: Double] {
-        defaults.dictionary(forKey: "positionDurations") as? [String: Double] ?? [:]
+        defaults.table("positionDurations")
     }
 
     /// Every resume point, newest first (the order they were saved in).
     func resumePoints() -> [(url: URL, position: Double)] {
         let all = positions
-        let order = defaults.stringArray(forKey: "positionsOrder") ?? []
+        let order = defaults.strings("positionsOrder")
         let unordered = all.keys.filter { !order.contains($0) }.sorted()
         return (unordered + order).reversed().compactMap { key in
             guard let seconds = all[key], seconds.isFinite, seconds > 0, let url = URL(string: key) else { return nil }
@@ -414,11 +415,11 @@ final class Preferences {
     }
 
     private var continueWatchingHidden: [String: Double] {
-        defaults.dictionary(forKey: "continueWatchingHidden") as? [String: Double] ?? [:]
+        defaults.table("continueWatchingHidden")
     }
 
     private var positions: [String: Double] {
-        defaults.dictionary(forKey: "positions") as? [String: Double] ?? [:]
+        defaults.table("positions")
     }
 
     // MARK: Track choices (last 200 files)
@@ -438,7 +439,7 @@ final class Preferences {
         change(&entry)
         guard let data = try? JSONEncoder().encode(entry) else { return }
         var all = trackData
-        var order = defaults.stringArray(forKey: "trackChoicesOrder") ?? []
+        var order = defaults.strings("trackChoicesOrder")
         Self.insertCapped(key: NetworkSource.storageKey(url), value: data, into: &all, order: &order, cap: Self.entryCap)
         defaults.set(all, forKey: "trackChoices")
         defaults.set(order, forKey: "trackChoicesOrder")
@@ -477,7 +478,7 @@ final class Preferences {
     }
 
     private var trackData: [String: Data] {
-        defaults.dictionary(forKey: "trackChoices") as? [String: Data] ?? [:]
+        defaults.table("trackChoices")
     }
 
     // MARK: Series memory (last 200 folders, keyed by a hash of the folder path)
@@ -503,7 +504,7 @@ final class Preferences {
         entry.series = series
         guard let data = try? JSONEncoder().encode(entry) else { return }
         var all = seriesData
-        var order = defaults.stringArray(forKey: "seriesChoicesOrder") ?? []
+        var order = defaults.strings("seriesChoicesOrder")
         Self.insertCapped(key: key, value: data, into: &all, order: &order, cap: Self.entryCap)
         defaults.set(all, forKey: "seriesChoices")
         defaults.set(order, forKey: "seriesChoicesOrder")
@@ -513,7 +514,7 @@ final class Preferences {
     var seriesFolderCount: Int { seriesData.count }
 
     private var seriesData: [String: Data] {
-        defaults.dictionary(forKey: "seriesChoices") as? [String: Data] ?? [:]
+        defaults.table("seriesChoices")
     }
 
     // MARK: Window frame
@@ -528,4 +529,14 @@ final class Preferences {
             if let newValue { defaults.set(NSStringFromRect(newValue), forKey: "windowFrame") } else { defaults.removeObject(forKey: "windowFrame") }
         }
     }
+}
+
+/// The tables and lists of the settings. An entry of another kind (set by hand or by another program) is left out, not all the others with it.
+extension UserDefaults {
+    func table<Value>(_ key: String) -> [String: Value] {
+        guard let all = dictionary(forKey: key) else { return [:] }
+        return all as? [String: Value] ?? all.compactMapValues { $0 as? Value }
+    }
+
+    func strings(_ key: String) -> [String] { array(forKey: key)?.compactMap { $0 as? String } ?? [] }
 }

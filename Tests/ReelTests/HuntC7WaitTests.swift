@@ -221,8 +221,9 @@ final class HuntC7WaitTests: XCTestCase {
         XCTAssertEqual(e.sourceWaits.count, 0)
     }
 
-    /// A live stream goes on without the viewer: the clock keeps up with it, with and without the rewind buffer.
-    func testALiveStreamIsNotWaitedFor() throws {
+    /// A live stream with the rewind buffer is waited for like a film: what comes after a stop of its server would otherwise all be late. (Until 2.0.8 the clock
+    /// ran on.) Without the buffer there is no way back to the edge, so there the clock keeps up with it.
+    func testALiveStreamIsWaitedForOnlyWithTheRewindBuffer() throws {
         for policy in [ShiftPolicy.fromSettings(), nil] {
             let s = try C7.Server(try C7.film("ts"), seconds: 60, allowed: 6, contentType: "video/mp2t", knownLength: false)
             servers.append(s)
@@ -234,8 +235,13 @@ final class HuntC7WaitTests: XCTestCase {
             C7.spin(12) { e.currentTime > 0.5 }
             let from = e.currentTime, began = Date()
             C7.spin(8)
-            XCTAssertEqual(e.sourceWaits.count, 0)
-            XCTAssertEqual(e.currentTime - from, Date().timeIntervalSince(began), accuracy: 0.4, "the clock stood")
+            if policy != nil {
+                XCTAssertTrue(e.isWaitingForSource)
+                XCTAssertLessThan(e.currentTime, 6.5, "the clock ran past what was sent")
+            } else {
+                XCTAssertEqual(e.sourceWaits.count, 0)
+                XCTAssertEqual(e.currentTime - from, Date().timeIntervalSince(began), accuracy: 0.4, "the clock stood")
+            }
             e.shutdown()
         }
     }

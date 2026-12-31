@@ -1581,23 +1581,62 @@ final class HybridEngine: NSObject, PlaybackEngine {
     private static let leastStand = 0.5
     private var standsAgain: Bool { standsSince.map { $0 - lastStandEnded < 10 } ?? false }
 
-    /// What comes in when it is made (a camera, a radio station, a rewind buffer) goes on without the viewer: the clock keeps up with it as
-    /// ever, and what was missed is gone or can be gone back to. The same for a disc's menu, which waits for the viewer. Everything else is the same film a moment later:
-    /// a download or a recording too, as long as its writer goes on.
+    /// A live stream that is kept for rewinding is waited for like a film on a slow drive: a clock that ran on while the server stood would pass everything that
+    /// comes after, and sound and picture would stay away for good. (Only where the stream says when its pictures belong: see `TimeShiftBuffer.hasTimes`.) The viewer is then as far behind as the server stood, and Go to Live brings them back (a camera
+    /// is brought back at once, `catchesUpAfterWaits`). Without the buffer there is no way back, so there the clock keeps up with what is made (a camera, a
+    /// channel); only a station, which is just sound, is waited for. A disc's menu waits for the viewer. A download or a recording is waited for as long as its
+    /// writer goes on, and everything else is the same film a moment later.
     private var canWaitForSource: Bool {
-        guard demuxer.shift == nil else { return false }
+        if let shift = demuxer.shift { return shift.hasTimes }
         if let growth = demuxer.growth { return !growth.source.isFinished }
         if let dvd = demuxer.disc as? DVDStream { return dvd.titleNumber != 0 && !dvd.menuState.still }
         if demuxer.url.isFileURL { return demuxer.url.pathExtension.lowercased() != "sdp" }
+        // (A station: sound alone, where being a few seconds behind harms nobody and silence does.)
+        if videoDecoder == nil, demuxer.network?.isStation == true { return true }
         return demuxer.network?.isLive != true && duration > 0
     }
+
+    /// A camera, a multicast, and everything opened for low latency is watched for what happens now: better a hole than being behind. After a wait, what came
+    /// all at once meanwhile is skipped.
+    private var catchesUpAfterWaits: Bool {
+        guard demuxer.shift != nil, let network = demuxer.network else { return false }
+        return network.cacheMode == .lowLatency || network.isCamera
+    }
+
+    /// Looks a moment after a wait (a burst takes that long to be read) whether much more is there than the wait was for.
+    private func catchUpAfterWait() {
+        let generation = prebufferGeneration, cushion = secondsToGoOn
+        // It stood again right after it had skipped: this source sends a lot at once and then nothing for a while (a list of long pieces, or a server that makes
+        // one stream of such a list). Skipped to the very end each time, it would play half a second of every piece and stand for the rest. So that much is left.
+        if let since = standsSince, since - lastCatchUp < keptAtCatchUp + 2 {
+            keptAtCatchUp = min(10, keptAtCatchUp + Self.uptime - since)
+            return
+        }
+        if Self.uptime - lastCatchUp > 60 { keptAtCatchUp = 0.5 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.prebufferGeneration == generation, self.isPlaying, !self.isShutDown, let shift = self.demuxer.shift, let end = self.demuxer.liveTimeline?.end else { return }
+                // (A list whose rhythm is not known yet is not skipped in.)
+                guard !shift.comesInPieces || shift.usualWait > 0 else { return }
+                let left = max(self.keptAtCatchUp, shift.usualWait > 0 ? shift.usualWait + 0.5 : 0)
+                guard end - self.currentTime > max(cushion, left) + Self.backlogSkipped else { return }
+                self.lastCatchUp = Self.uptime
+                self.seek(to: end - left)
+            }
+        }
+    }
+    /// When it last skipped, and how much it leaves before the end.
+    private var lastCatchUp = -TimeInterval.infinity, keptAtCatchUp = 0.5
+    /// How much more than the wait was for counts as a backlog worth skipping.
+    static let backlogSkipped = 1.5
 
     /// How long before the end of what is queued the clock stops: the two ticks it takes to be sure, and a little, so that nothing is cut.
     private var standMargin: Double { (0.08 + 2 / (info?.isAudioOnly == true ? Double(MusicClock.audioOnlyRate) : 30)) * max(1, Double(desiredRate)) }
 
     /// The reader waits, and what it had read ahead is used up. Everything has been handed over already at the known end of the file (which a growing one does not have).
     private func hasRunDry(_ s: Session, at time: Double) -> Bool {
-        s.progress.isWaiting && s.isEmpty(before: time + standMargin) && canWaitForSource && (demuxer.growth != nil || !(duration > 0 && s.lastSampleEnd >= duration - 0.1))
+        s.progress.isWaiting && s.isEmpty(before: time + standMargin) && canWaitForSource
+            && (demuxer.growth != nil || demuxer.shift != nil || !(duration > 0 && s.lastSampleEnd >= duration - 0.1))
     }
 
     /// Stops the clock until enough is there again. It is the state a run is in while it fills its renderers for the first time, so Pause, Play, a jump, another
@@ -1656,7 +1695,10 @@ final class HybridEngine: NSObject, PlaybackEngine {
             // (A disc that comes to a picture it holds has nothing more to give until the viewer, or its time, goes on.)
             if again ? canGoOn(s, settled: &settled) || !canWaitForSource || s.failure != nil : (videoReady && audioReady) || overdue || s.failure != nil {
                 isPrebuffering = false
-                if again { waitsSince = nil; standIsOver() }
+                if again {
+                    if catchesUpAfterWaits, pendingPlay { catchUpAfterWait() }
+                    waitsSince = nil; standIsOver()
+                }
                 if let failure = s.failure { fail(failure) }
                 else if let nothing = noPlayableMedia(in: s) { fail(nothing) }
                 if pendingPlay {

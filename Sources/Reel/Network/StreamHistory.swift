@@ -27,7 +27,7 @@ final class StreamHistory: @unchecked Sendable {
     var entries: [String] {
         lock.lock(); defer { lock.unlock() }
         // The stored list can be damaged or hand-edited: an address that is not an address, an enormous one, a login or token left in it, or thousands of entries.
-        let stored = (defaults.array(forKey: key) as? [String]) ?? []
+        let stored = defaults.strings(key)
         var out: [String] = []
         for text in stored where out.count < Self.limit {
             guard text.count <= 4096, text.contains("://"), URL(string: text) != nil else { continue }
@@ -40,7 +40,7 @@ final class StreamHistory: @unchecked Sendable {
         guard !url.isFileURL, !url.isSourceItem else { return }
         let shown = NetworkSource.redacted(url)
         lock.lock(); defer { lock.unlock() }
-        var list = ((defaults.array(forKey: key) as? [String]) ?? []).filter { $0 != shown }
+        var list = defaults.strings(key).filter { $0 != shown }
         list.insert(shown, at: 0)
         for dropped in list.dropFirst(Self.limit) { secrets.remove(account: dropped); known[dropped] = nil }
         defaults.set(Array(list.prefix(Self.limit)), forKey: key)

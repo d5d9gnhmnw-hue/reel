@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## 2.0.8 — 2026-12-31
+
+- Fixed: Live TV and radio play on after the server pauses for a few seconds. Before, the picture or the sound could stay gone.
+- Fixed: Go to Live no longer stalls right away in live streams that arrive in long pieces.
+- Fixed: When you catch up to live at a faster speed, playback returns to normal speed.
+- Changed: A live broadcast that was playing is retried for about three minutes, enough to sit out a router restart.
+- Fixed: A recording of a live source is saved to disk every two seconds, so much less is lost if Reel quits unexpectedly.
+- Fixed: At the end of a file that was still being written and has grown since, Play goes on from that place instead of starting over.
+- Fixed: Channel names with a comma before quotation marks are shown in full.
+- Fixed: When macOS keeps a film's folder closed to Reel, Reel now says so, and Media Info shows why no subtitle files or next episodes were found and where to allow it.
+- Changed: The questions macOS asks about your Desktop, Documents, Downloads, external and network drives now say what Reel does there.
+- Fixed: Install and Relaunch no longer does nothing while a dialog is open; Reel says what it is waiting for.
+- Fixed: On small screens the buttons of Convert, Edit Details and Stream to Network stay in sight.
+- Fixed: One damaged saved setting no longer makes Reel forget all your places, track choices or bookmarks.
+- Fixed: After your Mac has slept, a film or song from a server goes on without freezing when you press Play or jump.
+- Fixed: An MP4 whose server stops answering now reconnects, or says the connection was lost, instead of standing still without a word.
+- Fixed: After you close a player window, the media keys control the next one.
+
 ## 2.0.7 — 2026-12-30
 
 - Fixed: After a few steps back from the end of a film, Play goes on from the picture you see instead of starting the film over.

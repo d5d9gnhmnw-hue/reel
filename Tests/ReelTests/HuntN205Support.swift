@@ -21,7 +21,14 @@ enum N205 {
 
     /// The number of the picture the layer shows, nil when it does not say. (It says only while the clock stands and the layer is in a window.)
     static func shown(_ e: HybridEngine) -> Int? {
-        guard let buffer = e.displayLayer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
+        // Once in many thousand questions macOS gives no answer although the picture stands (Dec 31 2026: 1 of about 7,700 presses, there again 0.7 ms later):
+        // no answer is asked for again for a moment. A wrong picture is an answer.
+        var buffer = e.displayLayer.sampleBufferRenderer.displayedPixelBuffer()
+        for _ in 0..<20 where buffer == nil {
+            K6.spin(0.01)
+            buffer = e.displayLayer.sampleBufferRenderer.displayedPixelBuffer()
+        }
+        guard let buffer else { return nil }
         let image = CIImage(cvPixelBuffer: buffer)
         return images.createCGImage(image, from: image.extent).flatMap { try? number($0) }
     }

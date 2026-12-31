@@ -74,7 +74,7 @@ enum MiniPlayerLayout {
 extension Preferences {
     /// The width and corner the mini player was left with (kept apart from the normal window's remembered frame).
     var miniPlayerWidth: CGFloat? {
-        get { (defaults.object(forKey: "miniPlayerWidth") as? Double).map { CGFloat($0) } }
+        get { (defaults.object(forKey: "miniPlayerWidth") as? Double).flatMap { (1...100_000).contains($0) ? CGFloat($0) : nil } }
         set { if let newValue { defaults.set(Double(newValue), forKey: "miniPlayerWidth") } else { defaults.removeObject(forKey: "miniPlayerWidth") } }
     }
     var miniPlayerCorner: MiniCorner {

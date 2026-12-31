@@ -48,6 +48,11 @@ enum ProtectionCheck {
 /// Copies what arrives from a live source into a file, packet for packet, from the moment it starts until it is stopped (or the stream
 /// ends). Nothing is decoded or re-encoded. Timestamps are kept continuous across the jumps live sources make.
 final class LiveRecorder: @unchecked Sendable {
+    /// How often what FFmpeg holds back is handed to the drive.
+    nonisolated(unsafe) static var flushEvery: TimeInterval = 2
+    /// Tests only: called before that (a drive that needs long for a write is stood in for here).
+    nonisolated(unsafe) static var beforeFlush: (@Sendable () -> Void)?
+
     struct Summary: Sendable {
         var url: URL
         var bytes: Int64
@@ -422,6 +427,7 @@ final class LiveRecorder: @unchecked Sendable {
         var state = Continuity(streamCount: inputs.count)
         var failures = 0
         var wroteTrailer = false
+        var flushed = ProcessInfo.processInfo.systemUptime
         defer { if !wroteTrailer, headerWritten, let oc { av_write_trailer(oc) } }
         let hasVideo = inputs.contains { ic.pointee.streams[$0]?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO }
         /// Writes one packet (the source's timestamps onto the continuous timeline, parts, limits). True when the recording should end.
@@ -474,7 +480,17 @@ final class LiveRecorder: @unchecked Sendable {
             p.pointee.dts = fixed
         }
         if p.pointee.dts != noPts { state.lastDTS[outIndex] = p.pointee.dts }
-        let w = av_interleaved_write_frame(oc, p)
+        var w = av_interleaved_write_frame(oc, p)
+        // What FFmpeg holds back (256 KB, or a Matroska block of 5 s: 16 s of a radio station) is lost when the app ends unexpectedly.
+        if w >= 0, ProcessInfo.processInfo.systemUptime - flushed >= Self.flushEvery {
+            flushed = ProcessInfo.processInfo.systemUptime
+            w = av_write_frame(oc, nil)
+            if w >= 0, let pb = oc.pointee.pb {
+                Self.beforeFlush?()
+                avio_flush(pb)
+                w = min(0, pb.pointee.error)
+            }
+        }
         if w < 0 {
             let why = MediaConverter.plainMessage(w)
             throw ConvertError.failed("Could not write the recording: \(why)\(why.hasSuffix(".") ? "" : ".") \(whatIsKept)")

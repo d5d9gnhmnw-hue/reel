@@ -92,7 +92,7 @@ enum BookSpeed {
 
     static func remember(_ speed: Float, for url: URL, defaults: UserDefaults = StateIsolation.defaults) {
         var all = defaults.dictionary(forKey: key) ?? [:]
-        var order = defaults.stringArray(forKey: key + ".order") ?? []
+        var order = defaults.strings(key + ".order")
         all[url.path] = Double(speed)
         order.removeAll { $0 == url.path }
         order.append(url.path)

@@ -10,7 +10,16 @@ extension PlayerModel {
         let timeline = engine.liveTimeline
         if timeline != liveTimeline { liveTimeline = timeline }
         if let timeline, abs(duration - timeline.end) > 0.001 { duration = timeline.end }
+        // Faster than it is made, a broadcast has nothing more to give at its edge: from there on it plays as it comes. (A broadcast that has ended, and a file
+        // that is still being written, keep the speed.)
+        if rate > 1, let timeline, timeline.kind == .timeShift, !timeline.isFinished, timeline.behind(engine.currentTime) < Self.caughtUp {
+            rate = 1
+            flash(symbol: "dot.radiowaves.left.and.right", text: "Live")
+        }
     }
+
+    /// This close to the newest picture a faster speed has caught up.
+    static var caughtUp: Double { 1.2 }
 
     /// The Go to Live / Go to End item and the Live button: only while there is a timeline that moves.
     var canGoToLive: Bool { liveTimeline != nil && engine != nil && status == .ready }

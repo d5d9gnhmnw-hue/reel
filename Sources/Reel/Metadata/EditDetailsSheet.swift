@@ -284,7 +284,7 @@ struct EditDetailsSheet: View {
             Divider().hdrControl()
             footer
         }
-        .frame(width: Self.size.width, height: model.supportsChapters ? Self.chapterHeight : Self.size.height)
+        .frame(width: Self.size.width, height: SheetRoom.height(model.supportsChapters ? Self.chapterHeight : Self.size.height))
         .task { await model.load() }
         // The sheet appears with every field off, so none gets the cursor by itself: it goes to Title once they come on. Nothing can
         // have taken it meanwhile.

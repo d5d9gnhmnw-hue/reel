@@ -213,6 +213,8 @@ struct ReconnectPolicy: Equatable {
     var maxDelay: Double
 
     static let standard = ReconnectPolicy(maxAttempts: 5, firstDelay: 1, factor: 2, maxDelay: 15)
+    /// A broadcast or a station that has played: about three minutes of waits (a router that starts again takes two).
+    static let broadcast = ReconnectPolicy(maxAttempts: 14, firstDelay: 1, factor: 2, maxDelay: 15)
 
     /// Seconds to wait before attempt number `attempt` (1-based); nil once the attempts are used up.
     func delay(beforeAttempt attempt: Int) -> Double? {

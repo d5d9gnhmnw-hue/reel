@@ -288,6 +288,7 @@ struct TrackMenuContent: View {
                         .help(track.disabledReason ?? "")
                 }
                 Button("Load Subtitle File…") { WindowManager.shared.showSubtitlePanel() }
+                if model.folderRefusal != nil { Text(PlayerModel.folderIsClosedMenuLine) }   // HDR-exempt: in a menu, which macOS draws
             }
         }
     }

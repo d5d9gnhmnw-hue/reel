@@ -344,12 +344,21 @@ final class NativeEngine: NSObject, PlaybackEngine {
     /// (see Standstill) is woken; it goes on at the same place once the server is back.
     func secondsStanding() -> Double {
         guard let item, item.status == .readyToPlay else { return 0 }
-        let loaded = item.loadedTimeRanges.reduce(0) { $0 + $1.timeRangeValue.duration.seconds }
-        if standstill.look(place: currentTime, loaded: loaded, rate: desiredRate, plays: isPlaying, jumps: isSeeking, now: ProcessInfo.processInfo.systemUptime) {
+        let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
+        let loaded = ranges.reduce(0) { $0 + $1.duration.seconds }
+        // How far the film is there from this place on (what lies far ahead from an earlier visit does not count).
+        let end = ranges.first { $0.end.seconds >= currentTime - 1 }?.end.seconds ?? 0
+        // Only a player that waits for more, and has not all of it yet, waits for its server.
+        waitsForServer = !item.isPlaybackLikelyToKeepUp && (loadedDuration <= 0 || end < loadedDuration - 1)
+        if standstill.look(place: currentTime, loaded: loaded, end: end, rate: desiredRate, plays: isPlaying, jumps: isSeeking, now: ProcessInfo.processInfo.systemUptime) {
             player.playImmediately(atRate: desiredRate)
         }
         return standstill.seconds
     }
+
+    private var waitsForServer = false
+    /// Since when its server has sent nothing for the film that stands (as of the last `secondsStanding`).
+    var secondsOfSilence: Double { waitsForServer ? standstill.silence : 0 }
 
     private func loadMetadata() async {
         defer { heardFromAsset(nil) }

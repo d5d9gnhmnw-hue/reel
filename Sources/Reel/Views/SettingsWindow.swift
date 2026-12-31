@@ -92,6 +92,12 @@ enum SettingsWindow {
     static func close() { window?.close() }
 }
 
+/// How high a sheet can be on the screen the person works on: macOS keeps 32 points above it, and what does not fit is cut off at the bottom, where its buttons are.
+@MainActor
+enum SheetRoom {
+    static func height(_ wanted: CGFloat) -> CGFloat { min(wanted, max(360, SettingsWindow.visibleFrames().main.height - 40)) }
+}
+
 /// Esc closes the Settings window, as ⌘W does, but only one thing at a time: a popover (its Esc arrives here as well) closes alone, and in a text field
 /// the first Esc only leaves the field, so what was typed there is not lost to one key.
 final class SettingsPanelWindow: NSWindow {

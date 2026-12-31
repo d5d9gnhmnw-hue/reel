@@ -16,6 +16,8 @@ struct NetworkPlayback {
     var announcedReconnects = 0
     /// The card stands and the film's server is asked now and then whether it is back.
     var isAwaitingServer = false
+    /// The Mac slept since the film's line was last opened (PlayerModel+Away.swift).
+    var lineIsDoubtful = false
     /// The card as it came, for a title of a source: what the questions turn up does not change it.
     var waitingCard: SourceCard?
     /// The server answered and said no: its words, in place of the card's.
@@ -123,6 +125,7 @@ extension PlayerModel {
         networkPlayback.isRetrying = false
         forgetLostServer()
         networkPlayback.isAwaitingRetry = false
+        networkPlayback.lineIsDoubtful = false
         // A file the viewer opens starts with a clean slate; a retry keeps a pause.
         if !retrying { pausedByViewer = false }
         // A station that is still being read is not what is on screen now.
@@ -369,7 +372,9 @@ extension PlayerModel {
         guard let url, NetworkSettings.shared.reconnectAutomatically,
               ReconnectPolicy.isRetryable(code: code, addressIsGood: networkPlayback.hasPlayed || openStep != 0) else { return false }
         startCountAnew()
-        let policy = ReconnectPolicy.standard
+        // Nobody can go on with a broadcast later, so it is tried for longer. Not where the server says that there is nothing for us (404, 403).
+        let isBroadcast = networkPlayback.hasPlayed && (networkPlayback.isBroadcast || networkSession?.hasNoLength == true)
+        let policy = isBroadcast && code != NetworkError.notFound && code != NetworkError.forbidden ? ReconnectPolicy.broadcast : ReconnectPolicy.standard
         // The next film of a list does not keep the evening waiting for a server that says no.
         let refusedNext = openStep != 0 && NetworkError.isRefusal(code)
         let attempt = networkPlayback.attempts + 1, tries = refusedNext ? 2 : policy.maxAttempts
@@ -576,6 +581,9 @@ extension PlayerModel {
         networkPlayback.titleObserver = nil
     }
 
+    /// How long the system player waits for a server that sends nothing new. (Changed in tests.)
+    static var silenceAtMost: TimeInterval = 45
+
     /// Once a second: is the stream silent while the picture is about to run out of data?
     private func networkMonitorTick() {
         guard isNetworkSource, let session = networkSession else { stopNetworkMonitor(); return }
@@ -587,9 +595,20 @@ extension PlayerModel {
         // After a jump nothing is read ahead at the new place, whatever the old one had. A film that stands waits for a server that is slow as well as for a silent one.
         let hybrid = engine as? HybridEngine
         let waits = status == .ready && (hybrid?.secondsWaitingForPlace ?? 0) > 3 && (session.secondsSinceData > 3 || hybrid?.isWaitingForSource == true)
-        let stalled = waits || Self.isStalled(playing: isPlaying && status == .ready, snapshot: session.snapshot(playhead: currentTime), idle: session.secondsSinceData)
+        let stalled = waits || Self.isStalled(playing: isPlaying && status == .ready, snapshot: networkNumbers(session), idle: session.secondsSinceData)
         // The system player keeps what it has read to itself: its clock tells.
         let stands = status == .ready && ((engine as? NativeEngine)?.secondsStanding() ?? 0) > 3
+        // It would wait without end, and begin to play whenever the server is back, hours later. As in the other engine: tries, then the card.
+        if stands, !networkPlayback.isAwaitingRetry, !isScrubbing, duration > 0, liveTimeline == nil, !playsElsewhere, let silence = (engine as? NativeEngine)?.secondsOfSilence, silence > Self.silenceAtMost {
+            keepLostPlace(currentTime)
+            if networkPlaybackFailed(FFmpegError(Demuxer.connectionGaveUp, "The server stopped answering")) { return }
+            if !NetworkSettings.shared.reconnectAutomatically {   // (as a film of the other engine: the card at once, and nothing plays behind it later)
+                saveResumePoint()
+                (engine as? NativeEngine)?.pause()
+                failLoad("The connection was lost.")
+                return
+            }
+        }
         if stalled || stands {
             if !networkPlayback.stalled { noteSource(.buffering) }
             networkPlayback.stalled = true
@@ -612,7 +631,14 @@ extension PlayerModel {
         guard let session = networkSession else { return [] }
         // The native engine reads the address itself (its own connection, buffering and recovery); the numbers below are FFmpeg's.
         if engineKind == .native { return [("Network", "\(session.protocolLabel) · read by AVFoundation (its own buffering and reconnects)")] }
-        return NetworkSession.rows(session.snapshot(playhead: currentTime))
+        return NetworkSession.rows(networkNumbers(session))
+    }
+
+    /// With a rewind buffer the buffer says how much is there to play: the session only knows the stream's own clock, which jumps, and which the buffer closes up.
+    private func networkNumbers(_ session: NetworkSession) -> NetworkSession.Snapshot {
+        var numbers = session.snapshot(playhead: currentTime)
+        if let timeline = engine?.liveTimeline, timeline.kind == .timeShift, numbers.readAheadSeconds != nil { numbers.readAheadSeconds = timeline.behind(currentTime) }
+        return numbers
     }
 
     /// A live network stream (a station that sends song titles, a camera, a broadcast: no length) is played by the extended

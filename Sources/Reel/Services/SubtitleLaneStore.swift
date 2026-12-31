@@ -49,7 +49,8 @@ extension Preferences {
 
     /// The text encoding the viewer chose for a subtitle file (Subtitles ▸ Text Encoding); nil means Automatic.
     func rememberedSubtitleEncoding(for url: URL) -> SubtitleTextEncoding? {
-        guard url.isFileURL, let all = defaults.dictionary(forKey: "subtitleEncodings") as? [String: String] else { return nil }
+        guard url.isFileURL else { return nil }
+        let all: [String: String] = defaults.table("subtitleEncodings")
         return SubtitleTextEncoding.named(all[url.standardizedFileURL.absoluteString])
     }
 
@@ -57,8 +58,8 @@ extension Preferences {
     func rememberSubtitleEncoding(_ encoding: SubtitleTextEncoding?, for url: URL) {
         guard url.isFileURL else { return }
         let key = url.standardizedFileURL.absoluteString
-        var all = defaults.dictionary(forKey: "subtitleEncodings") as? [String: String] ?? [:]
-        var order = defaults.stringArray(forKey: "subtitleEncodingsOrder") ?? []
+        var all: [String: String] = defaults.table("subtitleEncodings")
+        var order = defaults.strings("subtitleEncodingsOrder")
         if let encoding {
             Self.insertCapped(key: key, value: encoding.id, into: &all, order: &order, cap: Self.encodingMemoryCap)
         } else {

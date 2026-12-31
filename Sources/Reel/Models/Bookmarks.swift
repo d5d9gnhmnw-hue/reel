@@ -253,7 +253,7 @@ struct BookmarkStore {
 
     init(defaults: UserDefaults) { self.defaults = defaults }
 
-    private var all: [String: Data] { defaults.dictionary(forKey: dataKey) as? [String: Data] ?? [:] }
+    private var all: [String: Data] { defaults.table(dataKey) }
 
     var videoCount: Int { all.count }
 
@@ -266,7 +266,7 @@ struct BookmarkStore {
     /// Stores `list` for the video (an empty list forgets the video).
     func save(_ list: [Bookmark], key: String) {
         var map = all
-        var order = defaults.stringArray(forKey: orderKey) ?? []
+        var order = defaults.strings(orderKey)
         let clean = BookmarkList.normalized(list)
         if clean.isEmpty {
             map.removeValue(forKey: key)

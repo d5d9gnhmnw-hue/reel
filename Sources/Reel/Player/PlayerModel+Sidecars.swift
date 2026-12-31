@@ -2,6 +2,27 @@ import Foundation
 
 /// The subtitle files beside the video, on the window's side: what is listed, what is read at once and what waits until it is chosen.
 extension PlayerModel {
+    /// Told once in a run of Reel; Media Info and the Subtitles menu say it for every such film.
+    static var didSayFolderIsClosed = false
+    static let folderIsClosedMessage = "Reel can’t look into this folder (see Media Info)"
+    static let folderIsClosedMenuLine = "Reel can’t look into this folder (see Media Info)"
+
+    /// Why the folder of the film in this window cannot be listed; nil when it can, or nobody had a reason to look.
+    var folderRefusal: SubtitleSidecars.FolderRefusal? { closedFolder.flatMap { $0.url == url ? $0.why : nil } }
+
+    /// The film plays (the person opened it), but the folder around it stays shut: no subtitle file is found and no next episode.
+    /// Said after whatever the open itself says ("Resumed at…"), which would else replace it at once.
+    func sayFolderIsClosed() {
+        guard folderRefusal != nil, !Self.didSayFolderIsClosed else { return }
+        let film = url
+        Task { @MainActor [weak self] in
+            for _ in 0..<60 where self?.hud != nil { try? await Task.sleep(for: .milliseconds(250)) }
+            guard let self, self.url == film, self.status == .ready, self.folderRefusal != nil, !Self.didSayFolderIsClosed else { return }
+            Self.didSayFolderIsClosed = true
+            self.flash(symbol: "folder.badge.minus", text: Self.folderIsClosedMessage)
+        }
+    }
+
     /// Before the engine starts: the order of the menu (name order), and the file the last episode's choice names.
     func noteSidecars(_ files: [SubtitleSidecars.File], first: SubtitleSidecars.File?) {
         sidecarOrder = files.map(\.reference.absoluteString)

@@ -10,15 +10,21 @@ struct Standstill {
     private var moved: Double?
     /// When the server last sent something, or the player was last woken.
     private var active = 0.0
+    /// How long nothing new has come from the server while the clock stood.
+    private(set) var silence = 0.0
+    private var heard = 0.0, farthest = 0.0
 
     /// Asked about once a second (`now`: the system's uptime). True when the player is to be woken. `loaded`: seconds of the film the player has. As long as
     /// that grows the server is only slow, and the player waits for enough to play on without a stop.
-    mutating func look(place new: Double, loaded newLoaded: Double, rate: Float, plays: Bool, jumps: Bool, now: Double) -> Bool {
+    mutating func look(place new: Double, loaded newLoaded: Double, end: Double = 0, rate: Float, plays: Bool, jumps: Bool, now: Double) -> Bool {
         if moved == nil || !plays || abs(new - place) > 0.25 * Double(rate) { moved = now }
         if newLoaded != loaded { active = now }
+        // (A player that waits throws away what lies behind it and asks for that again: only what is new counts.)
+        if end > farthest + 0.5 || moved == now || jumps { heard = now; farthest = end }
         place = new
         loaded = newLoaded
         seconds = now - (moved ?? now)
+        silence = now - heard
         guard seconds >= Self.patience, now - active >= Self.interval, !jumps else { return false }
         active = now
         return true

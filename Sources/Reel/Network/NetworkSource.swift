@@ -303,8 +303,8 @@ enum NetworkSource {
         let isWeb: Bool = { if case .allowed(let e) = decision { return e.id == "web" }; return false }()
         return Plan(displayAddress: redacted(url), decision: decision, whitelist: whitelist, cacheMode: mode,
                     timeoutSeconds: mode.timeoutSeconds,
-                    reconnect: isWeb ? "range resume up to \(mode.ffmpegReconnectRetries) tries, waiting at most \(mode.reconnectDelayMax) s, \(mode.ffmpegTotalDelay) s in all; then up to \(ReconnectPolicy.standard.maxAttempts) whole-stream retries"
-                                     : "up to \(ReconnectPolicy.standard.maxAttempts) whole-stream retries with growing waits",
+                    reconnect: isWeb ? "range resume up to \(mode.ffmpegReconnectRetries) tries, waiting at most \(mode.reconnectDelayMax) s, \(mode.ffmpegTotalDelay) s in all; then up to \(ReconnectPolicy.standard.maxAttempts) whole-stream retries (\(ReconnectPolicy.broadcast.maxAttempts) for a broadcast that has played)"
+                                     : "up to \(ReconnectPolicy.standard.maxAttempts) whole-stream retries with growing waits (\(ReconnectPolicy.broadcast.maxAttempts) for a broadcast that has played)",
                     proxy: isWeb ? SystemProxy.describe(for: url) : nil,
                     credentialsInAddress: credentials(in: url) != nil)
     }

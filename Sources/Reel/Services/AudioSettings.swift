@@ -32,7 +32,7 @@ final class AudioSettings {
         let uid = defaults.string(forKey: "audioOutputDevice") ?? ""
         outputDeviceUID = uid.isEmpty ? nil : uid
         passThrough = defaults.bool(forKey: "passThroughToReceiver")
-        deviceDelays = (defaults.dictionary(forKey: "audioDeviceDelays") as? [String: Double]) ?? [:]
+        deviceDelays = defaults.table("audioDeviceDelays")
     }
 
     /// The audio delay kept per output device (CoreAudio's UID), on top of the delay of each video: a Bluetooth speaker and the built-in ones

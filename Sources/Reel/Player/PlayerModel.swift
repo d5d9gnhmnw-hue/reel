@@ -354,11 +354,15 @@ final class PlayerModel: PlaybackEngineDelegate {
         titlesObserver = NotificationCenter.default.addObserver(forName: PlaylistMetadata.titlesChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { guard let self else { return }; self.panelRows.titlesChanged(items: self.playlist.items, filter: self.listPanel.filter) }
         }
-        awayListener = WorkspaceEventHub.shared.addWindow(willSleep: { [weak self] in self?.systemWillSleep() }, away: { [weak self] in self?.screenWentAway() })
+        awayListener = WorkspaceEventHub.shared.addWindow(willSleep: { [weak self] in self?.systemWillSleep() }, didWake: { [weak self] in self?.systemDidWake() }, away: { [weak self] in self?.screenWentAway() })
     }
 
     @ObservationIgnored private var titlesObserver: NSObjectProtocol?
     @ObservationIgnored private var awayListener: UUID?
+    /// When the Mac went to sleep with a film from a server in this window.
+    @ObservationIgnored var fellAsleepAt: Date?
+    /// The folder of an opened film that may not be listed (PlayerModel+Sidecars.swift).
+    var closedFolder: (url: URL, why: SubtitleSidecars.FolderRefusal)?
     /// What the drive said the open file is (FileIdentity).
     @ObservationIgnored var openedFile: FileIdentity?
     /// While the card of a film stands whose drive went away: what brings it back (`PlayerModel+LostDrive.swift`), and when that last happened.
@@ -655,6 +659,9 @@ final class PlayerModel: PlaybackEngineDelegate {
         let openHold = openHoldForTests
         let wantedSidecar = SubtitleSidecars.Wanted(series: seriesCarry?.subtitle, preferred: preferences.preferredSubtitleLanguage)
         let source = sourceProvider, again = source != nil && NetworkRetry.isRetrying(url)
+        // Only a single film from a folder: not a server's, a disc's, a song or one of a list the person put together.
+        let looksAround = url.isFileURL && discSource == nil && !(playlist.isExplicit && playlist.count > 1) && !MediaTypes.audio.contains(url.pathExtension.lowercased())
+            && (preferences.autoLoadSubtitles || preferences.queueNextEpisodes)
         Task.detached(priority: .userInitiated) { [preferences] in
             await openHold?()
             // A file that is only in the cloud keeps the first read waiting while macOS fetches it; the spinner says so.
@@ -671,9 +678,11 @@ final class PlayerModel: PlaybackEngineDelegate {
             }
             let probe = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy, keeps: true); o.demuxer.joinTimeline(); return o }
             let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
+            let shut = looksAround && found.isEmpty ? SubtitleSidecars.refusal(url.deletingLastPathComponent()) : nil
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.pendingInterrupt === interrupt else { return }
                 self.pendingInterrupt = nil
+                self.closedFolder = shut.map { (url, $0) }
                 switch probe {
                 case .success(let opened):
                     self.takeSourcePlace(url)
@@ -1125,7 +1134,10 @@ final class PlayerModel: PlaybackEngineDelegate {
             if status == .loading { pendingPlay = true; flash(symbol: "play.fill"); return }
             if networkPlayback.isAwaitingRetry { flash(symbol: "play.fill"); return }
             guard let engine else { return }
-            if reachedEnd || (duration > 0 && currentTime >= duration - 0.05 && liveTimeline?.isFinished != false && (engine as? HybridEngine)?.readsOnAtPlay != true) { seek(to: 0) }
+            goOnIfTheFileGrew(engine)
+            let isAtEnd = reachedEnd || (duration > 0 && currentTime >= duration - 0.05 && liveTimeline?.isFinished != false && (engine as? HybridEngine)?.readsOnAtPlay != true)
+            if renewsDoubtfulLine(at: isAtEnd ? 0 : currentTime, autoplay: true) { flash(symbol: "play.fill"); return }
+            if isAtEnd { seek(to: 0) }
             engine.play()
             flash(symbol: "play.fill")
         }
@@ -1138,8 +1150,17 @@ final class PlayerModel: PlaybackEngineDelegate {
         if networkPlayback.isAwaitingRetry { return }
         guard let engine else { return }
         guard status == .ready else { pendingPlay = true; return }
+        goOnIfTheFileGrew(engine)
+        if !isPlaying, renewsDoubtfulLine(at: reachedEnd ? 0 : currentTime, autoplay: true) { return }
         if reachedEnd { seek(to: 0) }
         engine.play()
+    }
+
+    /// Play at the end of a file whose writer had only rested: from there on, not from the beginning. A file that has not grown stays at its end.
+    private func goOnIfTheFileGrew(_ engine: PlaybackEngine) {
+        guard reachedEnd, let hybrid = engine as? HybridEngine, hybrid.hasGrownSinceItsEnd else { return }
+        reachedEnd = false
+        hybrid.readsOnAtPlay = true
     }
 
     /// What the "Can't Play" card is about.
@@ -1170,10 +1191,13 @@ final class PlayerModel: PlaybackEngineDelegate {
         guard seconds.isFinite else { return }
         // While a try is waiting: it goes to where the viewer went.
         if networkPlayback.isAwaitingRetry, networkPlayback.resumeAt != nil, duration > 0 { networkPlayback.resumeAt = min(max(0, seconds), duration) }
+        // The arrow key pressed three times after a sleep: the first one opens the film again, and the others count too.
+        if placeOfReopening != nil { startsReopening(at: max(0, seconds)); return }
         guard let engine else { return }
         let playsOn = callOffTheQuestion()
         awaitedPlace = nil
         let target = min(max(liveTimeline?.start ?? 0, seconds), duration > 0 ? duration : seconds)
+        if renewsDoubtfulLine(at: target, autoplay: playIsWanted) { return }
         currentTime = target
         reachedEnd = false
         projection.wake()
@@ -1187,7 +1211,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     }
 
     func seek(by delta: Double) {
-        seek(to: displayTime + delta)
+        seek(to: (placeOfReopening ?? displayTime) + delta)
         flash(symbol: delta < 0 ? "gobackward" : "goforward", text: "\(delta < 0 ? "−" : "+")\(Int(abs(delta))) s")
     }
 
@@ -1255,6 +1279,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         scrubTime = min(max(0, seconds), duration)
         // Live preview while dragging; the extended engine restarts its pipeline per seek but holds newer requests until the previous one shows a frame.
         let interval: TimeInterval = engineKind == .native ? 0.05 : 0.08
+        if renewsLineNext { return }   // no preview over a line that may be dead; letting go opens the film at the place
         if ProcessInfo.processInfo.systemUptime - lastScrubSeek > interval {
             lastScrubSeek = ProcessInfo.processInfo.systemUptime
             liveSeekCount += 1
@@ -1785,6 +1810,7 @@ final class PlayerModel: PlaybackEngineDelegate {
             engine.play()
         }
         announceSeriesCarry()
+        sayFolderIsClosed()
         NowPlayingController.shared.update(for: self)
         launchSession?.mediaReady(self, placeKept: placeKept)
         guard networkPlayback.isOver, !pausedByViewer else { return }

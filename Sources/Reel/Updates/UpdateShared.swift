@@ -19,7 +19,7 @@ extension UpdateController {
             MainActor.assumeIsolated { models().contains { $0.streamState.isActive || $0.streamState.cast.isActive || $0.streamState.dlna.isActive } }
         }
         busy.isEditing = { BatchWork.hasActive || EditWork.hasActive }
-        busy.hasUnsavedSheet = { MainActor.assumeIsolated { models().contains { $0.isPresentingSheet } } }
+        busy.hasUnsavedSheet = { MainActor.assumeIsolated { models().contains { $0.isPresentingSheet } || NSApp.windows.contains { $0.attachedSheet != nil } } }
         controller.busy = busy
         // Never over another message, before a film is there, behind a sheet, or in a window nobody can see.
         controller.announce = { text in

@@ -37,6 +37,7 @@ final class GrowingFileSource: @unchecked Sendable {
     private var _size: Int64 = 0
     private var _ending = Ending.none
     private var lastGrowth = Date()
+    private var quietSize = Int64.max
     private var _waits = 0
     private var _waitSeconds = 0.0
     private var growthSamples: [(Date, Int64)] = []
@@ -177,7 +178,7 @@ final class GrowingFileSource: @unchecked Sendable {
             let ended = _ending != .none
             // (Judged and noted in one hold: a wake that comes between the two must not be overruled by what was seen before it.)
             let fellQuiet = !ended && !neverWaits && !(looksAhead && at > size) && Date().timeIntervalSince(lastGrowth) >= quiet
-            if fellQuiet { _ending = .quiet }
+            if fellQuiet { _ending = .quiet; quietSize = _size }
             lock.unlock()
             if ended || neverWaits || looksAhead && at > size || fellQuiet { return 0 }
             waited = true
@@ -191,6 +192,14 @@ final class GrowingFileSource: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         lastGrowth = Date()
         if _ending == .quiet { _ending = .none }
+    }
+
+    /// The file has grown since its writer was counted as finished (as far as it was last looked at; asks no drive). Bytes behind the last packet of a
+    /// finished file, which the reader never takes, do not count.
+    var hasGrownSinceItFellQuiet: Bool {
+        let size = lastSeenSize()
+        lock.lock(); defer { lock.unlock() }
+        return _ending == .quiet && size > quietSize
     }
 
     /// After an end that was only the writer being quiet: if the file has grown since, the end was not final.

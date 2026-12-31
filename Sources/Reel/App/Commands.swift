@@ -344,6 +344,7 @@ struct SubtitleTrackItems: View {
             }
         }
         if let why = model?.subtitleWhyLine { Text(why) }
+        if model?.folderRefusal != nil { Text(PlayerModel.folderIsClosedMenuLine) }
     }
 }
 

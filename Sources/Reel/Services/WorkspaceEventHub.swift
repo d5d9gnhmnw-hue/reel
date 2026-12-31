@@ -20,6 +20,7 @@ final class WorkspaceEventHub {
 
     /// What player windows hear. Kept apart from the engines' listeners, which `listenerCount` counts.
     private var windowSleepHandlers: [UUID: @MainActor () -> Void] = [:]
+    private var windowWakeHandlers: [UUID: @MainActor () -> Void] = [:]
     private var awayHandlers: [UUID: @MainActor () -> Void] = [:]
     private var awayTokens: [NSObjectProtocol] = []
 
@@ -40,11 +41,12 @@ final class WorkspaceEventHub {
     }
 
     /// For a player window: the Mac's sleep, and the screen going away (locked, put to sleep, or taken over by another user).
-    func addWindow(willSleep: @escaping @MainActor () -> Void, away: @escaping @MainActor () -> Void) -> UUID {
+    func addWindow(willSleep: @escaping @MainActor () -> Void, didWake: @escaping @MainActor () -> Void = {}, away: @escaping @MainActor () -> Void) -> UUID {
         installIfNeeded()
         installAwayIfNeeded()
         let id = UUID()
         windowSleepHandlers[id] = willSleep
+        windowWakeHandlers[id] = didWake
         awayHandlers[id] = away
         return id
     }
@@ -79,6 +81,7 @@ final class WorkspaceEventHub {
 
     func remove(_ id: UUID) {
         windowSleepHandlers[id] = nil
+        windowWakeHandlers[id] = nil
         awayHandlers[id] = nil
         sleepHandlers[id] = nil
         wakeHandlers[id] = nil
@@ -96,6 +99,7 @@ final class WorkspaceEventHub {
     private func deliverWake() {
         isAsleep = false
         deliver(wakeHandlers.keys, from: \.wakeHandlers)
+        deliver(windowWakeHandlers.keys, from: \.windowWakeHandlers)   // after the engines, which are ready again then
     }
 
     /// Calls every listener that was registered when the event arrived and still is when its turn comes: a handler may remove

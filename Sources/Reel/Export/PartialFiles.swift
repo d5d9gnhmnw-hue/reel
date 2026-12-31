@@ -85,7 +85,7 @@ enum PartialFiles {
         name.hasPrefix(".") && name.range(of: #"\.(reel-partial-[0-9A-F]{8}|reel-edit-[0-9A-F]{8}\.[^.]+)$"#, options: .regularExpression) != nil
     }
 
-    private static func read() -> [[String: String]] { defaults.array(forKey: key) as? [[String: String]] ?? [] }
+    private static func read() -> [[String: String]] { defaults.array(forKey: key)?.compactMap { $0 as? [String: String] } ?? [] }
 
     private static func change(_ body: (inout [[String: String]]) -> Void) {
         lock.lock(); defer { lock.unlock() }

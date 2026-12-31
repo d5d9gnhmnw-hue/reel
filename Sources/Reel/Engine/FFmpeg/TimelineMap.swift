@@ -602,9 +602,12 @@ struct TimelineContinuity {
     private(set) var jumps = 0
     /// What was taken off the last packet's clock. (A late one of the part before a jump still goes by the old clock.)
     private(set) var usedSeconds = 0.0
+    /// The last step forward: a camera with a picture every two seconds steps that far each time.
+    private var step: Int64 = 0
 
     /// Moves `packet` onto the running timeline. `leads` is true for picture and sound; sparse streams (subtitles, data) only follow.
-    mutating func apply(_ packet: UnsafeMutablePointer<AVPacket>, timeBase: AVRational, leads: Bool) {
+    /// `afterWait`: the source had been silent. What was never sent meanwhile is closed up: the clock stood for the silence, and does not stand for it again.
+    mutating func apply(_ packet: UnsafeMutablePointer<AVPacket>, timeBase: AVRational, leads: Bool, afterWait: Bool = false) {
         let basis = packet.pointee.dts != REEL_AV_NOPTS_VALUE ? packet.pointee.dts : packet.pointee.pts
         guard basis != REEL_AV_NOPTS_VALUE, timeBase.num > 0, timeBase.den > 0 else { return }
         let microBase = AVRational(num: 1, den: 1_000_000)
@@ -614,9 +617,13 @@ struct TimelineContinuity {
             out >= last - Int64(TimelineMap.backwardLimit * 1_000_000) && out <= last + Int64(TimelineMap.forwardLimit * 1_000_000)
         }
         if let end = last {
-            if fits(micro - shift, end) {
+            let gap = micro - shift - end
+            // (Only once the rhythm is known: the first step of a slow camera is no silence.)
+            let notSent = afterWait && leads && step > 0 && gap > max(1_000_000, 3 * step)
+            if leads, gap > 0 { step = gap }
+            if !notSent, fits(micro - shift, end) {
                 if leads { last = max(end, micro - shift) }
-            } else if previousShift != shift, fits(micro - previousShift, end) {
+            } else if !notSent, previousShift != shift, fits(micro - previousShift, end) {
                 used = previousShift      // a late packet of the part before the jump, or all that follows a single wrong time
                 if leads { last = max(end, micro - previousShift) }
             } else if leads {

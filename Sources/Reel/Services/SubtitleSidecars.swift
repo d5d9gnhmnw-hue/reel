@@ -87,6 +87,38 @@ enum SubtitleSidecars {
 
     // MARK: Finding them
 
+    /// Why a folder cannot be listed. macOS says "not permitted" for its own privacy setting and "denied" for the folder's permissions.
+    enum FolderRefusal: Sendable, Equatable {
+        case privacy, permissions
+
+        /// What Media Info says. The setting is named only where it is the cause.
+        var words: String {
+            switch self {
+            case .privacy: "Reel can’t look into it, so it finds no subtitle files or next episodes there. To allow it: System Settings ▸ Privacy & Security ▸ Files & Folders ▸ Reel."
+            case .permissions: "Reel can’t look into it, so it finds no subtitle files or next episodes there. The folder’s permissions do not allow it."
+            }
+        }
+
+        init?(errorNumber: Int32) {
+            switch errorNumber {
+            case EPERM: self = .privacy
+            case EACCES: self = .permissions
+            default: return nil   // (a folder that is gone, a drive that does not answer)
+            }
+        }
+    }
+
+    /// Stands in for `opendir` (tests): the error it failed with, or 0.
+    nonisolated(unsafe) static var listErrorForTests: ((URL) -> Int32)?
+
+    /// macOS refused to list the folder ("Don't Allow", or its permissions). Nil for a folder that is gone.
+    static func refusal(_ folder: URL) -> FolderRefusal? {
+        if let listErrorForTests { return FolderRefusal(errorNumber: listErrorForTests(folder)) }
+        guard let list = opendir(folder.path) else { return FolderRefusal(errorNumber: errno) }
+        closedir(list)
+        return nil
+    }
+
     /// Every subtitle track beside `video`, in name order. The .sub of a VobSub pair is not a second file: its .idx stands for both.
     static func discover(for video: URL) -> [File] {
         let all = SubtitleFile.siblings(of: video)

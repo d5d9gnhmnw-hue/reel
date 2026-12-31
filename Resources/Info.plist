@@ -173,7 +173,7 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.7</string>
+	<string>2.0.8</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
@@ -188,7 +188,7 @@
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
-	<string>75</string>
+	<string>76</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.video</string>
 	<key>LSMinimumSystemVersion</key>
@@ -214,6 +214,12 @@
 	<string>Reel shows a camera or capture card in a window when you choose File, Open Other, Capture Device. The picture stays on this Mac unless you start Stream to Network.</string>
 	<key>NSCameraUseContinuityCameraDeviceType</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Reel plays your films on the Desktop, finds their subtitle files and next episodes, shows them in its Library, and saves the files and changes you make there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Reel plays your films in your Documents folder, finds their subtitle files and next episodes, shows them in its Library, and saves the files and changes you make there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Reel plays your films in your Downloads folder, finds their subtitle files and next episodes, shows them in its Library, and saves the files and changes you make there.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
@@ -222,6 +228,10 @@
 	<string>Reel looks for media servers, file shares and cameras on your local network only when you open File, Open Other, Browse Network. It plays streams from addresses you give it, or from your server after you sign in to Xelp Streaming, including ones on this network. It shares the video you are playing with other devices only when you choose Stream to Network, and looks for Chromecast devices only when you choose Cast.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Reel plays a microphone or the sound of a capture card when you choose File, Open Other, Capture Device. The sound stays on this Mac unless you start Stream to Network.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Reel plays your films on network drives, finds their subtitle files and next episodes, shows them in its Library, and saves the files and changes you make there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Reel plays your films on external drives and discs, finds their subtitle files and next episodes, shows them in its Library, and saves the files and changes you make there.</string>
 	<key>NSServices</key>
 	<array>
 		<dict>

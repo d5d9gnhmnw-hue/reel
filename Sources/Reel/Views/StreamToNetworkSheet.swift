@@ -39,80 +39,23 @@ struct StreamToNetworkSheet: View {
         return state.sheetMode == .chromecast ? "Cast" : state.sheetMode == .dlna ? "Send" : "Start"
     }
 
+    static let height: CGFloat = 566
+
     var body: some View {
-        @Bindable var state = model.streamState
-        VStack(alignment: .leading, spacing: 12) {
-            Text(state.sheetMode == .network ? "Stream to Network" : state.sheetMode == .dlna ? "Send to a TV (DLNA)" : "Cast to Chromecast")
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(.hdrWhite)
-                .accessibilityAddTraits(.isHeader)
-            Picker("Send to", selection: $state.sheetMode) {
-                ForEach(StreamWindowState.SheetMode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            .hdrControl()
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(state.isActive)
-            .accessibilityLabel("Where to send the stream")
-            .frame(height: 24)
-            Text(state.sheetMode == .network
-                 ? "Reel turns on a small web server on this Mac and sends what is playing to anyone with the address below. Nothing is sent until you press Start, and it stops when you press Stop or close the window."
-                 : state.sheetMode == .dlna
-                 ? "Reel sends what is playing to a DLNA TV or receiver, using the web server below. Many TVs cannot play this kind of stream; if yours refuses, use the web address. Nothing is sent until you press Send."
-                 : "Reel sends what is playing to a Chromecast on your network. The Chromecast fetches it from this Mac, so Reel turns on the web server below for as long as you cast. Nothing is sent until you press Cast.")
-                .font(.callout)
-                .foregroundStyle(.hdrWhite(0.7))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(height: 56, alignment: .topLeading)
-            HStack {
-                Text("Share on")
-                    .foregroundStyle(.hdrWhite(0.8))
-                    .frame(width: 70, alignment: .leading)
-                Picker("Share on", selection: $state.selectedAddress) {
-                    ForEach(state.choices) { Text($0.label).tag($0.address) }
+        let height = SheetRoom.height(Self.height)
+        return VStack(alignment: .leading, spacing: 12) {
+            if height < Self.height {
+                // A screen with less room: what is above the buttons scrolls. (The 4 points keep the focus rings whole.)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) { choices }.padding(.horizontal, 4)
                 }
-                .hdrControl()
-                .labelsHidden()
-                .disabled(state.isActive)
-                .accessibilityLabel("Network address to share on")
+                .scrollBounceBehavior(.basedOnSize)
+                .padding(.horizontal, -4)
+            } else {
+                choices
+                // The buttons sit at the bottom edge on every tab, and the content starts at the top edge: switching tabs moves nothing.
+                Spacer(minLength: 0)
             }
-            .frame(height: 26)
-            Text(state.addressNote)
-                .font(.callout)
-                .foregroundStyle(.hdrWhite(0.6))
-                .frame(height: 18, alignment: .leading)
-            if state.sheetMode == .chromecast { CastDeviceRow(model: model) }
-            if state.sheetMode == .dlna { DLNADeviceRow(model: model) }
-            Toggle("Always convert the video", isOn: $state.forceEncode)
-                .disabled(state.isActive || model.live != nil)
-                .foregroundStyle(.hdrWhite(0.8))
-                .frame(height: 20)
-            Text(planText)
-                .font(.callout)
-                .foregroundStyle(.hdrWhite(0.7))
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(height: 56, alignment: .topLeading)
-            Group {
-                if state.cast.isActive, state.sheetMode == .chromecast {
-                    Text(state.cast.failure ?? state.cast.playerText)
-                } else if state.dlna.isActive, state.sheetMode == .dlna {
-                    Text(state.dlna.failure ?? state.dlna.playerText)
-                } else if state.isActive {
-                    Text(state.addressText)
-                        .textSelection(.enabled)
-                        .foregroundStyle(.hdrWhite)
-                        .accessibilityLabel("Stream address")
-                } else if let failure = state.cast.failure ?? state.dlna.failure ?? state.failure {
-                    Text(failure).foregroundStyle(.hdr(Color.orange))
-                } else {
-                    Text(" ")
-                }
-            }
-            .font(.callout)
-            .lineLimit(2)
-            .frame(height: 38, alignment: .topLeading)
-            // The buttons sit at the bottom edge on every tab, and the content starts at the top edge: switching tabs moves nothing.
-            Spacer(minLength: 0)
             HStack(spacing: 10) {
                 Button("Close") { dismiss() }
                     .keyboardShortcut(.cancelAction)
@@ -140,9 +83,82 @@ struct StreamToNetworkSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 460, height: 566, alignment: .top)
+        .frame(width: 460, height: height, alignment: .top)
         .onAppear { if !state.isActive { state.refreshChoices() } }
         .task { if let url = model.url, model.live == nil { await state.measureKeyGap(url: url, info: model.info) } }
+    }
+
+    @ViewBuilder private var choices: some View {
+        @Bindable var state = model.streamState
+        Text(state.sheetMode == .network ? "Stream to Network" : state.sheetMode == .dlna ? "Send to a TV (DLNA)" : "Cast to Chromecast")
+            .font(.title3.weight(.semibold))
+            .foregroundStyle(.hdrWhite)
+            .accessibilityAddTraits(.isHeader)
+        Picker("Send to", selection: $state.sheetMode) {
+            ForEach(StreamWindowState.SheetMode.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .hdrControl()
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(state.isActive)
+        .accessibilityLabel("Where to send the stream")
+        .frame(height: 24)
+        Text(state.sheetMode == .network
+             ? "Reel turns on a small web server on this Mac and sends what is playing to anyone with the address below. Nothing is sent until you press Start, and it stops when you press Stop or close the window."
+             : state.sheetMode == .dlna
+             ? "Reel sends what is playing to a DLNA TV or receiver, using the web server below. Many TVs cannot play this kind of stream; if yours refuses, use the web address. Nothing is sent until you press Send."
+             : "Reel sends what is playing to a Chromecast on your network. The Chromecast fetches it from this Mac, so Reel turns on the web server below for as long as you cast. Nothing is sent until you press Cast.")
+            .font(.callout)
+            .foregroundStyle(.hdrWhite(0.7))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 56, alignment: .topLeading)
+        HStack {
+            Text("Share on")
+                .foregroundStyle(.hdrWhite(0.8))
+                .frame(width: 70, alignment: .leading)
+            Picker("Share on", selection: $state.selectedAddress) {
+                ForEach(state.choices) { Text($0.label).tag($0.address) }
+            }
+            .hdrControl()
+            .labelsHidden()
+            .disabled(state.isActive)
+            .accessibilityLabel("Network address to share on")
+        }
+        .frame(height: 26)
+        Text(state.addressNote)
+            .font(.callout)
+            .foregroundStyle(.hdrWhite(0.6))
+            .frame(height: 18, alignment: .leading)
+        if state.sheetMode == .chromecast { CastDeviceRow(model: model) }
+        if state.sheetMode == .dlna { DLNADeviceRow(model: model) }
+        Toggle("Always convert the video", isOn: $state.forceEncode)
+            .disabled(state.isActive || model.live != nil)
+            .foregroundStyle(.hdrWhite(0.8))
+            .frame(height: 20)
+        Text(planText)
+            .font(.callout)
+            .foregroundStyle(.hdrWhite(0.7))
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 56, alignment: .topLeading)
+        Group {
+            if state.cast.isActive, state.sheetMode == .chromecast {
+                Text(state.cast.failure ?? state.cast.playerText)
+            } else if state.dlna.isActive, state.sheetMode == .dlna {
+                Text(state.dlna.failure ?? state.dlna.playerText)
+            } else if state.isActive {
+                Text(state.addressText)
+                    .textSelection(.enabled)
+                    .foregroundStyle(.hdrWhite)
+                    .accessibilityLabel("Stream address")
+            } else if let failure = state.cast.failure ?? state.dlna.failure ?? state.failure {
+                Text(failure).foregroundStyle(.hdr(Color.orange))
+            } else {
+                Text(" ")
+            }
+        }
+        .font(.callout)
+        .lineLimit(2)
+        .frame(height: 38, alignment: .topLeading)
     }
 }
 

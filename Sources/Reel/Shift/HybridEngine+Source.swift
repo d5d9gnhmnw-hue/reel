@@ -27,6 +27,9 @@ extension HybridEngine {
     /// lacks its index knows.)
     private func saysMore(than seconds: Double) -> Bool { demuxer.growth?.isPartOfMatroska == true && demuxer.info.duration > seconds + 10 }
 
+    /// The file has grown since playing came to its end: Play goes on from there (`readsOnAtPlay`).
+    var hasGrownSinceItsEnd: Bool { demuxer.growth?.source.hasGrownSinceItFellQuiet == true }
+
     /// A download stopped coming while playing was at its edge (`seconds`), and the file itself says that the film goes on: this is not its end.
     func lacksTheRest(at seconds: Double) -> Bool {
         guard let growth = demuxer.growth else { return false }
@@ -47,8 +50,10 @@ extension HybridEngine {
     /// Playback ▸ Go to Live (a buffered stream) and Go to End (a file still being written): the newest picture there is.
     func goToLiveEdge() {
         guard let timeline = demuxer.liveTimeline else { return }
-        if demuxer.shift != nil {
-            seek(to: timeline.end)
+        if let shift = demuxer.shift {
+            // As far before the end as it takes until the next piece of a list is there: at the very end nothing would come for so long.
+            let early = shift.usualWait > 0 ? shift.usualWait + 0.5 : 0
+            seek(to: max(timeline.start, timeline.end - early))
         } else {
             seek(to: max(0, timeline.end - 0.5))
         }

@@ -24,22 +24,36 @@ struct ConvertSheet: View {
     private var canRun: Bool { plan != nil && plan?.blocker == nil && !model.isProbing }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let height = SheetRoom.height(Self.size.height)
+        return VStack(alignment: .leading, spacing: 10) {
             header
-            presetRow
-            optionRows
-            cutRows
-            tracks
-            summary
-            Spacer(minLength: 0)
+            if height < Self.size.height {
+                // A screen with less room: the choices scroll, the buttons stay in sight. (The 4 points keep the focus rings whole.)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) { choices }.padding(.horizontal, 4)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .padding(.horizontal, -4)
+            } else {
+                choices
+                Spacer(minLength: 0)
+            }
             buttons
         }
         .padding(20)
-        .frame(width: Self.size.width, height: Self.size.height, alignment: .topLeading)
+        .frame(width: Self.size.width, height: height, alignment: .topLeading)
         .task { if readsTheFile, model.info == nil, model.probeError == nil { await model.probe() } }
     }
 
     // MARK: Parts
+
+    @ViewBuilder private var choices: some View {
+        presetRow
+        optionRows
+        cutRows
+        tracks
+        summary
+    }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -371,7 +385,7 @@ enum ConvertSheetPresenter {
         }, onChooseFile: {
             if let chosen = chooseFile(over: panel) { Task { await model.choose(source: chosen) } }
         }).reelA11yEnvironment().reelHDREnvironment())
-        panel.setContentSize(ConvertSheet.size)
+        panel.setContentSize(CGSize(width: ConvertSheet.size.width, height: SheetRoom.height(ConvertSheet.size.height)))
         active = panel
         if let parent = parent ?? NSApp.keyWindow ?? NSApp.mainWindow {
             parent.beginSheet(panel)

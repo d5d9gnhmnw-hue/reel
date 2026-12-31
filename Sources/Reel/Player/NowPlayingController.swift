@@ -109,6 +109,9 @@ final class NowPlayingController {
     private var wakeListener: UUID?
     /// The windows last seen playing, so that only starting to play (not every refresh of a window that keeps playing) takes ownership.
     private var seenPlaying = Set<ObjectIdentifier>()
+    /// The windows with a file, the one that played last at the end: when the owner is closed, the keys go to the next one. Held weakly.
+    private var known: [WeakModel] = []
+    private struct WeakModel { weak var model: PlayerModel? }
 
     init(center: NowPlayingPublishing, commands: RemoteCommandSurface) {
         self.center = center
@@ -125,17 +128,28 @@ final class NowPlayingController {
     /// A window opened a file: it owns Now Playing if no other window does.
     func attach(_ model: PlayerModel) {
         if owner == nil || owner === model { owner = model }
+        if !known.contains(where: { $0.model === model }) { known.insert(WeakModel(model: model), at: 0) }
         update(for: model)
+    }
+
+    private func remember(_ model: PlayerModel) {
+        if known.last?.model === model { return }
+        known.removeAll { $0.model == nil || $0.model === model }
+        known.append(WeakModel(model: model))
     }
 
     func detach(_ model: PlayerModel) {
         seenPlaying.remove(ObjectIdentifier(model))
+        known.removeAll { $0.model == nil || $0.model === model }
         guard owner === model else { return }
         owner = nil
         artworkTask?.cancel()
         artwork = nil
         artworkURL = nil
         center.clear()
+        // A film that stands in another window: Play on the keyboard goes on with it (without an owner the system would open Music).
+        let next = known.last { $0.model?.isPlaying == true && $0.model?.hasMedia == true } ?? known.last { $0.model?.hasMedia == true }
+        if let model = next?.model { owner = model; update(for: model) }
     }
 
     /// Publishes `model`'s state when it owns Now Playing. A window that starts playing takes ownership; a window that was
@@ -151,6 +165,7 @@ final class NowPlayingController {
         if playing { seenPlaying.insert(id) } else { seenPlaying.remove(id) }
         if playing, owner !== model, justStarted || owner == nil { owner = model }
         guard owner === model, model.hasMedia else { return }
+        remember(model)
         commands.configure(skipInterval: model.preferences.skipInterval, canNext: model.canOpenNext, canPrevious: model.canOpenPrevious, rates: PlayerModel.rateSteps)
         center.publish(Self.info(for: model, artwork: artworkURL == model.url ? artwork : nil), state: model.isPlaying ? .playing : .paused)
         loadArtworkIfNeeded(for: model)
