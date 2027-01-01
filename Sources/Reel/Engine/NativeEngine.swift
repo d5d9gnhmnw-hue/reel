@@ -70,6 +70,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         self.info = info
         asset = AVURLAsset(url: SourceItems.addressForSystem(url), options: NetworkSource.assetOptions(for: url))
         super.init()
+        frameMeter.outputChanged = { [weak self] item, place in MainActor.assumeIsolated { self?.holdPlace(of: item, at: place) } }
         playerLayer.player = player
         playerLayer.videoGravity = .resizeAspect
         playerLayer.backgroundColor = CGColor(gray: 0, alpha: 1)
@@ -152,7 +153,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     /// The newest access-log event of the current item: frames the player dropped and the stream's indicated bit rate.
     private var lastAccessLog: (dropped: Int, bitrate: Double)?
-    /// Dropped and late pictures counted from an output on the item, attached only while statistics are being read (see NativeFrameMeter).
+    /// Dropped pictures counted from what the layer shows, looked at only while statistics are being read (see NativeFrameMeter).
     let frameMeter = NativeFrameMeter()
     private var accessLogFetch: Task<Void, Never>?
 
@@ -214,14 +215,15 @@ final class NativeEngine: NSObject, PlaybackEngine {
         if let item, info?.primaryVideo != nil {
             if isPlaying {
                 frameMeter.setRate(player.rate)
-                frameMeter.attach(to: item, frameRate: info?.primaryVideo?.frameRate ?? 0)
+                frameMeter.attach(to: item, on: playerLayer, frameRate: info?.primaryVideo?.steadyFrameRate ?? 0)
             }
             let seen = frameMeter.counter.readout
             if seen.frames > 0 {
                 stats.framesDelivered = seen.frames
                 stats.droppedFrames = seen.dropped
                 stats.uncheckedFrames = seen.unchecked > 0 ? seen.unchecked : nil
-                stats.lateFrames = seen.late
+                stats.lateFrames = frameMeter.countsFromLayer ? nil : seen.late
+                stats.countsFromLayer = frameMeter.countsFromLayer
             }
         }
         if let log = lastAccessLog {
@@ -380,7 +382,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
             tracksAreKnown = true
             // The film can be ready, and its sound switched off, before the lists are here.
             takesBackWhatIsOff()
-            refreshLines()
+            await Self.answerHoldForTests?()
             if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info, everyLanguage: !alwaysNative) {
                 heardFromAsset(missing)
                 return
@@ -405,12 +407,14 @@ final class NativeEngine: NSObject, PlaybackEngine {
                 }
                 chapters = ChapterList.normalized(loaded, duration: loadedDuration)
             }
-            delegate?.engineTracksDidChange(self)
         } catch {
             // Metadata is optional; playback status reports real failures. Nothing more will be known of the tracks.
             tracksAreKnown = true
-            delegate?.engineTracksDidChange(self)
         }
+        // Now the tracks are chosen. Until then the system's own choice stands, and its lines are not read: they would flash up.
+        delegate?.engineTracksDidChange(self)
+        choiceIsMade = true
+        refreshLines()
     }
 
     private func mediaSelectionDidChange() {
@@ -457,9 +461,12 @@ final class NativeEngine: NSObject, PlaybackEngine {
     nonisolated(unsafe) static var assetAnswerLimit: TimeInterval = 1
     /// Tests: holds the asset's answer back (a slow drive), or lets it fail.
     nonisolated(unsafe) static var assetHoldForTests: (@Sendable () async throws -> Void)?
+    /// Tests: holds back what the system says about the tracks once their lists are in.
+    nonisolated(unsafe) static var answerHoldForTests: (@Sendable () async -> Void)?
     private var assetHasAnswered = false
     /// The lists of sound and subtitles are in (or will not come). A slow file can be ready before that.
     private(set) var tracksAreKnown = false
+    private(set) var choiceIsMade = false
     /// The item is ready and the asset has not answered yet.
     private var waitsForAsset = false
     /// The asset said that something of the file would be missing here; the extended engine takes it.
@@ -588,10 +595,14 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     func seek(to seconds: Double) {
         guard seconds.isFinite else { return }
-        let target = CMTime(seconds: max(0, seconds), preferredTimescale: 90_000)
+        letIdleTapGo()
+        seek(exactlyTo: CMTime(seconds: max(0, seconds), preferredTimescale: 90_000))
+    }
+
+    private func seek(exactlyTo target: CMTime) {
         seekGeneration += 1
         let generation = seekGeneration
-        pendingSeekTarget = max(0, seconds)
+        pendingSeekTarget = target.seconds
         awaitingSteppedPicture = false
         frameMeter.counter.beginSeek()
         player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -601,6 +612,14 @@ final class NativeEngine: NSObject, PlaybackEngine {
                 self.frameMeter.counter.endSeek()
             } }
         }
+    }
+
+    /// The system's player goes to the nearest key picture, seconds away, when a video output or a tap for the sound is added to what it plays or taken off (macOS 27.3): back to
+    /// where it was, or on to where the viewer is going. A live stream has no such place.
+    func holdPlace(of changed: AVPlayerItem, at place: CMTime) {
+        guard !isClosed, changed === item, changed.status == .readyToPlay, place.isNumeric, duration > 0 else { return }
+        // (The time itself: in whole ninety-thousandths it would lie before the beginning of the picture that stands, and the one before it would come.)
+        seek(exactlyTo: pendingSeekTarget.map { CMTime(seconds: $0, preferredTimescale: 90_000) } ?? max(place, .zero))
     }
 
     /// The statistics are no longer being looked at (panel closed, window hidden): the frame meter goes now.
@@ -694,6 +713,13 @@ final class NativeEngine: NSObject, PlaybackEngine {
                   title.caseInsensitiveCompare(option.displayName) != .orderedSame else { return nil }
             return (index, title)
         })
+    }
+
+    /// The stream of the file that an audio or text option is; nil where the two lists cannot be told to be the same tracks.
+    func stream(of id: String) -> Int? {
+        let isText = id.hasPrefix("l:")
+        guard let group = isText ? legibleGroup : audibleGroup else { return nil }
+        return streams(of: group, isText: isText).first { "\(isText ? "l" : "a"):\($0.index)" == id }?.stream.index
     }
 
     /// The stream of the file that a text option shows whole; nil for one that Reel cannot read (a picture track, one that is not in the file) or should

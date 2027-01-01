@@ -24,7 +24,7 @@ struct AirPlayMenuItems: View {
     }
 
     private var convertEnabled: Bool {
-        guard let model, model.hasMedia, capability.needsConversionForPicture, model.url?.isFileURL == true else { return false }
+        guard let model, model.hasMedia, !model.isFailed, capability.needsConversionForPicture, model.url?.isFileURL == true else { return false }
         return AirPlayPreparation.unavailableReason == nil && !AirPlayConversion.shared.isRunning
     }
 }

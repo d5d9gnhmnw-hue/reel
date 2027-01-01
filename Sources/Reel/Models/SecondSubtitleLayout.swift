@@ -48,13 +48,21 @@ enum SecondSubtitleLayout {
             return Placement(mode: .aboveMain, extraHeight: block + gap)
         }
         if position == .aboveMain || abovePanel || sleepOffer { return stacked() }
-        let top = max(topMinimum, max(0, videoRect.minY) + max(12, videoRect.height * 0.03))
-        var leading: CGFloat = 0
-        if let statistics, !statistics.isEmpty, statistics.maxY + gap > top { leading = statistics.maxX + gap }
+        let lines = topLines(videoRect: videoRect, statistics: statistics)
+        let top = lines.topPadding, leading = lines.leadingInset
         let usable = container.width - leading - trailingInset
         guard usable >= SubtitleLayout.minimumBesidePanel else { return stacked() }
         // The band must end above the main block, or the two would meet in a short window.
         guard top + block + gap <= mainTop else { return stacked() }
+        return Placement(mode: .top, topPadding: top, leadingInset: leading, trailingInset: trailingInset)
+    }
+
+    /// The place of text at the top: below the title of the window (and whatever else ends at `under`), beside the statistics panel where that one
+    /// reaches down to it.
+    static func topLines(videoRect: CGRect, statistics: CGRect? = nil, trailingInset: CGFloat = 0, under: CGFloat = 0) -> Placement {
+        let top = max(topMinimum, max(0, videoRect.minY) + max(12, videoRect.height * 0.03), under > 0 ? under + gap : 0)
+        var leading: CGFloat = 0
+        if let statistics, !statistics.isEmpty, statistics.maxY + gap > top { leading = statistics.maxX + gap }
         return Placement(mode: .top, topPadding: top, leadingInset: leading, trailingInset: trailingInset)
     }
 

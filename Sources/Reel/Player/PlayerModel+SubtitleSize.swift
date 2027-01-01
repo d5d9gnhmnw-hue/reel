@@ -6,6 +6,7 @@ extension PlayerModel {
 
     /// Why the size of what is showing cannot be changed, nil when it can.
     var subtitleSizeUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         if let id = activeExternalSubtitleID, let external = externalSubtitles.first(where: { $0.id == id }) {
             // (A picture file beside the video is listed before it is read.)

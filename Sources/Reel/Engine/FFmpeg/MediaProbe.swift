@@ -215,9 +215,12 @@ enum MediaProbe {
         case .video:
             info.width = Int(par.width)
             info.height = Int(par.height)
-            let sar = par.sample_aspect_ratio
+            let sar = PixelShape.stated(by: s) ?? par.sample_aspect_ratio
             info.sampleAspectRatio = sar.num > 0 && sar.den > 0 ? Double(sar.num) / Double(sar.den) : 1
             info.rotation = reel_par_rotation(s.pointee.codecpar)
+            var projection: Int32 = 0, yaw = 0.0, pitch = 0.0
+            info.isSpherical = reel_stream_spherical(s, &projection, &yaw, &pitch) != 0
+            info.sphereFitsQuickTime = [AV_SPHERICAL_EQUIRECTANGULAR, AV_SPHERICAL_HALF_EQUIRECTANGULAR, AV_SPHERICAL_FISHEYE, AV_SPHERICAL_RECTILINEAR].contains { Int32(bitPattern: $0.rawValue) == projection }
             info.frameRate = FFmpeg.pictureRate(ctx, s)
             let average = FFmpeg.rationalDouble(s.pointee.avg_frame_rate)
             if average < info.frameRate * 0.9 { info.averageFrameRate = average }

@@ -35,7 +35,7 @@ struct StatisticsOverlay: View {
 
     static func framesSummary(_ st: PlaybackStatistics) -> String? {
         var parts: [String] = []
-        let grouped = st.lateFrames != nil   // both engines now count late frames: thousands separators
+        let grouped = st.lateFrames != nil || st.countsFromLayer   // both engines count in thousands: separators
         func n(_ v: Int) -> String { grouped ? v.formatted(.number.grouping(.automatic)) : "\(v)" }
         if let r = st.deliveryRate { parts.append(PlaybackStatistics.fps(r)) }
         if let f = st.framesDelivered { parts.append("\(n(f)) delivered") }

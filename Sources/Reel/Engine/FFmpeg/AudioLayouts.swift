@@ -131,6 +131,31 @@ enum SoftLimiter {
     }
 }
 
+/// Turns every channel down together, at once, for a peak the bend of `SoftLimiter` cannot take without being heard, holds that for 20 ms and comes back within a tenth of a second:
+/// a loud scene that was made louder (Normalize Volume, volume above 100 %, a raised equalizer) stays the same sound instead of being flattened. Peaks up to `top` pass as they are.
+struct PeakRider {
+    static let top: Float = 1.2
+    private var peak: Float = 0
+    private var hold = 0
+    private let held: Int
+    private let back: Float
+
+    init(sampleRate: Double) {
+        held = Int(0.02 * sampleRate)
+        back = Float(exp(-1 / (0.1 * sampleRate)))
+    }
+
+    mutating func reset() { peak = 0; hold = 0 }
+    /// Something is turned down right now.
+    var isWorking: Bool { peak > Self.top }
+
+    /// The gain for a frame whose loudest channel is `loudest` (a number from 0 to 8).
+    @inline(__always) mutating func gain(_ loudest: Float) -> Float {
+        if loudest >= peak { peak = loudest; hold = held } else if hold > 0 { hold -= 1 } else { peak = max(loudest, peak * back) }
+        return peak > Self.top ? Self.top / peak : 1
+    }
+}
+
 /// The audio output the system is using right now (default output device), read from CoreAudio. Read only.
 struct AudioOutputRoute: Equatable {
     var name: String

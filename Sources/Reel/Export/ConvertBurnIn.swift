@@ -30,6 +30,7 @@ final class SubtitleBurner: BurnInSource {
         guard demuxer.info.subtitleStreams.contains(where: { $0.index == streamIndex }) else {
             throw ConvertError.failed("The chosen subtitle track is not in this file.")
         }
+        if let lines = try SubtitleFile.linesOfACutFilm(url, streamIndex: streamIndex, interrupt: interrupt) { return SubtitleBurner(cues: lines, style: style, startOffset: demuxer.startOffsetSeconds) }
         let decoder = try SubtitleDecoder(parameters: demuxer.codecParameters(streamIndex), timeBase: demuxer.timeBase(streamIndex), startOffsetSeconds: demuxer.startOffsetSeconds)
         demuxer.setActiveStreams([streamIndex])
         let track = SubtitleTrack()
@@ -72,8 +73,11 @@ final class SubtitleBurner: BurnInSource {
                 context.draw(bitmap.image, in: CGRect(x: frame.minX, y: size.height - frame.maxY, width: frame.width, height: frame.height))
             }
         }
-        let text = cues.filter { !$0.isBitmap }.compactMap(\.text).joined(separator: "\n")
-        if !text.isEmpty { drawText(text, in: context, size: size) }
+        var floor: CGFloat = 0
+        for place in [SubtitlePlace.bottom, .middle, .top] {
+            let text = cues.filter { !$0.isBitmap && (style.ignoresPlaces ? .bottom : $0.place) == place }.compactMap(\.text).joined(separator: "\n")
+            if !text.isEmpty { floor = drawText(text, at: place, above: floor, in: context, size: size) }
+        }
         guard let image = context.makeImage() else { return nil }
         return CIImage(cgImage: image)
     }
@@ -84,10 +88,12 @@ final class SubtitleBurner: BurnInSource {
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func drawText(_ raw: String, in context: CGContext, size: CGSize) {
+    /// Gives the upper edge of what it drew. `floor`: that of the lines below, which are not covered.
+    private func drawText(_ raw: String, at place: SubtitlePlace, above floor: CGFloat, in context: CGContext, size: CGSize) -> CGFloat {
         let text = Self.plain(raw)
-        guard !text.isEmpty else { return }
-        let fontSize = max(10, size.height * 0.048 * style.scale)
+        guard !text.isEmpty else { return floor }
+        // (An upright film: the smaller side, as in the player.)
+        let fontSize = max(10, min(size.width, size.height) * 0.048 * style.scale)
         let font = NSFont.systemFont(ofSize: fontSize, weight: .semibold)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
@@ -102,7 +108,12 @@ final class SubtitleBurner: BurnInSource {
         let maxWidth = size.width * 0.9
         let bounds = attributed.boundingRect(with: CGSize(width: maxWidth, height: size.height), options: [.usesLineFragmentOrigin, .usesFontLeading])
         let boxWidth = ceil(bounds.width) + 20, boxHeight = ceil(bounds.height) + 8
-        let originY = size.height * style.bottomMargin
+        // The place set by the person moves the ordinary lines only.
+        let originY = switch place {
+        case .bottom: size.height * style.bottomMargin
+        case .middle: min(max((size.height - boxHeight) / 2, floor + 4), size.height - boxHeight)
+        case .top: min(max(size.height * (1 - style.topMargin) - boxHeight, floor + 4), size.height - boxHeight)
+        }
         let box = CGRect(x: (size.width - boxWidth) / 2, y: originY, width: boxWidth, height: boxHeight)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
@@ -117,5 +128,6 @@ final class SubtitleBurner: BurnInSource {
         }
         attributed.draw(with: box.insetBy(dx: 10, dy: 4), options: [.usesLineFragmentOrigin, .usesFontLeading])
         NSGraphicsContext.restoreGraphicsState()
+        return box.maxY
     }
 }

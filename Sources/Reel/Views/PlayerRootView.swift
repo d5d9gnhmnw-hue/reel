@@ -77,7 +77,8 @@ private struct PlayerRootContent: View {
                                     leadingInset: statisticsAvoidance(in: geometry.size).subtitleLeadingInset,
                                     abovePanel: subtitlePlacement(in: geometry.size).abovePanel,
                                     secondaryCues: model.secondCues, secondaryPlacement: secondPlacement(in: geometry.size),
-                                    secondaryStyle: SecondSubtitleSettings.shared.style, secondaryFontSize: secondFontSize(in: geometry.size))
+                                    secondaryStyle: SecondSubtitleSettings.shared.style, secondaryFontSize: secondFontSize(in: geometry.size),
+                                    topPlacement: topLinesPlacement(in: geometry.size))
                         // Drawn over the panel when the window is too narrow to put the text beside it.
                         .zIndex(subtitlePlacement(in: geometry.size).abovePanel ? 5 : 0)
                     if model.discMenu.interactive {
@@ -241,7 +242,7 @@ private struct PlayerRootContent: View {
     private func subtitlePlacement(in size: CGSize) -> SubtitleLayout.Placement {
         guard model.showsSidePanel else { return SubtitleLayout.Placement(trailingInset: 0, abovePanel: false) }
         let rect = videoRect(in: size)
-        let fontSize = SubtitleOverlay(cues: [], videoRect: rect, scale: Preferences.shared.subtitleScale).fontSize
+        let fontSize = SubtitleOverlay(cues: [], videoRect: rect, pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale).fontSize
         return PlayerLayout.subtitlePlacement(in: size, videoMinX: rect.minX, barShown: barShown, subtitleFontSize: fontSize, panel: model.panelSpec)
     }
 
@@ -252,7 +253,7 @@ private struct PlayerRootContent: View {
         }
         let rect = videoRect(in: size)
         let placement = subtitlePlacement(in: size)
-        let overlay = SubtitleOverlay(cues: [], videoRect: rect, scale: Preferences.shared.subtitleScale,
+        let overlay = SubtitleOverlay(cues: [], videoRect: rect, pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale,
                                       bottomInset: barShown ? ControlBarLayout.reservedHeight : 0, abovePanel: placement.abovePanel)
         return PlayerLayout.statisticsAvoidance(in: size, panel: statisticsFullSize, subtitleBottomPadding: overlay.bottomPadding,
                                                 subtitleFontSize: overlay.fontSize, trailingInset: placement.trailingInset,
@@ -260,7 +261,18 @@ private struct PlayerRootContent: View {
     }
 
     private func secondFontSize(in size: CGSize) -> CGFloat {
-        SecondSubtitleLayout.fontSize(videoHeight: videoRect(in: size).height, scale: SecondSubtitleSettings.shared.scale)
+        SecondSubtitleLayout.fontSize(videoHeight: SubtitleOverlay.letterBase(videoRect: videoRect(in: size), film: pictureRect(in: size)), scale: SecondSubtitleSettings.shared.scale)
+    }
+
+    /// Lines that their author put at the top: below the title of the window and the sleep offer, beside the panels.
+    private func topLinesPlacement(in size: CGSize) -> SecondSubtitleLayout.Placement {
+        let statistics = model.showsStatistics && model.hasMedia && statisticsFullSize != .zero ? CGRect(origin: PlayerLayout.statisticsOrigin, size: statisticsFullSize) : nil
+        let side = subtitlePlacement(in: size)
+        let place = SecondSubtitleLayout.topLines(videoRect: videoRect(in: size), statistics: statistics, trailingInset: side.trailingInset,
+                                                  under: model.sleepOfferVisible ? topPills(in: size).sleep?.maxY ?? 0 : 0)
+        // No room for a line beside an open panel: they stay with the ordinary lines (where the second track goes then, too).
+        let isNarrow = place.leadingInset + place.trailingInset > 0 && size.width - place.leadingInset - place.trailingInset < SubtitleLayout.minimumBesidePanel
+        return side.abovePanel || isNarrow ? SecondSubtitleLayout.Placement(mode: .hidden) : place
     }
 
     /// Where the second subtitle track goes (nothing while it is off): at the top, or stacked above the main track, never over the statistics panel,
@@ -269,7 +281,7 @@ private struct PlayerRootContent: View {
         guard model.hasMedia, model.second.menuID != nil else { return SecondSubtitleLayout.Placement(mode: .hidden) }
         let rect = videoRect(in: size)
         let placement = subtitlePlacement(in: size)
-        let main = SubtitleOverlay(cues: [], videoRect: rect, scale: Preferences.shared.subtitleScale, bottomInset: barShown ? ControlBarLayout.reservedHeight : 0, abovePanel: placement.abovePanel)
+        let main = SubtitleOverlay(cues: [], videoRect: rect, pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale, bottomInset: barShown ? ControlBarLayout.reservedHeight : 0, abovePanel: placement.abovePanel)
         let mainTop = BottomAnchoredLayout.top(viewHeight: size.height, bottomPadding: main.bottomPadding, height: SubtitleLayout.textBlockHeight(fontSize: main.fontSize, lines: 2), minTop: main.topLimit)
         let statistics = model.showsStatistics && statisticsFullSize != .zero ? CGRect(origin: PlayerLayout.statisticsOrigin, size: statisticsFullSize) : nil
         return SecondSubtitleLayout.placement(position: SecondSubtitleSettings.shared.position, container: size, videoRect: rect, secondFontSize: secondFontSize(in: size), mainTop: mainTop,
@@ -291,7 +303,7 @@ private struct PlayerRootContent: View {
         if model.selectedEmbeddedSubtitleID != nil || model.activeExternalSubtitleID != nil || model.second.menuID != nil {
             let rect = videoRect(in: size)
             let placement = subtitlePlacement(in: size)
-            let overlay = SubtitleOverlay(cues: [], videoRect: rect, scale: Preferences.shared.subtitleScale,
+            let overlay = SubtitleOverlay(cues: [], videoRect: rect, pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale,
                                           bottomInset: barShown ? ControlBarLayout.reservedHeight : 0, abovePanel: placement.abovePanel)
             band = PlayerLayout.subtitleBand(container: size, videoWidth: rect.width, bottomPadding: overlay.bottomPadding, fontSize: overlay.fontSize,
                                              leadingInset: statisticsAvoidance(in: size).subtitleLeadingInset, trailingInset: placement.trailingInset)
@@ -303,7 +315,7 @@ private struct PlayerRootContent: View {
         if second.mode == .top { avoid.append(SecondSubtitleLayout.topBand(second, container: size, videoWidth: videoRect(in: size).width, fontSize: secondFontSize(in: size))) }
         if model.showsSidePanel {
             let placement = subtitlePlacement(in: size)
-            let overlay = SubtitleOverlay(cues: [], videoRect: videoRect(in: size), scale: Preferences.shared.subtitleScale)
+            let overlay = SubtitleOverlay(cues: [], videoRect: videoRect(in: size), pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale)
             let bottom = PlayerLayout.panelBottomPadding(in: size, barShown: barShown, subtitleFontSize: overlay.fontSize,
                                                          subtitlesAbovePanel: model.hasMedia && placement.abovePanel, panel: model.panelSpec)
             avoid.append(PlayerLayout.panelFrame(in: size, bottomPadding: bottom, panel: model.panelSpec))
@@ -331,7 +343,7 @@ private struct PlayerRootContent: View {
 
     private func panelBottomPadding(in size: CGSize) -> CGFloat {
         let placement = subtitlePlacement(in: size)
-        let overlay = SubtitleOverlay(cues: [], videoRect: videoRect(in: size), scale: Preferences.shared.subtitleScale)
+        let overlay = SubtitleOverlay(cues: [], videoRect: videoRect(in: size), pictureRect: pictureRect(in: size), scale: Preferences.shared.subtitleScale)
         return PlayerLayout.panelBottomPadding(in: size, barShown: barShown, subtitleFontSize: overlay.fontSize,
                                                subtitlesAbovePanel: model.showsSidePanel && model.hasMedia && placement.abovePanel, panel: model.panelSpec)
     }

@@ -86,6 +86,7 @@ extension PlayerModel {
 
     /// Why Find Subtitles Online is not available (nil: it is). Short, for the menu tooltip.
     var onlineSubtitlesUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         guard onlineEnv.credentials.isOn else { return "Add your API key in Settings" }
         if online.isBusy { return "Already searching" }

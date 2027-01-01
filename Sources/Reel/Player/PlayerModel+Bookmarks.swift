@@ -9,6 +9,7 @@ extension PlayerModel {
 
     /// Why bookmarks cannot be used with this video, nil when they can.
     var bookmarksUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         guard bookmarksReady else { return "Getting ready…" }
         if bookmarkKey == nil { return "Bookmarks need a file on this Mac or a web address" }

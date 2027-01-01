@@ -23,7 +23,7 @@ struct PlexSettingsPane: View {
                     if house.signIn == .signedOut {
                         Button("Open \(PlexFeature.shortName)…") { house.show() }.hdrControl()
                     } else {
-                        Button("Sign Out…") { Task { await signOut() } }.hdrControl()
+                        Button("Sign Out…") { Task { await Self.askToSignOut { house.forget() } } }.hdrControl()
                     }
                 } label: {
                     Text(account).hdrControl(words: true)
@@ -66,16 +66,15 @@ struct PlexSettingsPane: View {
     }
 
     /// Asks first, with what would be lost: marks and places that have not reached the server yet are thrown away.
-    private func signOut() async {
+    static func askToSignOut(then goOn: @escaping @MainActor () -> Void) async {
         // (Also for a server that is not shown now, or when none answered yet.)
-        let waiting = max(await house.desk?.reports.waiting() ?? 0, PlexOutbox.shared.all.count)
+        let waiting = max(await PlexHouse.shared.desk?.reports.waiting() ?? 0, PlexOutbox.shared.all.count)
         let alert = ReelAlert()
         alert.messageText = "Sign out of your server?"
-        alert.informativeText = Self.question(waiting: waiting)
+        alert.informativeText = question(waiting: waiting)
         alert.addButton(withTitle: "Sign Out").hasDestructiveAction = true
         alert.addButton(withTitle: "Cancel")
-        let house = house
-        let answer: (NSApplication.ModalResponse) -> Void = { if $0 == .alertFirstButtonReturn { house.forget() } }
+        let answer: (NSApplication.ModalResponse) -> Void = { if $0 == .alertFirstButtonReturn { goOn() } }
         if let window = SettingsWindow.window { alert.beginSheetModal(for: window, completionHandler: answer) } else { answer(alert.runModal()) }
     }
 

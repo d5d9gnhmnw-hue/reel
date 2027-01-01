@@ -10,7 +10,7 @@ struct ReelCommands: Commands {
     private var hasMedia: Bool { model?.hasMedia ?? false }
     /// A file with a timeline (a live source has none).
     private var hasTimeline: Bool { model?.hasTimeline ?? false }
-    private func timelineReason(_ off: Bool) -> String { MenuReasons.when(off, hasMedia ? MenuReasons.liveSource : MenuReasons.noVideo) }
+    private func timelineReason(_ off: Bool) -> String { MenuReasons.when(off, model?.isFailed == true ? MenuReasons.failed : hasMedia ? MenuReasons.liveSource : MenuReasons.noVideo) }
     /// Plain-letter shortcuts stay out of the way while a text field has focus.
     private var keysFree: Bool { !(model?.isPresentingSheet ?? false) && !(model?.transcript.searchHasFocus ?? false) }
     /// The playlist has keyboard focus: Up and Down move its selection instead of changing the volume.
@@ -115,11 +115,11 @@ struct ReelCommands: Commands {
                 Button("Previous Frame") { model?.stepFrame(forward: false) }
                     .keyboardShortcut(",", modifiers: [])
                     .disabled(!(model?.canStepFrames ?? false) || !keysFree)
-                    .help(MenuReasons.when(!(model?.canStepFrames ?? false), hasMedia ? MenuReasons.noFrameStep : MenuReasons.noVideo))
+                    .help(MenuReasons.when(!(model?.canStepFrames ?? false), model?.isFailed == true ? MenuReasons.failed : hasMedia ? MenuReasons.noFrameStep : MenuReasons.noVideo))
                 Button("Next Frame") { model?.stepFrame(forward: true) }
                     .keyboardShortcut(".", modifiers: [])
                     .disabled(!(model?.canStepFrames ?? false) || !keysFree)
-                    .help(MenuReasons.when(!(model?.canStepFrames ?? false), hasMedia ? MenuReasons.noFrameStep : MenuReasons.noVideo))
+                    .help(MenuReasons.when(!(model?.canStepFrames ?? false), model?.isFailed == true ? MenuReasons.failed : hasMedia ? MenuReasons.noFrameStep : MenuReasons.noVideo))
                 Button("Go to Time…") { model?.showsGoToTime = true }
                     .keyboardShortcut("j", modifiers: [.command])
                     .disabled(!hasTimeline || !keysFree)
@@ -353,9 +353,10 @@ struct LoadSubtitleMenuItem: View {
 
     var body: some View {
         let hasMedia = model?.hasMedia ?? false
+        let failed = model?.isFailed ?? false
         Button("Load Subtitle File…") { WindowManager.shared.showSubtitlePanel(for: model) }
-            .disabled(!hasMedia)
-            .help(MenuReasons.when(!hasMedia, MenuReasons.noVideo))
+            .disabled(!hasMedia || failed)
+            .help(MenuReasons.when(failed, MenuReasons.failed) + MenuReasons.when(!hasMedia, MenuReasons.noVideo))
     }
 }
 
@@ -391,8 +392,8 @@ struct ChaptersMenu: View {
                 .help(reason)
             Button("Next Chapter") { model?.nextChapter() }
                 .keyboardShortcut(.rightArrow, modifiers: [.command, .shift])
-                .disabled(none)
-                .help(reason)
+                .disabled(none || model?.isInLastChapter == true)
+                .help(model?.isInLastChapter == true ? MenuReasons.lastChapter : reason)
             if let model, !model.chapters.isEmpty {
                 Divider()
                 ForEach(Array(model.chapters.enumerated()), id: \.offset) { index, chapter in

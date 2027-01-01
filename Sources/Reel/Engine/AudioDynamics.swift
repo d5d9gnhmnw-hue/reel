@@ -172,6 +172,7 @@ final class AudioDynamics {
     private var dialogueMix = 0.0
     /// The linear boost gain being applied right now (moves toward `volumeBoost` by `rampStep` per frame).
     private var boostGain = 1.0
+    private var rider: PeakRider
     private var meanSquare = 0.0
     private var peak = 0.0
     private var reduction = 0.0
@@ -200,13 +201,14 @@ final class AudioDynamics {
         peakReleaseCoefficient = coefficient(AudioDynamicsDefaults.peakReleaseMS)
         boostLinear = pow(10, boostDB / 20)
         rampStep = 1 / max(rampMS / 1000 * rate, 1)
+        rider = PeakRider(sampleRate: rate)
         table = .allocate(capacity: max(roles.count, 1))
     }
 
     deinit { table.deallocate() }
 
     /// True while the samples would be changed (a switch is on, or the last change is still ramping out).
-    var isProcessing: Bool { nightMode || nightMix > 0 || (roles.center != nil && (dialogueBoost || dialogueMix > 0)) || volumeBoost != 1 || boostGain != 1 }
+    var isProcessing: Bool { nightMode || nightMix > 0 || (roles.center != nil && (dialogueBoost || dialogueMix > 0)) || volumeBoost != 1 || boostGain != 1 || rider.isWorking }
 
     /// The net gain of everything applied right now, in dB: Night Mode (make-up included) plus the volume boost.
     var totalGainDB: Double { appliedGainDB + appliedBoostDB }
@@ -220,6 +222,7 @@ final class AudioDynamics {
         peak = 0
         reduction = 0
         lastNetGainDB = 0
+        rider.reset()
     }
 
     // MARK: Static curve
@@ -308,7 +311,14 @@ final class AudioDynamics {
 
         // The limiter after the processing: nothing leaves above full scale.
         for f in 0..<frames {
-            for c in 0..<count { limit(table[c] + f * frameStride) }
+            let base = f * frameStride
+            var loudest: Float = 0
+            for c in 0..<count where c != lfe { let a = abs(table[c][base]); if a > loudest, a.isFinite { loudest = a } }
+            let gain = rider.gain(min(loudest, 8))
+            for c in 0..<count {
+                if gain != 1, c != lfe { table[c][base] *= gain }   // (a rumble never turns the speech down: it is only bent)
+                limit(table[c] + base)
+            }
         }
     }
 

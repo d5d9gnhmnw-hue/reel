@@ -87,7 +87,7 @@ final class Demuxer {
     /// never takes over the session the player window and its stall watcher read.
     /// `keeps`: of a film on a server, what came last stays in memory (`reel_kept_open`). Only the player's own reader asks for it.
     /// `shift` asks for a pause-and-rewind buffer (Shift/): it applies only to a live network stream, and the player's own open is the only caller that passes it.
-    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, looksLonger: Bool = false, keeps: Bool = false) throws {
+    convenience init(url: URL, interrupt: IOInterruptToken? = nil, sharesNetworkSession: Bool = true, shift: ShiftPolicy? = nil, follow: Bool = false, looksLonger: Bool = false, keeps: Bool = false, ignoresEditList: Bool = false) throws {
         let token = interrupt ?? IOInterruptToken()
         if let stream = try DiscRouter.openStream(for: url, interrupt: token) {
             try self.init(disc: stream, url: url, token: token)
@@ -97,7 +97,7 @@ final class Demuxer {
             if follow, GrowthFollower.looksActive(url), GrowthFollower.confirmsGrowth(url), let follower = GrowthFollower(url: url, interrupt: token) {
                 try self.init(growing: follower, url: url, token: token)
             } else {
-                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift, looksLonger: looksLonger, keeps: keeps)
+                try self.init(file: url, token: token, registered: sharesNetworkSession, shift: shift, looksLonger: looksLonger, keeps: keeps, ignoresEditList: ignoresEditList)
             }
         }
     }
@@ -119,7 +119,7 @@ final class Demuxer {
     /// A file that is still being written (Growth/): the demuxer waits at its end while the file grows.
     private(set) var growth: GrowthFollower?
 
-    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil, looksLonger: Bool = false, keeps: Bool = false) throws {
+    private init(file url: URL, token: IOInterruptToken, registered: Bool = true, shift policy: ShiftPolicy? = nil, looksLonger: Bool = false, keeps: Bool = false, ignoresEditList: Bool = false) throws {
         _ = FFmpeg.configure
         if Self.isUnreadableSpecialFile(url) { throw FFmpegError(-1, "\(url.lastPathComponent) is not a regular file") }
         self.url = url
@@ -156,6 +156,8 @@ final class Demuxer {
             network = nil
             av_dict_set(&options, "protocol_whitelist", isSDP ? Self.sdpProtocols : Self.localProtocols, 0)
         }
+        // Every track at its own times (MovieEdits).
+        if ignoresEditList { av_dict_set(&options, "ignore_editlist", "1", 0) }
         // The connection calls it to its last moment, also when the opening fails.
         let opener = pieces
         defer { withExtendedLifetime(opener) {} }
@@ -1085,22 +1087,34 @@ final class Demuxer {
     /// MPEG-TS has no index: libavformat bisects on packet timestamps and nearly always stops between two key pictures,
     /// where a decoder outputs nothing until the next one. Reads on to that key picture: when it is not after the target,
     /// playback starts there; otherwise tries earlier targets (1, 2, 4... s back) and finally the start of the file.
+    /// The start only when it is near or when every look was a whole one. When the time is up or a read failed, nobody knows that there is no
+    /// key picture before the target, and the start can be hours away: then it goes on from the place it got to, at the next key picture. Only when one
+    /// was seen, though: pictures held back for one that never comes (a film with a single key picture) would leave the window empty to the end.
     private func landOnKeyframe(_ target: Int64) throws {
         guard isUnindexedStream, let video = readVideoStream else { return }
-        let until = Date().addingTimeInterval(3)
+        // (On a server every step is several questions, and each can take half a second.)
+        let began = Date(), limit: TimeInterval = url.isFileURL ? 3 : 10
+        var until = began.addingTimeInterval(limit * 2), sawKey = false   // (twice that while no key picture was seen)
         var back: Int64 = 0
-        var sawPicture = false
+        var sawPicture = false, readFailed = false, isNearStart = false
         for _ in 0..<8 where Date() < until {
-            let (anyPicture, key) = nextKeyPicture(stream: video, until: until)
+            let (anyPicture, key, failed) = nextKeyPicture(stream: video, until: until)
             sawPicture = sawPicture || anyPicture
+            readFailed = readFailed || failed
+            if key != nil { sawKey = true; until = began.addingTimeInterval(limit) }
             if let key, key <= target {
                 try seekAt(target - back)   // the look-ahead consumed packets: go back to them
                 heldUntilKey = video
                 return
             }
             back = back == 0 ? Int64(AV_TIME_BASE) : back * 2
-            if target - back <= (firstVideoStart ?? 0) { break }
+            if target - back <= (firstVideoStart ?? 0) { isNearStart = true; break }
             try seekAt(target - back)
+        }
+        if !isNearStart, sawKey, Date() >= until || readFailed {
+            if Date() < until { try seekAt(target) }   // (every step back was tried: far from the target by now)
+            heldUntilKey = video
+            return
         }
         if sawPicture { try rewind() } else { try seekAt(target) }   // only sound is left there
     }
@@ -1115,16 +1129,19 @@ final class Demuxer {
 
     /// Reads ahead (consuming packets): whether any picture of `stream` follows, and when the next key picture is shown
     /// (AV_TIME_BASE units; nil when there is none within reach).
-    private func nextKeyPicture(stream: Int, until: Date) -> (any: Bool, key: Int64?) {
+    /// `failed`: a read failed, and what follows was not seen.
+    private func nextKeyPicture(stream: Int, until: Date) -> (any: Bool, key: Int64?, failed: Bool) {
         var any = false
         for _ in 0..<Self.probeLimit {
-            guard case .packet(let p) = readPacket() else { break }
+            let result = readPacket()
+            if case .failure = result { return (any, nil, true) }
+            guard case .packet(let p) = result else { break }
             guard p.streamIndex == stream else { continue }
             any = true
             guard let stamp = Self.keyPictureStamp(p) else { if Date() < until { continue }; break }
-            return (true, av_rescale_q(stamp, timeBase(stream), AVRational(num: 1, den: Int32(AV_TIME_BASE))))
+            return (true, av_rescale_q(stamp, timeBase(stream), AVRational(num: 1, den: Int32(AV_TIME_BASE))), false)
         }
-        return (any, nil)
+        return (any, nil, false)
     }
 }
 

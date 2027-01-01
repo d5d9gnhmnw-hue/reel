@@ -19,6 +19,8 @@ struct SecondSubtitleState {
     var requestedFiles = Set<String>()
     /// Stops the whole-file read behind a track inside the video, once nobody waits for it.
     var interrupt: IOInterruptToken?
+    /// The track inside the film that was on when the engine changed: the new one lists it under another name and counts the time from another moment.
+    var carried: TrackChoice?
 }
 
 /// Why a track cannot be the second one (menu lines under the item; short).
@@ -73,6 +75,7 @@ extension PlayerModel {
 
     /// Why the Second Subtitle Track menu is off, nil when it is usable.
     var secondSubtitleMenuDisabledReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         if subtitleTracks.isEmpty { return SecondSubtitleReason.noTracks }
         if subtitleTracks.count == 1, selectedSubtitleTrackID == subtitleTracks[0].id, second.menuID == nil { return SecondSubtitleReason.noOtherTracks }
@@ -118,7 +121,7 @@ extension PlayerModel {
         let generation = loadGeneration
         let interrupt = IOInterruptToken()
         second.interrupt = interrupt
-        let load = Self.loadSecondCues
+        let load = Self.loadSecondCues, systemClock = engineKind == .native
         // Another file, a closed window or a closed video all end the wait without passing through here: looked for while the read runs.
         Task { [weak self] in
             while let self, self.loadGeneration == generation, self.second.token == token {
@@ -128,7 +131,7 @@ extension PlayerModel {
             interrupt.cancel()
         }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let result = Result { try load(url, stream.index, interrupt) }
+            let result = Result { try SubtitleFile.$systemClock.withValue(systemClock) { try load(url, stream.index, interrupt) } }
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.second.token == token else { return }
                 self.second.isLoading = false
@@ -232,6 +235,10 @@ extension PlayerModel {
     /// Brings back what this file remembers (or, failing that, what the last episode used) once the tracks are known. Called whenever the list of
     /// tracks or subtitle files may have changed; does nothing after the viewer has picked, or once a choice has been looked at.
     func secondSubtitleSourcesChanged() {
+        if let carried = second.carried, hasMedia, status == .ready, !embeddedSubtitleTracks.isEmpty {
+            second.carried = nil
+            if let found = TrackMatching.match(carried, in: seriesCandidates(audio: false)), found.id != selectedSubtitleTrackID { applySecondSubtitle(found.id, announce: false) }
+        }
         guard hasMedia, !second.picked, !second.restoreResolved else { return }
         // The main subtitle's own restore runs first, so the two never fight over a track.
         if let own = rememberedForFile?.secondSubtitle {

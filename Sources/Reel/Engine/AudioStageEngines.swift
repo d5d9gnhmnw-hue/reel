@@ -3,25 +3,22 @@ import Foundation
 
 /// The extended engine's side of the audio stage. It decodes up to a couple of seconds ahead of the clock, so a changed setting (equalizer,
 /// stereo mode, normalization, pass-through) reaches the speakers only after the sound already queued. Once the changes stop (a slider
-/// being dragged makes many), the audio restarts at the current position like it does for an audio delay change: at most every half second.
+/// being dragged makes many), the audio restarts at the current position like it does for an audio delay change. While the slider moves nothing
+/// restarts: every restart stops the picture, and the sound follows the slider by itself about a second later.
 extension HybridEngine: AudioStageEngine {
     func audioStageDidChange() {
         let controls = enhancementBox.stage
         controls.pendingRestart?.cancel()
         guard canRestartAudio else { return }
-        let now = Date()
-        if controls.firstPending == nil { controls.firstPending = now }
-        let wait = max(0, min(0.15, 0.5 - now.timeIntervalSince(controls.firstPending ?? now)))
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.enhancementBox.stage.firstPending = nil
                 guard self.canRestartAudio else { return }
                 self.restartWithCurrentSelection()
             }
         }
         controls.pendingRestart = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
     }
 
     func setAudioOutputDevice(uid: String?) {

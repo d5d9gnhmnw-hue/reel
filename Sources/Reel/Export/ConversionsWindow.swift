@@ -158,8 +158,14 @@ struct ConversionRow: View {
             return text
         case .finished:
             var text = job.savedAs ?? "Done"
-            if let r = job.result { text += " · \(ConvertEstimate.describe(bytes: r.bytes)) · \(String(format: "%.1f", r.speed))× real time" + (r.leftOutPictures ? " · damaged pictures left out" : "") + (r.rewroteSound ? " · missing sound filled with silence" : "") }   // two lines show, and a failed check takes the second
+            if let r = job.result {
+                // (A cut that began early says so in place of the speed: two lines show, and a failed check takes the second.)
+                text += " · \(ConvertEstimate.describe(bytes: r.bytes))" + (r.beganEarlierNote == nil ? " · \(String(format: "%.1f", r.speed))× real time" : "")
+                    + (r.leftOutPictures ? " · damaged pictures left out" : "") + (r.rewroteSound ? " · missing sound filled with silence" : "")
+                if let early = r.beganEarlierNote { text += " · " + early.prefix(1).lowercased() + early.dropFirst().dropLast() }
+            }
             if let missing = job.failedChecks.first(where: { $0.name == ConvertVerify.partsLoaded }) { text += "\n" + missing.detail }
+            else if let note = job.result?.endsEarlyNote { text += "\n" + note }
             else if !job.failedChecks.isEmpty { text += "\nChecked the new file: " + job.failedChecks.map(\.name).joined(separator: ", ") + " did not match" }
             // A sidecar written for captions the conversion could not keep is good news the owner should see.
             if let captions = job.checks.first(where: { $0.name == "Closed captions" && $0.passed && $0.detail.hasPrefix("saved beside") }) { text += "\nClosed captions " + captions.detail }

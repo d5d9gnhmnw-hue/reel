@@ -19,6 +19,17 @@ struct ConvertResult: Sendable {
     var missesParts = false
     /// Sound that was to be copied had a hole, so it was written anew with silence in it.
     var rewroteSound = false
+    /// How many seconds before the chosen start a copied cut begins (0: at the start asked for).
+    var beganEarlier = 0.0
+    /// The original is not whole: seconds that could be read and seconds its header promises.
+    var endsEarly: (read: Double, promised: Double)?
+    /// The sentence for `endsEarly`; nil for a whole original.
+    var endsEarlyNote: String? {
+        endsEarly.map { "The original ends early: only \(TimeFormatting.clock($0.read, forceHours: $0.promised >= 3600)) of its \(TimeFormatting.clock($0.promised, forceHours: $0.promised >= 3600)) could be read." }
+    }
+    /// The sentence for `beganEarlier`; nil when the file begins where it was asked to (to a tenth of a second).
+    var beganEarlierNote: String? { beganEarlier >= 0.1 ? ConvertResult.earlierText(beganEarlier) : nil }
+    static func earlierText(_ seconds: Double) -> String { String(format: "Begins %.1f seconds earlier, at the nearest complete picture.", seconds) }
     var pathDescription = ""
     var cpuPercent: Double?
     var speed: Double { wallSeconds > 0 ? mediaSeconds / wallSeconds : 0 }
@@ -124,6 +135,8 @@ final class MediaConverter: @unchecked Sendable {
     private var leftOutPictures = false
     private var missesParts = false
     private var rewroteSound = false
+    private var beganEarlier = 0.0
+    private var endsEarly: (read: Double, promised: Double)?
     /// Seconds of the source timeline (absolute stream time) where the output begins.
     private(set) var cutStart = 0.0
     private var cutEnd: Double?
@@ -242,6 +255,7 @@ final class MediaConverter: @unchecked Sendable {
         let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         return ConvertResult(url: saved, wallSeconds: Date().timeIntervalSince(started), mediaSeconds: max(0, processedSeconds - (videoReorderDelay ?? 0)), bytes: bytes,
                              videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures, missesParts: missesParts, rewroteSound: rewroteSound,
+                             beganEarlier: beganEarlier, endsEarly: endsEarly,
                              pathDescription: pathDescription + (adjustmentSummary.isEmpty ? "" : " · " + adjustmentSummary))
     }
 
@@ -344,6 +358,7 @@ final class MediaConverter: @unchecked Sendable {
             demuxer.setActiveStreams([copyVideo.sourceIndex])
             try demuxer.seek(to: trim + programOffset)
             if let k = firstPacketSeconds(of: copyVideo.sourceIndex) { cutStart = min(cutStart, k) }
+            beganEarlier = max(0, startOffset + trim - cutStart)
         }
 
         // Streams, in source order.
@@ -364,6 +379,7 @@ final class MediaConverter: @unchecked Sendable {
         try mainLoop(ic: ic)
         missesParts = (demuxer.pieces?.holes ?? 0) > 0
         if interrupt.isCancelled { throw ConvertError.cancelled }
+        endsEarly = missingEnd(ic: ic, startOffset: startOffset)
         for t in order { try t.pipe?.send(nil) }
         for t in order { try t.pipe?.finish() }
         leftOutPictures = order.contains { ($0.pipe as? VideoPipe)?.leftOutPictures == true }
@@ -385,6 +401,32 @@ final class MediaConverter: @unchecked Sendable {
         reportProgress(force: true)
     }
 
+    /// A file that stops before its header says it does (a download that broke off, a disk that filled up). Only for the kinds of file whose header
+    /// states a length of its own; a broadcast or an MP3 has none to hold it to.
+    private func missingEnd(ic: UnsafeMutablePointer<AVFormatContext>, startOffset: Double) -> (read: Double, promised: Double)? {
+        let kinds = info.container.split(separator: ",")
+        guard kinds.contains(where: { ["mov", "matroska", "avi", "flac", "wav"].contains($0) }), demuxer.disc == nil, info.duration > 0, let readTo else { return nil }
+        // What the tracks that were read promise, where each says so itself (MP4's table, Matroska's DURATION tag); else the file as a whole.
+        let stated = order.compactMap { track -> Double? in
+            guard track.kind == .video || track.kind == .audio, track.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0,
+                  let stream = ic.pointee.streams[track.inIndex] else { return nil }
+            // (As it was when the file was opened: with slow pictures FFmpeg finds no start then, and a wrong one while it reads.)
+            let start = info.streams.first { $0.index == track.inIndex }?.startTime ?? startOffset
+            if stream.pointee.duration != REEL_AV_NOPTS_VALUE, stream.pointee.duration > 0, let length = FFmpeg.seconds(stream.pointee.duration, stream.pointee.time_base) { return start + length }
+            let tags = FFmpeg.dictionary(stream.pointee.metadata)
+            // (FFmpeg's own tag first: a file cut by it still carries the old one of MKVToolNix, "DURATION-eng", with the length of the whole film.)
+            guard let text = tags["duration"] ?? tags.first(where: { $0.key.hasPrefix("duration-") })?.value else { return nil }
+            let parts = text.split(separator: ":").compactMap { Double($0) }
+            // (The tag is where the track ends in FFmpeg's files and how long it is in MKVToolNix's: taken as the end it can only be too little.)
+            return parts.count == 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : nil
+        }
+        var promised = stated.max() ?? demuxer.startOffsetSeconds + info.duration
+        if let cutEnd { promised = min(promised, cutEnd) }
+        let length = promised - startOffset, read = readTo - startOffset
+        guard length - read > max(2, length * 0.02) else { return nil }
+        return (max(0, read), length)
+    }
+
     private func isAttachedPicture(_ index: Int) -> Bool {
         guard let s = demuxer.context.pointee.streams[index] else { return false }
         return s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0
@@ -402,12 +444,31 @@ final class MediaConverter: @unchecked Sendable {
         return nil
     }
 
+    /// How many seconds before `trim` a copy of this picture track would begin, asked for the sheet. Only of a local file with an index
+    /// (MP4, MOV, Matroska), where it costs one jump and one packet; nil otherwise.
+    nonisolated static func earlierStart(of url: URL, videoIndex: Int, trim: Double) -> Double? {
+        guard url.isFileURL, url.fragment == nil, let demuxer = try? Demuxer(url: url, sharesNetworkSession: false),
+              demuxer.info.container.split(separator: ",").contains(where: { $0 == "mov" || $0 == "matroska" }) else { return nil }
+        demuxer.dropsLeadingPictures = true
+        demuxer.setActiveStreams([videoIndex])
+        guard (try? demuxer.seek(to: trim)) != nil else { return nil }
+        for _ in 0..<4000 {
+            guard case .packet(let p) = demuxer.readPacket() else { return nil }
+            guard p.streamIndex == videoIndex else { continue }
+            let t = p.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? p.pointer.pointee.pts : p.pointer.pointee.dts
+            guard let at = FFmpeg.seconds(t, demuxer.timeBase(videoIndex)) else { return nil }
+            return max(0, demuxer.startOffsetSeconds + trim - at)
+        }
+        return nil
+    }
+
     private func addTrack(_ plan: TrackPlan, ic: UnsafeMutablePointer<AVFormatContext>) throws {
         guard let oc, plan.sourceIndex < Int(ic.pointee.nb_streams), let src = ic.pointee.streams[plan.sourceIndex],
               let out = avformat_new_stream(oc, nil) else { throw ConvertError.failed("Could not add a track to the new file.") }
         let kind = plan.kind
         let track = OutTrack(inIndex: plan.sourceIndex, kind: kind, stream: out, action: plan.action)
         _ = av_dict_copy(&out.pointee.metadata, src.pointee.metadata, 0)
+        Self.tidy(&out.pointee.metadata)
         out.pointee.disposition = src.pointee.disposition
         if !self.plan.keepsDefaultMark(plan, of: demuxer.info) { out.pointee.disposition &= ~AV_DISPOSITION_DEFAULT }
         out.pointee.sample_aspect_ratio = src.pointee.sample_aspect_ratio
@@ -458,6 +519,47 @@ final class MediaConverter: @unchecked Sendable {
     private func copyContainerMetadata(ic: UnsafeMutablePointer<AVFormatContext>, oc: UnsafeMutablePointer<AVFormatContext>) {
         _ = av_dict_copy(&oc.pointee.metadata, ic.pointee.metadata, 0)
         for key in ["major_brand", "minor_version", "compatible_brands", "encoder", "ENCODER"] { av_dict_set(&oc.pointee.metadata, key, nil, 0) }
+        Self.tidy(&oc.pointee.metadata)
+    }
+
+    static func isSpherical(_ stream: UnsafePointer<AVStream>) -> Bool {
+        av_packet_side_data_get(stream.pointee.codecpar.pointee.coded_side_data, stream.pointee.codecpar.pointee.nb_coded_side_data, AV_PKT_DATA_SPHERICAL) != nil
+    }
+
+    /// How a 3D track is marked: both eyes in one picture, two views (spatial video), or both eyes in one picture with the right one first, which the
+    /// MP4 writer can only mark wrongly (as two views).
+    enum Stereo { case packed, views, otherOrder }
+    static func stereo(of stream: UnsafePointer<AVStream>) -> Stereo? {
+        var type: Int32 = 0, invert: Int32 = 0
+        guard reel_stream_stereo3d(stream, &type, &invert) != 0 else { return nil }
+        guard type == REEL_STEREO3D_SIDEBYSIDE || type == REEL_STEREO3D_TOPBOTTOM else { return .views }
+        return invert == 0 ? .packed : .otherOrder
+    }
+
+    /// A tag that says where the film was made (a phone's, a camera's, a drone's).
+    static func isPlaceTag(_ key: String) -> Bool {
+        let key = key.lowercased()
+        return key.contains("location") || key.contains("iso6709") || key.hasPrefix("gps") || key == "loci" || key == "xyz"
+    }
+
+    /// Takes the place of filming out of a set of tags (it is not carried into new files), and hands on the name of a track that MP4 keeps in a
+    /// box called "name" under the key the writers ask for.
+    private static func tidy(_ metadata: inout OpaquePointer?) {
+        let tags = FFmpeg.dictionary(metadata)
+        var entry: UnsafeMutablePointer<AVDictionaryEntry>?
+        var places: [String] = []
+        while let next = av_dict_get(metadata, "", entry, AV_DICT_IGNORE_SUFFIX) {
+            let key = String(cString: next.pointee.key)
+            if isPlaceTag(key) { places.append(key) }
+            entry = next
+        }
+        for key in places { av_dict_set(&metadata, key, nil, 0) }
+        // A film that has the time twice (in the header and in Apple's keys) is read as "time;time", which no writer understands.
+        if let time = tags["creation_time"], let first = time.split(separator: ";").first, first.count < time.count { av_dict_set(&metadata, "creation_time", String(first), 0) }
+        if tags["title"] == nil, let name = tags["name"], !name.isEmpty {
+            av_dict_set(&metadata, "title", name, 0)
+            av_dict_set(&metadata, "name", nil, 0)
+        }
     }
 
     private func copyChapters(ic: UnsafeMutablePointer<AVFormatContext>, oc: UnsafeMutablePointer<AVFormatContext>) {
@@ -503,6 +605,16 @@ final class MediaConverter: @unchecked Sendable {
         // Dolby Vision boxes in MP4 / MOV count as unofficial extensions to FFmpeg's muxer.
         if plan.container.isAppleBox, info.videoStreams.contains(where: { $0.hdr.dolbyVisionProfile != nil }) {
             oc.pointee.strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL
+        }
+        if plan.container == .mp4 || plan.container == .mov {
+            // A phone's film keeps its day and time (with the time zone) under Apple's own key. FFmpeg writes that key only in a form no Apple program
+            // reads, and then leaves out the cover and hides the title; the ordinary box for the date is read by all.
+            if let day = FFmpeg.dictionaryValue(oc.pointee.metadata, "com.apple.quicktime.creationdate") { av_dict_set(&oc.pointee.metadata, "date", day, AV_DICT_DONT_OVERWRITE) }
+            // The 360-degree (and 3D) boxes count as unofficial too.
+            if (0..<Int(oc.pointee.nb_streams)).contains(where: { i in
+                guard let stream = oc.pointee.streams[i] else { return false }
+                return Self.isSpherical(stream) || Self.stereo(of: stream).map { $0 != .otherOrder } == true
+            }) { oc.pointee.strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL }
         }
         let r = avformat_write_header(oc, nil)
         try check(r, "Could not start the new file")

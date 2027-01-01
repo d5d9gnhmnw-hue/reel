@@ -43,6 +43,8 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         guard let window = self?.window else { return false }
         return window.frame.contains(NSEvent.mouseLocation)
     }
+    /// An edge of the window is being dragged (replaced in tests, which cannot drag).
+    lazy var isLiveResizing: () -> Bool = { [weak self] in self?.window?.inLiveResize == true }
     /// Set while the window is the mini player (View ▸ Mini Video Player): what to put back on leaving. See Integration/MiniPlayer.swift.
     var miniRestore: MiniRestore?
 
@@ -63,6 +65,11 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
         window.acceptsMouseMovedEvents = true
         window.appearance = NSAppearance(named: .darkAqua)
         super.init(window: window)
+        window.leastSize = { [weak self, weak window] in
+            guard let self, let window, !self.isMini, !window.styleMask.contains(.fullScreen) else { return nil }
+            let screen = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? CGSize(width: 1920, height: 1080)
+            return WindowFrameMemory.leastSize(aspect: window.contentAspectRatio, screen: screen)
+        }
         // Statistics are read only for a window somebody can see (the same rule as the HDR readout's, HDRDisplayWatcher.canBeSeen).
         var seenOnScreen = false
         model.windowCanBeSeen = { [weak window] in
@@ -206,7 +213,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
             return (ia.isNull ? 0 : ia.width * ia.height) < (ib.isNull ? 0 : ib.width * ib.height)
         } ?? screens.main
         let chosen = window.frame
-        window.setFrame(WindowFrameMemory.fitHeight(window.frame, aspect: size, chrome: chrome, screen: screen), display: true, animate: false)
+        var frame = WindowFrameMemory.fitHeight(window.frame, aspect: size, chrome: chrome, screen: screen)
+        let least = WindowFrameMemory.raised(frame.size, aspect: size, screen: screen.size)
+        if least != frame.size { frame = CGRect(x: max(screen.minX, min(frame.minX, screen.maxX - least.width)), y: max(screen.minY, frame.maxY - least.height), width: least.width, height: least.height) }
+        window.setFrame(frame, display: true, animate: false)
         noteNarrowing(from: chosen, byHeight: true)
     }
 
@@ -260,8 +270,10 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func setContentSize(_ size: NSSize, around: NSPoint? = nil, animated: Bool = true) {
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
         let screen = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1920, height: 1080)
-        let clamped = NSSize(width: max(window.minSize.width, min(size.width, screen.width)),
-                             height: max(window.minSize.height, min(size.height, screen.height)))
+        let asked = NSSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
+        // The window's own `minSize` does not hold once a film shows (the picture view's empty minimum replaces it), so the least size is kept here.
+        let clamped = isMini ? NSSize(width: max(window.minSize.width, asked.width), height: max(window.minSize.height, asked.height))
+            : WindowFrameMemory.raised(asked, aspect: window.contentAspectRatio, screen: screen.size)
         let center = around ?? NSPoint(x: window.frame.midX, y: window.frame.midY)
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: clamped))
         frame.origin = NSPoint(x: center.x - frame.width / 2, y: center.y - frame.height / 2)
@@ -358,7 +370,13 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
     func windowWillResize(_ sender: NSWindow, to frameSize: NSSize) -> NSSize {
         // A drag by hand: from here on the window's size is the person's. (AppKit asks for Zoom, Fill and the tiling as well: those are no drag.)
         if !isMini, NSApp.currentEvent?.type == .leftMouseDragged { narrowed = nil }
-        guard isMini else { return frameSize }
+        guard isMini else {
+            // The least size, while an edge is dragged. (Zoom, Fill and the tiling make large windows; whoever else resizes asks `minSize`.)
+            guard isLiveResizing(), !sender.styleMask.contains(.fullScreen), let screen = (sender.screen ?? NSScreen.main)?.visibleFrame else { return frameSize }
+            let content = sender.contentRect(forFrameRect: NSRect(origin: .zero, size: frameSize)).size
+            let raised = WindowFrameMemory.raised(content, aspect: sender.contentAspectRatio, screen: screen.size)
+            return raised == content ? frameSize : sender.frameRect(forContentRect: NSRect(origin: .zero, size: raised)).size
+        }
         let width = min(max(frameSize.width, MiniPlayerLayout.minimumWidth), MiniPlayerLayout.maximumWidth)
         guard width != frameSize.width else { return frameSize }
         let ratio = sender.contentAspectRatio
@@ -379,6 +397,14 @@ final class PlayerWindowController: NSWindowController, NSWindowDelegate {
 
 /// Lets clicks on the (transparent) title area still reach the video view.
 final class PlayerWindow: NSWindow {
+    /// The least size of the normal window for the film it shows (nil while it is the Mini Video Player, which keeps its own).
+    var leastSize: (() -> NSSize?)?
+    /// `minSize` reads zero once a film shows (something inside AppKit replaces it), and whoever resizes by another way than dragging the edge
+    /// asks for it: so the answer is worked out here.
+    override var minSize: NSSize {
+        get { leastSize?() ?? super.minSize }
+        set { super.minSize = newValue }
+    }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
     /// A shape of zero frees the window, but AppKit then divides by it in Zoom and throws, which ends the app. The step size is what

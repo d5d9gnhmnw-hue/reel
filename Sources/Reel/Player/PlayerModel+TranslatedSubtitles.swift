@@ -149,6 +149,7 @@ extension PlayerModel {
 
     /// Why Translate Subtitles is not available, nil when it is.
     var translateSubtitlesUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         if translated.isRunning { return "Already translating" }
         if subtitleSync.isRunning { return SubtitleMenuReason.waitForSync }
         return translationSourceResult.reason
@@ -367,6 +368,7 @@ extension PlayerModel {
         let deliver: @Sendable (SubtitleTranslationRunner.Event, String) -> Void = { [weak self] event, id in
             Task { @MainActor in self?.applyTranslation(event, trackID: id, token: token) }
         }
+        let systemClock = engineKind == .native
         translationTask = Task.detached(priority: .utility) { [weak self] in
             do {
                 var cues = inWindow
@@ -374,7 +376,7 @@ extension PlayerModel {
                 var isCut = false
                 if cues == nil, case .embedded(let index) = source.kind {
                     let read: [SubtitleCue]
-                    do { read = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) }
+                    do { read = try SubtitleFile.$systemClock.withValue(systemClock) { try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) } }
                     catch let part as PartialSubtitleTrack { read = part.cues; isCut = true }
                     cues = read.compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } }
                 }

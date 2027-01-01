@@ -6,7 +6,7 @@ import Foundation
 /// (VideoSurface) and the subtitle overlay lays text out against the visible part of the picture.
 extension PlayerModel {
     /// Framing applies to a picture; audio files have none.
-    var canChangeFraming: Bool { hasMedia && !isAudioOnly && !projection.looksAround }
+    var canChangeFraming: Bool { hasMedia && !isFailed && !isAudioOnly && !projection.looksAround }
 
     // MARK: Changing
 

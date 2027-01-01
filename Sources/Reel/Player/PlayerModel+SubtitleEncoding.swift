@@ -10,6 +10,7 @@ extension PlayerModel {
 
     /// Why the Text Encoding menu is off, nil when it works.
     var textEncodingUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         guard let file = activeSubtitleFile else {
             return activeExternalSubtitleID == nil ? "Choose a subtitle file first" : "Only for subtitle files"

@@ -82,6 +82,7 @@ final class RecordingRegistry {
             return nil
         }
         guard model.hasMedia, model.url != nil else { return MenuReasons.noVideo }
+        if model.isFailed { return MenuReasons.failed }
         return model.fromSourceReason
     }
 

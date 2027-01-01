@@ -192,7 +192,7 @@ struct EditDetailsMenuItem: View {
             model?.editsDetailsOnOpen = true
             model?.showsMediaInfo = true
         }
-        .disabled(blocked != nil || !(model?.hasMedia ?? false))
-        .help(blocked ?? "")
+        .disabled(blocked != nil || !(model?.hasMedia ?? false) || model?.isFailed == true)
+        .help(model?.isFailed == true ? MenuReasons.failed : blocked ?? "")
     }
 }

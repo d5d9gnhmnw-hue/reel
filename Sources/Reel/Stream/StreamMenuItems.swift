@@ -12,6 +12,7 @@ struct StreamMenuItems: View {
 
     private var reason: String? {
         guard let model, model.hasMedia else { return MenuReasons.noStreamSource }
+        if model.isFailed { return MenuReasons.failed }
         if model.live == nil, model.url?.isFileURL != true { return MenuReasons.streamRemote }
         return nil
     }

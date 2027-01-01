@@ -22,13 +22,17 @@ final class StandingPicture {
     private let stated: Int64
     /// What a time rounded to whole milliseconds may be off.
     private let slack: Int64
+    /// Begin with the picture that is on screen at the start even when the next one comes within a tenth of a second (a GIF: the first picture is
+    /// the one that was asked for).
+    private let exactStart: Bool
     private let before = Frame()
     private var hasBefore = false
     private let last = Frame()
     private var hasLast = false
     private var closed = false
 
-    init(start: Int64?, end: Int64?, timeBase: AVRational, rate: AVRational) {
+    init(start: Int64?, end: Int64?, timeBase: AVRational, rate: AVRational, exactStart: Bool = false) {
+        self.exactStart = exactStart
         self.start = start
         self.end = end
         func ticks(_ seconds: Double) -> Int64 { Int64((seconds / max(1e-12, FFmpeg.rationalDouble(timeBase))).rounded()) }
@@ -65,7 +69,7 @@ final class StandingPicture {
         guard hasBefore, let start, let before else { return }
         hasBefore = false
         defer { before.unref() }
-        guard next.map({ $0 - start > moment + slack }) ?? true else { return }
+        guard next.map({ $0 - start > (exactStart ? slack : moment + slack) }) ?? true else { return }
         let f = before.pointer
         if f.pointee.duration > 0 { f.pointee.duration = max(1, f.pointee.pts + f.pointee.duration - start) }
         f.pointee.pts = start

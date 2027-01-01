@@ -490,7 +490,7 @@ final class WindowManager {
     var chooseSubtitleFile: (@escaping @MainActor (URL) -> Void) -> Void = { chosen in
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = MediaTypes.subtitles.compactMap { UTType(filenameExtension: $0) }
+        panel.allowedContentTypes = (MediaTypes.subtitles + ["txt"]).compactMap { UTType(filenameExtension: $0) }
         panel.message = "Choose a subtitle file"
         panel.begin { response in
             guard response == .OK, let url = panel.url else { return }

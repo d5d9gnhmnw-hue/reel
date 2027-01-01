@@ -90,13 +90,23 @@ enum FrameImaging {
     static func tagIfUntagged(_ pixelBuffer: CVPixelBuffer) {
         guard CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) == nil else { return }
         let hd = CVPixelBufferGetWidth(pixelBuffer) >= 1280 || CVPixelBufferGetHeight(pixelBuffer) > 576
-        CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, (hd ? kCVImageBufferYCbCrMatrix_ITU_R_709_2 : kCVImageBufferYCbCrMatrix_ITU_R_601_4), .shouldPropagate)
+        // What names BT.2020 colors or an HDR curve and only leaves the matrix out is BT.2020 throughout.
+        let wide = isHDR(pixelBuffer) || CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String == kCVImageBufferColorPrimaries_ITU_R_2020 as String
+        CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, (wide ? kCVImageBufferYCbCrMatrix_ITU_R_2020 : hd ? kCVImageBufferYCbCrMatrix_ITU_R_709_2 : kCVImageBufferYCbCrMatrix_ITU_R_601_4), .shouldPropagate)
         if CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) == nil {
-            CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, wide ? kCVImageBufferColorPrimaries_ITU_R_2020 : kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
         }
         if CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) == nil {
             CVBufferSetAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
         }
+    }
+
+    /// The whole picture in another size, in whole pixels. At its edges it is scaled as if it went on, or the outermost lines would be half see-through.
+    private static func scaled(_ image: CIImage, by factor: CGSize) -> CIImage {
+        let from = image.extent, to = CGRect(x: 0, y: 0, width: max(1, (from.width * factor.width).rounded()), height: max(1, (from.height * factor.height).rounded()))
+        let x = to.width / from.width, y = to.height / from.height
+        return image.transformed(by: CGAffineTransform(translationX: -from.minX, y: -from.minY)).clampedToExtent()
+            .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: y, kCIInputAspectRatioKey: x / y]).cropped(to: to)
     }
 
     static func render(_ pixelBuffer: CVPixelBuffer, rotation: Double, flipped: Bool = false, pixelAspect: Double, request: FrameRequest, time: Double?) -> RenderedFrame? {
@@ -105,7 +115,7 @@ enum FrameImaging {
         var image = CIImage(cvPixelBuffer: pixelBuffer, options: [.applyOrientationProperty: false])
         let hdr = isHDR(pixelBuffer)
         if pixelAspect > 0, abs(pixelAspect - 1) > 0.001 {
-            image = image.transformed(by: CGAffineTransform(scaleX: pixelAspect, y: 1))
+            image = scaled(image, by: CGSize(width: pixelAspect, height: 1))
         }
         // A mirrored display matrix: flip first, then turn (the order reel_par_rotation reads it in).
         if flipped { image = image.oriented(.upMirrored) }
@@ -113,7 +123,7 @@ enum FrameImaging {
         if let limit = request.maxDimension {
             let longest = max(image.extent.width, image.extent.height)
             if longest > CGFloat(limit), longest > 0 {
-                image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: CGFloat(limit) / longest, kCIInputAspectRatioKey: 1.0])
+                image = scaled(image, by: CGSize(width: CGFloat(limit) / longest, height: CGFloat(limit) / longest))
             }
         }
         let extent = image.extent.integral

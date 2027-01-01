@@ -111,6 +111,8 @@ enum ConvertCLI {
             print(String(format: "result: wall=%.2fs media=%.2fs speed=%.1fx cpu=%.0f%% (of one core) size=%@", Date().timeIntervalSince(started), result.mediaSeconds, result.speed, cpu, ConvertEstimate.describe(bytes: result.bytes)))
             print("frames: \(result.videoFrames)")
             if result.leftOutPictures { print("note: Damaged pictures were left out.") }
+            if let note = result.endsEarlyNote { print("note: " + note) }
+            if let note = result.beganEarlierNote { print("note: " + note) }
             if result.rewroteSound { print("note: Some of the sound is missing in the original. There is silence there now, and that track was converted.") }
             if let d = result.hardwareDecode { print("hardware decode: \(d ? "yes" : "no")") }
             if let e = result.hardwareEncode { print("hardware encode: \(e ? "yes" : "no")") }

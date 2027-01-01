@@ -271,6 +271,17 @@ struct ConvertSubtitleStyle: Equatable, Sendable {
     var background: SubtitleStyle.Background = .box
     var bottomMargin = SubtitleStyle.defaultMargin
     var scale = 1.0
+    /// From the top of the picture to the lines that their author put there.
+    var topMargin = 0.04
+    /// Every line goes where the ordinary ones go.
+    var ignoresPlaces = false
+
+    /// The style of one of two tracks that are drawn into the same picture: the second one at the top, and below it the first one's own lines for the top.
+    func ofTwo(second: Bool) -> ConvertSubtitleStyle {
+        var style = self
+        if second { style.bottomMargin = 0.84; style.ignoresPlaces = true } else { style.topMargin = 0.17 }
+        return style
+    }
 }
 
 /// What happens to one source track.

@@ -24,6 +24,9 @@ struct SubtitleOverlay: View {
     var secondaryPlacement = SecondSubtitleLayout.Placement(mode: .hidden)
     var secondaryStyle = SecondSubtitleSettings.shared.style
     var secondaryFontSize: CGFloat = 0
+    /// Where lines go that their author put at the top: below the title of the window, clear of the panels (SecondSubtitleLayout.topLines). Hidden: there is no
+    /// room, and every line goes to the ordinary ones.
+    var topPlacement: SecondSubtitleLayout.Placement? = nil
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -41,14 +44,16 @@ struct SubtitleOverlay: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
-            let text = cues.compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n")
+            let text = text(at: .bottom)
             let stacked = secondaryPlacement.mode == .aboveMain ? secondaryText : ""
-            if !text.isEmpty || !stacked.isEmpty {
+            if hasLinesElsewhere {
+                placedLines(bottom: text, stacked: stacked)
+            } else if !text.isEmpty || !stacked.isEmpty {
                 BottomAnchoredLayout(bottomPadding: bottomPadding, minTop: topLimit) {
                     // The second track above the main one is part of the same block, so the two can never overlap.
                     VStack(spacing: 4) {
                         if !stacked.isEmpty { StyledSubtitleText(text: stacked, fontSize: secondaryFontSize, style: secondaryStyle) }
-                        if !text.isEmpty { StyledSubtitleText(text: text, fontSize: fontSize, style: style, runs: style.useCaptionStyle ? Self.runs(of: cues) : nil) }
+                        if !text.isEmpty { StyledSubtitleText(text: text, fontSize: fontSize, style: style, runs: style.useCaptionStyle ? Self.runs(of: cues(at: .bottom)) : nil) }
                     }
                     .frame(maxWidth: max(120, (videoRect.width - trailingInset - leadingInset) * 0.85))
                 }
@@ -57,7 +62,7 @@ struct SubtitleOverlay: View {
             }
         }
         .overlay(alignment: .top) {
-            if secondaryPlacement.mode == .top, !secondaryText.isEmpty {
+            if secondaryPlacement.mode == .top, !secondaryText.isEmpty, !hasLinesElsewhere {
                 StyledSubtitleText(text: secondaryText, fontSize: secondaryFontSize, style: secondaryStyle)
                     .frame(maxWidth: max(120, (videoRect.width - secondaryPlacement.trailingInset - secondaryPlacement.leadingInset) * 0.85))
                     .padding(.top, secondaryPlacement.topPadding)
@@ -69,6 +74,35 @@ struct SubtitleOverlay: View {
         .animation(nil, value: cues)
         // The words are already spoken in the audio; reading them again over VoiceOver would talk over the film.
         .accessibilityHidden(true)
+    }
+
+    private func cues(at place: SubtitlePlace) -> [SubtitleCue] { topPlacement?.mode == .hidden ? (place == .bottom ? cues : []) : cues.filter { $0.place == place } }
+
+    private func text(at place: SubtitlePlace) -> String { cues(at: place).compactMap(\.text).filter { !$0.isEmpty }.joined(separator: "\n") }
+
+    /// Some line that shows now was put at the top or in the middle by its author. Without one, everything is drawn as always.
+    private var hasLinesElsewhere: Bool { topPlacement?.mode != .hidden && cues.contains { $0.place != .bottom && !($0.text ?? "").isEmpty } }
+
+    /// The ordinary lines where they always are, and beside them those for the middle and the top (under the second track when that one is at the top).
+    private func placedLines(bottom: String, stacked: String) -> some View {
+        let top = text(at: .top), middle = text(at: .middle)
+        let upper = secondaryPlacement.mode == .top ? secondaryText : ""
+        let placement = secondaryPlacement.mode == .top ? secondaryPlacement : (topPlacement ?? SecondSubtitleLayout.topLines(videoRect: videoRect))
+        return PlacedLinesLayout(topPadding: placement.topPadding, topLeading: placement.leadingInset, topTrailing: placement.trailingInset, middle: videoRect.midY,
+                                 bottomPadding: bottomPadding, minTop: topLimit, leading: leadingInset, trailing: trailingInset) {
+            VStack(spacing: 4) {
+                if !upper.isEmpty { StyledSubtitleText(text: upper, fontSize: secondaryFontSize, style: secondaryStyle) }
+                if !top.isEmpty { StyledSubtitleText(text: top, fontSize: fontSize, style: style) }
+            }
+            .frame(maxWidth: max(120, (videoRect.width - placement.leadingInset - placement.trailingInset) * 0.85))
+            VStack { if !middle.isEmpty { StyledSubtitleText(text: middle, fontSize: fontSize, style: style) } }
+                .frame(maxWidth: max(120, (videoRect.width - leadingInset - trailingInset) * 0.85))
+            VStack(spacing: 4) {
+                if !stacked.isEmpty { StyledSubtitleText(text: stacked, fontSize: secondaryFontSize, style: secondaryStyle) }
+                if !bottom.isEmpty { StyledSubtitleText(text: bottom, fontSize: fontSize, style: style, runs: style.useCaptionStyle ? Self.runs(of: cues(at: .bottom)) : nil) }
+            }
+            .frame(maxWidth: max(120, (videoRect.width - trailingInset - leadingInset) * 0.85))
+        }
     }
 
     /// The styled runs of the text cues, one line break between cues; nil when no cue carries any (everything but closed captions).
@@ -101,7 +135,14 @@ struct SubtitleOverlay: View {
     }
 
     var fontSize: CGFloat {
-        max(13, videoRect.height * 0.045 * scale)
+        max(13, Self.letterBase(videoRect: videoRect, film: pictureRect) * 0.045 * scale)
+    }
+
+    /// What the size of the letters follows: the height of the visible picture, and in an upright film its smaller side, so that a line of two rows stays
+    /// two rows. `film`: the whole picture where part of it is pushed out of the view.
+    static func letterBase(videoRect: CGRect, film: CGRect? = nil) -> CGFloat {
+        let whole = film ?? videoRect
+        return whole.height > whole.width ? min(videoRect.width, videoRect.height) : videoRect.height
     }
 
     /// Bitmap rects come in canvas pixels; map them onto the displayed video rect.
@@ -109,6 +150,47 @@ struct SubtitleOverlay: View {
         PictureSubtitleLayout.frames(cue.bitmaps.map(\.rect), canvas: cue.canvasSize, picture: pictureRect ?? videoRect,
                                      view: CGSize(width: videoRect.maxX + videoRect.minX, height: videoRect.maxY + videoRect.minY),
                                      staysInView: pictureRect != nil, bottomInset: bottomInset)
+    }
+}
+
+/// The lines of three places at once: its children are the block at the top, the one in the middle and the ordinary one at the bottom, each centered between
+/// its insets. The bottom one lies exactly where BottomAnchoredLayout puts it; the others do not cover it, as long as the view has room for all.
+struct PlacedLinesLayout: Layout {
+    var topPadding: CGFloat
+    var topLeading: CGFloat
+    var topTrailing: CGFloat
+    var middle: CGFloat
+    var bottomPadding: CGFloat
+    var minTop: CGFloat
+    var leading: CGFloat
+    var trailing: CGFloat
+    static let gap: CGFloat = 4
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: CGSize(width: 320, height: 180))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3 else { return }
+        let insets = [(topLeading, topTrailing), (leading, trailing), (leading, trailing)]
+        let sizes = subviews.indices.map { subviews[$0].sizeThatFits(ProposedViewSize(width: bounds.width - insets[$0].0 - insets[$0].1, height: nil)) }
+        let tops = Self.tops(viewHeight: bounds.height, heights: sizes.map(\.height), topPadding: topPadding, middle: middle, bottomPadding: bottomPadding, minTop: minTop)
+        for index in subviews.indices {
+            let x = bounds.midX + (insets[index].0 - insets[index].1) / 2
+            subviews[index].place(at: CGPoint(x: x, y: bounds.minY + tops[index]), anchor: .top, proposal: ProposedViewSize(sizes[index]))
+        }
+    }
+
+    /// Where the tops of the three blocks land (0 high: there is none).
+    static func tops(viewHeight: CGFloat, heights: [CGFloat], topPadding: CGFloat, middle: CGFloat, bottomPadding: CGFloat, minTop: CGFloat) -> [CGFloat] {
+        var bottom = BottomAnchoredLayout.top(viewHeight: viewHeight, bottomPadding: bottomPadding, height: heights[2], minTop: minTop)
+        var floor = heights[2] > 0 ? bottom - gap : viewHeight
+        let top = max(BottomAnchoredLayout.topClearance, min(topPadding, floor - heights[0]))
+        // A window so low that the control bar lifts the ordinary lines to its very top: they go under the others, over the bar if need be.
+        if heights[0] > 0, heights[2] > 0, top + heights[0] > floor { bottom = top + heights[0] + gap; floor = bottom - gap }
+        let under = heights[0] > 0 ? top + heights[0] + gap : BottomAnchoredLayout.topClearance
+        let center = max(under, min(middle - heights[1] / 2, floor - heights[1]))
+        return [top, center, bottom]
     }
 }
 

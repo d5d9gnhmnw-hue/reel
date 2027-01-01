@@ -77,16 +77,16 @@ struct ControlsOverlay: View {
         case .skipBack:
             BarButton(symbol: "gobackward.\(Int(Preferences.shared.skipInterval))", help: "Skip back", iconSize: 17,
                       hint: "Goes back \(Int(Preferences.shared.skipInterval)) seconds", action: model.skipBackward)
-                .disabled(model.isLive)
-                .opacity(model.isLive ? 0.35 : 1)
+                .disabled(model.isLive || model.isFailed)
+                .opacity(model.isLive || model.isFailed ? 0.35 : 1)
         case .playPause:
             BarButton(symbol: model.playIsWanted ? "pause.fill" : "play.fill", help: model.playIsWanted ? "Pause" : "Play", size: 42, iconSize: 24,
                       highlight: .playGlyph, action: model.togglePlayPause)
         case .skipForward:
             BarButton(symbol: "goforward.\(Int(Preferences.shared.skipInterval))", help: "Skip forward", iconSize: 17,
                       hint: "Goes forward \(Int(Preferences.shared.skipInterval)) seconds", action: model.skipForward)
-                .disabled(model.isLive)
-                .opacity(model.isLive ? 0.35 : 1)
+                .disabled(model.isLive || model.isFailed)
+                .opacity(model.isLive || model.isFailed ? 0.35 : 1)
         case .next:
             let can = model.canOpenNext
             BarButton(symbol: "forward.end.fill", help: "Next", iconSize: 13, action: { model.openNext() })
@@ -100,13 +100,13 @@ struct ControlsOverlay: View {
             TrackMenu(model: model)
         case .speed:
             SpeedMenu(model: model)
-                .disabled(model.isLive)
-                .opacity(model.isLive ? 0.35 : 1)
+                .disabled(model.isLive || model.isFailed)
+                .opacity(model.isLive || model.isFailed ? 0.35 : 1)
         case .playlist:
             BarButton(symbol: "list.bullet", help: model.showsPlaylist ? "Hide playlist" : "Show playlist", iconSize: 15,
                       isActive: model.showsPlaylist, action: model.togglePlaylist)
         case .pip:
-            BarButton(symbol: "pip.enter", help: model.canPictureInPicture ? "Picture in Picture" : model.isLive ? MenuReasons.noPictureInPictureLive : MenuReasons.noPictureInPictureMusic,
+            BarButton(symbol: "pip.enter", help: model.canPictureInPicture ? "Picture in Picture" : model.isFailed ? MenuReasons.failed : model.isLive ? MenuReasons.noPictureInPictureLive : MenuReasons.noPictureInPictureMusic,
                       iconSize: 15) { model.windowController?.pictureInPicture.toggle() }
                 .disabled(!model.canPictureInPicture)
                 .opacity(model.canPictureInPicture ? 1 : 0.35)

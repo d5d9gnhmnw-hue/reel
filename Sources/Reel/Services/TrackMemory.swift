@@ -9,6 +9,8 @@ struct TrackChoice: Codable, Equatable {
     var id: String?
     var language: String?
     var title: String?
+    /// The stream of the file it is. Only for a choice handed from one engine to the next: their ids and titles differ, this does not.
+    var place: Int?
 }
 
 /// What is remembered for one file.
@@ -64,6 +66,8 @@ struct TrackCandidate: Equatable {
     var isHearingImpaired = false
     /// Captions the Mac makes itself from the sound (TrackOption.isMachineMade).
     var isMachineMade = false
+    /// The stream of the file it is, where the engine can tell.
+    var place: Int?
 }
 
 enum TrackMatching {
@@ -103,19 +107,28 @@ enum TrackMatching {
 
     // MARK: Remembered choices
 
-    /// Finds the track a remembered choice meant. Same id with the same title or language is the normal case;
+    /// Finds the track a remembered choice meant: the one at its place in the file, where that is known. Else the same id with the same title or language is the normal case;
     /// otherwise the same title and language anywhere in the list; otherwise a language that only one track has.
     static func match(_ choice: TrackChoice, in candidates: [TrackCandidate]) -> TrackCandidate? {
         guard choice.kind == .track else { return nil }
         let language = normalizeLanguage(choice.language)
         func sameLanguage(_ c: TrackCandidate) -> Bool { language != nil && normalizeLanguage(c.language) == language }
         func sameTitle(_ c: TrackCandidate) -> Bool { choice.title != nil && c.title == choice.title }
+        if let place = choice.place, let c = candidates.first(where: { $0.place == place && normalizeLanguage($0.language) == language }) { return c }
         if let id = choice.id, let c = candidates.first(where: { $0.id == id && (sameTitle($0) || sameLanguage($0)) }) { return c }
         if let c = candidates.first(where: { sameTitle($0) && (language == nil || sameLanguage($0)) }) { return c }
+        // The same title but for the name of the format (the two engines do not both write it), when one track alone has it.
+        let alike = candidates.filter { c in choice.title.map(bareTitle) == bareTitle(c.title) && (language == nil || sameLanguage(c)) }
+        if alike.count == 1 { return alike[0] }
         let sameLang = candidates.filter(sameLanguage)
         // (Never the whole text for its forced lines: up to 2.0.8 an MP4 offered an empty "English Forced" beside every "English".)
         if sameLang.count == 1, choice.title?.localizedCaseInsensitiveContains("forced") != true || ForcedSubtitleRule.looksForced(sameLang[0]) { return sameLang[0] }
         return nil
+    }
+
+    /// The title without the name of the text format, which only one of the engines writes ("English · Timed Text" and "English").
+    static func bareTitle(_ title: String) -> String {
+        title.components(separatedBy: " · ").filter { !["SRT", "ASS", "WebVTT", "Timed Text"].contains($0) }.joined(separator: " · ")
     }
 
     /// Builds the choice to store for the track `id` (nil means "off").
@@ -187,6 +200,27 @@ enum TrackMatching {
 /// Player window frames: clamping onto a visible screen and fitting the height to the video.
 enum WindowFrameMemory {
     static let minSize = CGSize(width: 320, height: 200)
+
+    /// The smallest content size the normal player window may have for a picture of shape `aspect` (zero: no picture, any shape): 320 x 200, and for
+    /// a shape that does not fit in that, the smallest of that shape that is at least as wide and as high. Never more than `screen`.
+    static func leastSize(aspect: CGSize, screen: CGSize) -> CGSize {
+        guard aspect.width > 0, aspect.height > 0, aspect.width.isFinite, aspect.height.isFinite else {
+            return CGSize(width: min(minSize.width, screen.width), height: min(minSize.height, screen.height))
+        }
+        let ratio = aspect.width / aspect.height
+        let width = max(minSize.width, minSize.height * ratio)
+        let height = width / ratio
+        let scale = min(1, screen.width / width, screen.height / height)
+        return CGSize(width: (width * scale).rounded(), height: (height * scale).rounded())
+    }
+
+    /// `size` raised to the least size, keeping the shape when there is one.
+    static func raised(_ size: CGSize, aspect: CGSize, screen: CGSize) -> CGSize {
+        let least = leastSize(aspect: aspect, screen: screen)
+        guard aspect.width > 0, aspect.height > 0 else { return CGSize(width: max(size.width, least.width), height: max(size.height, least.height)) }
+        // Half a point of rounding is no reason to move a window.
+        return size.width < least.width - 1 || size.height < least.height - 1 ? least : size
+    }
 
     /// Puts `frame` on the screen it overlaps most (never larger than that screen); with no overlap, centers it on `main`.
     static func clamp(_ frame: CGRect, screens: [CGRect], main: CGRect) -> CGRect {

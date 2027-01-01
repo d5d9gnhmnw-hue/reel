@@ -40,9 +40,9 @@ extension AudioChannelRoles {
     }
 
     /// CoreAudio labels: Left 1 / Right 2, Left Surround 5 / Right Surround 6, Left Center 7 / Right Center 8,
-    /// Rear Surround Left 10 / Right 11, Left Surround Direct 12 / Right 13.
+    /// Left Surround Direct 10 / Right 11, Top Front Left 13 / Right 15, Top Back Left 16 / Right 18, Rear Surround Left 33 / Right 34 (the back pair of 7.1).
     static func pairs(labels: [Int]) -> [ChannelPair] {
-        [(1, 2), (5, 6), (7, 8), (10, 11), (12, 13)].compactMap { l, r in
+        [(1, 2), (5, 6), (7, 8), (10, 11), (13, 15), (16, 18), (33, 34)].compactMap { l, r in
             guard let li = labels.firstIndex(of: l), let ri = labels.firstIndex(of: r) else { return nil }
             return ChannelPair(left: li, right: ri)
         }
@@ -57,7 +57,7 @@ extension AudioChannelRoles {
     }
 
     static func surrounds(labels: [Int]) -> [Int] {
-        labels.enumerated().compactMap { [5, 6, 9, 10, 11, 12, 13].contains($0.element) ? $0.offset : nil }
+        labels.enumerated().compactMap { [5, 6, 9, 10, 11, 33, 34].contains($0.element) ? $0.offset : nil }
     }
 
     /// Roles with pairs and surrounds filled in, for FFmpeg's channel order.
@@ -294,7 +294,6 @@ final class AudioStageControls: @unchecked Sendable {
 
     /// The extended engine's debounce for restarting its audio after a change (main thread only).
     var pendingRestart: DispatchWorkItem?
-    var firstPending: Date?
 
     struct Live: Equatable {
         var normalizeAppliedDB: Float?
@@ -412,6 +411,8 @@ final class AudioStage {
     private var normalizeGainDB = 0.0
     private var normalizeStarted = false
     private var wasBypassed = true
+    /// No sound has come through yet: there is nothing the equalizer could glide from.
+    private var isNew = true
     private let stereoRampStep: Double
     /// dB per second the normalization gain may move: fast the first time (the file just got its value), slow after.
     static let firstSlewDBPerSecond = 6.0
@@ -483,6 +484,7 @@ final class AudioStage {
         // The dynamics' own switches are copied by the caller before this call; with nothing at all to do the buffer is left alone.
         let dynamicsOn = dynamics.isProcessing
         effects.refresh()
+        if isNew { isNew = false; if stageOn { equalizer.begin(at: state) } }
         if !stageOn, !dynamicsOn, blend >= 1, !equalizer.isRunning, !effects.needsWork, !normalizeStarted {
             wasBypassed = true
             return
@@ -553,7 +555,8 @@ final class AudioStage {
 
     private func applyNormalization(frames: Int, frameStride: Int) {
         guard state.normalizeOn, state.normalizeHasGain else {
-            // Switched off (or no value): the gain returns to 0 dB at the slow rate; once there the stage lets go.
+            // No value: the gain returns to 0 dB at the slow rate. Switched off: as quickly as it came. Once there the stage lets go.
+            if !state.normalizeOn { firstApplication = true }
             if normalizeStarted { moveNormalization(toward: 0, frames: frames, frameStride: frameStride); if normalizeGainDB == 0 { normalizeStarted = false } }
             return
         }
@@ -636,6 +639,13 @@ final class StageEqualizer {
         store(section, band)
         guard let setup else { return }
         coefficients.withUnsafeBufferPointer { vDSP_biquad_SetCoefficientsDouble(setup, $0.baseAddress! + band * 5, vDSP_Length(band), 1) }
+    }
+
+    /// The first sound of a song or of a run has the curve already.
+    func begin(at curve: AudioStageControls.State) {
+        guard curve.eqActive else { return }
+        for band in 0..<EqualizerCurve.bandCount where current[band] != curve.gains[band] { current[band] = curve.gains[band]; update(band: band) }
+        currentPreamp = curve.preampDB
     }
 
     func process(table: UnsafeMutablePointer<UnsafeMutablePointer<Float>>, frameStride: Int, frames: Int, curve: AudioStageControls.State) {

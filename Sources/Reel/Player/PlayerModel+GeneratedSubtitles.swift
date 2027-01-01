@@ -45,6 +45,7 @@ extension PlayerModel {
 
     /// Why Generate Subtitles is not available, nil when it is.
     var generateSubtitlesUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         guard url?.isFileURL == true else { return SubtitleMenuReason.notAFile }
         if info?.audioStreams.isEmpty == true { return "This file has no sound" }

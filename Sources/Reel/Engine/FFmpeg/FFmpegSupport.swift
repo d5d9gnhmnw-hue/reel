@@ -15,6 +15,28 @@ struct FFmpegError: LocalizedError {
     var errorDescription: String? { "\(context): \(FFmpeg.message(for: code))" }
 }
 
+/// The shape of a film's pixels. What the container says goes before what the pictures say, as in every player: pictures in VP9, AV1 and ProRes
+/// cannot say it, and a wrong one is corrected there. A picture that says something else than the first one did is a change in the film and keeps its own.
+struct PixelShape {
+    private var stated: AVRational?, first: (Int32, Int32)?
+
+    init() {}
+    init(_ stream: UnsafeMutablePointer<AVStream>) { stated = Self.stated(by: stream) }
+
+    /// Nil when the container says nothing, or only "square": that is also what a container says that was never told.
+    static func stated(by stream: UnsafeMutablePointer<AVStream>) -> AVRational? {
+        let s = stream.pointee.sample_aspect_ratio
+        return s.num > 0 && s.den > 0 && s.num != s.den ? s : nil
+    }
+
+    mutating func apply(to picture: UnsafeMutablePointer<AVFrame>) {
+        guard let stated else { return }
+        let own = (picture.pointee.sample_aspect_ratio.num, picture.pointee.sample_aspect_ratio.den)
+        if first == nil { first = own }
+        if first! == own { picture.pointee.sample_aspect_ratio = stated }
+    }
+}
+
 enum FFmpeg {
     /// One-time setup: FFmpeg logs warnings and errors only.
     static let configure: Void = {

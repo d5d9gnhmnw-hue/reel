@@ -301,7 +301,13 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// What Crop ▸ Remove Black Bars is doing or last said.
     var barDetection = BarDetectionState.idle
     @ObservationIgnored var barDetectionTask: Task<Void, Never>?
+    /// The film before this one was on a TV over AirPlay, where only the system's player can send the next one.
+    @ObservationIgnored var opensOnAirPlay = false
+    /// Tests: stands in for the TV (no test has one).
+    @ObservationIgnored var externalPlaybackForTests: Bool?
     @ObservationIgnored var pausedRefreshTask: Task<Void, Never>?
+    /// When an adjustment last changed while the film played: pictures already on their way to the screen do not have it yet.
+    @ObservationIgnored var pictureChangedWhilePlaying: Double?
     @ObservationIgnored var rememberVideoTask: Task<Void, Never>?
     var userPickedAudio = false
     var userPickedSubtitle = false
@@ -409,14 +415,16 @@ final class PlayerModel: PlaybackEngineDelegate {
     // MARK: - Derived state
 
     var hasMedia: Bool { engine != nil }
+    /// The card of a file that could not be opened (or stopped playing for good): the engine may still be there, and nothing on it can be moved or changed.
+    var isFailed: Bool { if case .failed = status { true } else { false } }
     /// Play and Pause also work while a file or address is still being opened (the menu, the media keys, scripts).
     var canPlayPause: Bool { hasMedia || status == .loading }
     /// View ▸ Actual Size, Half Size, Double Size and Fit to Screen: they resize the window around the picture.
-    var canResizeWindow: Bool { hasMedia && !isAudioOnly && naturalSize.width > 0 && !isFullScreen }
+    var canResizeWindow: Bool { hasMedia && !isFailed && !isAudioOnly && naturalSize.width > 0 && !isFullScreen }
     /// Playback ▸ Previous Frame / Next Frame.
-    var canStepFrames: Bool { hasMedia && !isAudioOnly && live == nil }
+    var canStepFrames: Bool { hasMedia && !isFailed && !isAudioOnly && live == nil }
     /// View ▸ Picture in Picture.
-    var canPictureInPicture: Bool { hasMedia && !isAudioOnly && live == nil }
+    var canPictureInPicture: Bool { hasMedia && !isFailed && !isAudioOnly && live == nil }
     /// Counts the titles a station has sent: the title is read from the connection, which no view can watch.
     var stationTitles = 0
     var title: String { _ = stationTitles; return live?.title ?? Self.streamTitle(for: url) ?? sourceTitle ?? url.flatMap { OpticalTitles.shared.title(for: $0) } ?? info?.displayTitle ?? url?.shownStem ?? "Reel" }
@@ -530,6 +538,8 @@ final class PlayerModel: PlaybackEngineDelegate {
         let goesOn = networkPlayback.isRetrying
         let keepsLoop = goesOn && networkPlayback.resumeAt != nil && liveTimeline == nil   // (the clock of a live stream starts anew)
         if goesOn { carryTrackPicksToNextEngine() }
+        // (A second film asked for while the first is still being read says nothing about the TV.)
+        if engine != nil || status != .loading { opensOnAirPlay = externalPlaybackForTests ?? AirPlayActions.externalPlaybackActive(for: self) }
         shutdownEngine(savePosition: true)
         if !goesOn { noteSource(.closed(sourcePlace)) }
         if let question {
@@ -659,6 +669,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         let openHold = openHoldForTests
         let wantedSidecar = SubtitleSidecars.Wanted(series: seriesCarry?.subtitle, preferred: preferences.preferredSubtitleLanguage)
         let source = sourceProvider, again = source != nil && NetworkRetry.isRetrying(url)
+        let looksForTeeth = url.isFileURL && preferences.engineMode == .automatic && !opensOnAirPlay && windowController?.pictureInPicture.isWanted != true
         // Only a single film from a folder: not a server's, a disc's, a song or one of a list the person put together.
         let looksAround = url.isFileURL && discSource == nil && !(playlist.isExplicit && playlist.count > 1) && !MediaTypes.audio.contains(url.pathExtension.lowercased())
             && (preferences.autoLoadSubtitles || preferences.queueNextEpisodes)
@@ -676,7 +687,8 @@ final class PlayerModel: PlaybackEngineDelegate {
                 do { try await source.prepare(url, again: again, interrupt: interrupt) } catch { refusal = error }
                 await MainActor.run { [weak self] in if let self, self.loadGeneration == generation { self.sourceAnswered = true } }
             }
-            let probe = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy, keeps: true); o.demuxer.joinTimeline(); return o }
+            var probe = refusal.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.failure($0) } ?? preparedOpen.map { Result<(demuxer: Demuxer, info: MediaInfo), Error>.success($0) } ?? Result { let o = try MediaProbe.open(url, interrupt: interrupt, shift: shiftPolicy, follow: followPolicy, keeps: true); o.demuxer.joinTimeline(); return o }
+            if looksForTeeth { probe = probe.map { ($0.demuxer, EngineSelector.lookingForTeeth($0.info, interrupt: interrupt)) } }
             let found = await preferences.autoLoadSubtitles && url.isFileURL ? SubtitleSidecars.discover(for: url).filter { !MediaTypes.audio.contains(url.pathExtension.lowercased()) || $0.url.pathExtension.lowercased() != "lrc" } : []
             let shut = looksAround && found.isEmpty ? SubtitleSidecars.refusal(url.deletingLastPathComponent()) : nil
             await MainActor.run { [weak self] in
@@ -1182,6 +1194,7 @@ final class PlayerModel: PlaybackEngineDelegate {
         pauseHandOver()
         cancelPreparedSchedule()   // also in the last moment of a song, where the engine's own stop could be its end
         engine?.pause()
+        refreshPausedFrameIfChangedJustNow()
     }
 
     /// The sleep timer's pause.
@@ -1211,6 +1224,7 @@ final class PlayerModel: PlaybackEngineDelegate {
     }
 
     func seek(by delta: Double) {
+        guard !isFailed else { return }
         seek(to: (placeOfReopening ?? displayTime) + delta)
         flash(symbol: delta < 0 ? "gobackward" : "goforward", text: "\(delta < 0 ? "−" : "+")\(Int(abs(delta))) s")
     }
@@ -1383,7 +1397,8 @@ final class PlayerModel: PlaybackEngineDelegate {
                 channels = probed[position].channels
             }
             return TrackCandidate(id: track.id, title: track.title, language: TrackMatching.normalizeLanguage(language) ?? TrackMatching.languageFromTitle(track.title), isForced: forced,
-                                  channels: channels, isHearingImpaired: hearingImpaired, isMachineMade: track.isMachineMade)
+                                  channels: channels, isHearingImpaired: hearingImpaired, isMachineMade: track.isMachineMade,
+                                  place: engineKind == .extended ? (track.id.hasPrefix("s:") ? Int(track.id.dropFirst(2)) : nil) : (engine as? NativeEngine)?.stream(of: track.id))
         }
     }
 
@@ -1605,7 +1620,8 @@ final class PlayerModel: PlaybackEngineDelegate {
             let stamp = SubtitleFileStamp.of(fileURL)
             let result = Result { try SubtitleFile.loadDetailed(fileURL, languages: hints, forced: forced, stream: stream, frameRate: frameRate) }
             // A multi-language index the viewer chose lists its other languages too.
-            let others = source == .user && fileURL.pathExtension.lowercased() == "idx" ? SubtitleSidecars.tracks(of: SubtitleSidecars.File(url: fileURL)) : []
+            let kind = fileURL.pathExtension.lowercased()
+            let others = source == .user && (kind == "idx" || kind == "smi") ? SubtitleSidecars.tracks(of: SubtitleSidecars.File(url: fileURL)) : []
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation else { return }
                 switch result {
@@ -1616,7 +1632,13 @@ final class PlayerModel: PlaybackEngineDelegate {
                         self.addExternalSubtitle(ExternalSubtitle(id: id, url: fileURL, track: track, title: title ?? others.first?.title, decoded: loaded.decoded, stamp: stamp))
                     }
                     activateNow()
-                    for other in others.dropFirst() { self.listPictureSubtitle(other) }
+                    for other in others.dropFirst() where kind == "idx" { self.listPictureSubtitle(other) }
+                    // A SAMI file of several languages that was opened by hand: the language of Settings, else the first.
+                    if kind == "smi", others.count > 1, stream == 0 {
+                        let wanted = SubtitleSidecars.ordered(others, wanted: SubtitleSidecars.Wanted(series: nil, preferred: self.preferences.preferredSubtitleLanguage))
+                        for other in others.dropFirst() where other.reference != wanted[0].reference { self.loadSubtitleFile(other.reference, activate: false, source: .user, title: other.title) }
+                        if wanted[0].stream != 0 { self.loadSubtitleFile(wanted[0].reference, activate: activate, source: .user, title: wanted[0].title) }
+                    }
                 case .failure(let error):
                     // Nothing is said about a file nobody asked for: the next one beside the video takes its place.
                     guard source == .sidecar else { self.flash(symbol: "exclamationmark.triangle", text: error.localizedDescription); return }
@@ -2030,12 +2052,19 @@ final class PlayerModel: PlaybackEngineDelegate {
     /// is decided again once the new engine lists its tracks.
     private func carryTrackPicksToNextEngine() {
         // (One that is still being carried, because the engine in between never got going, stays as it is.)
-        if userPickedAudio, audioChoicesApplied || carriedAudioChoice == nil, let id = selectedAudioTrackID { carriedAudioChoice = TrackMatching.choice(for: id, in: candidates(audio: true)) }
+        func pick(_ id: String?, audio: Bool) -> TrackChoice {
+            let cands = candidates(audio: audio)
+            var choice = TrackMatching.choice(for: id, in: cands)
+            choice.place = cands.first { $0.id == id }?.place
+            return choice
+        }
+        if userPickedAudio, audioChoicesApplied || carriedAudioChoice == nil, let id = selectedAudioTrackID { carriedAudioChoice = pick(id, audio: true) }
         if activeExternalSubtitleID != nil {
             carriedSubtitleChoice = nil
         } else if userPickedSubtitle, subtitleChoicesApplied || carriedSubtitleChoice == nil, !awaitsCarriedCaptions {
-            carriedSubtitleChoice = TrackMatching.choice(for: selectedEmbeddedSubtitleID, in: candidates(audio: false))
+            carriedSubtitleChoice = pick(selectedEmbeddedSubtitleID, audio: false)
         }
+        if let id = second.menuID, !id.hasPrefix("ext:"), second.carried == nil { second.carried = pick(id, audio: false) }
         audioChoicesApplied = false
         subtitleChoicesApplied = false
     }

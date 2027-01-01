@@ -7,6 +7,12 @@ struct NetworkSettingsPane: View {
     @State private var proxy = NetworkSettings.shared.useSystemProxy
     @State private var cleared: String?
 
+    /// The button: it signs out of the server too, so it asks as Sign Out does when somebody is signed in.
+    static func askAndForget(_ done: @escaping @MainActor () -> Void) {
+        guard PlexFeature.isShown, PlexHouse.shared.signIn != .signedOut else { forgetSavedLogins(); done(); return }
+        Task { await PlexSettingsPane.askToSignOut { forgetSavedLogins(); done() } }
+    }
+
     static func forgetSavedLogins() {
         CredentialVault.shared.forgetEverything()
         if PlexFeature.isShown { PlexHouse.shared.forget() }
@@ -34,15 +40,14 @@ struct NetworkSettingsPane: View {
                 Toggle("Reconnect automatically when a stream drops", isOn: $reconnect).accessibilityLabel("Reconnect automatically when a stream drops")
                 Toggle("Use the proxy from System Settings", isOn: $proxy).accessibilityLabel("Use the proxy from System Settings")
             } footer: {
-                Text("Reel tries again up to five times, waiting longer each time, and says so in the middle of the picture.")
+                Text("Reel tries again for a while (a broadcast for about three minutes), waiting longer each time, and says so in the middle of the picture.")
                     .foregroundStyle(.hdrSecondary)
             }
             TimeShiftSettingsSection()
             Section {
                 HStack {
                     Button("Forget Saved Logins") {
-                        Self.forgetSavedLogins()
-                        cleared = "Saved logins removed"
+                        Self.askAndForget { cleared = "Saved logins removed" }
                     }
                     Button("Clear Stream History") { StreamHistory.shared.clear(); cleared = "Stream history cleared" }
                     Spacer()

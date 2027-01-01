@@ -96,7 +96,8 @@ Shortcuts shown are the defaults. Help ▸ Keyboard Shortcuts (⌘/) lists the l
 
 ## Subtitles menu
 
-- Off, Next Subtitle Track (S), Load Subtitle File…, Second Subtitle Track (shown at the top or above the main subtitles), Subtitle Delay: Earlier (Z), Later (X), Reset (⇧Z). Larger (⌥=), Smaller (⌥-) and Default Size (⌥0): the same setting as Settings ▸ Subtitle Style; off for picture subtitles and for built-in subtitles that the system draws (films from a server, some cut MP4 files, Picture in Picture, Apple TV).
+- Off, Next Subtitle Track (S), Load Subtitle File…, Second Subtitle Track (shown at the top or above the main subtitles), Subtitle Delay: Earlier (Z), Later (X), Reset (⇧Z). Larger (⌥=), Smaller (⌥-) and Default Size (⌥0): the same setting as Settings ▸ Subtitle Style; off for picture subtitles and for built-in subtitles that the system draws (films from a server, Picture in Picture, Apple TV).
+- Lines that their author put at the top or in the middle are shown there; SRT, ASS, SSA, WebVTT, MicroDVD, MPL2, SubViewer, SAMI (one language at a time) and other files.
 - Text and bitmap tracks in the extended engine (SRT, ASS, WebVTT, mov_text, PGS, VobSub, DVB); closed captions CEA-608 (CC1 to CC4, text T1 to T4) and CEA-708 (each service listed with its language) from H.264, HEVC, MPEG-2, AV1, H.266 and DVD recordings, and SCC and MCC files; Teletext level 1 (Latin) subtitle pages decoded by Reel.
 - Text Encoding: Automatic detection and a list of about 30 encodings.
 - Generate Subtitles… (on-device speech to text), Translate Subtitles… (Apple's Translation framework), Sync Subtitles to Sound… (on-device word matching), each with Save As… and Remove; Export Captions… (SRT or WebVTT, background with Cancel).

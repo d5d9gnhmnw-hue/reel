@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+## 2.0.10 — 2027-01-01
+
+- Fixed: In MP4, M4V and MOV files, turning on Night Mode, Dialogue Boost, the equalizer, Statistics (⌘1), a 360-degree view or a volume above 100% no longer makes the film jump seconds away or stop for a moment.
+- Fixed: Videos that do not say which colors they use now look the same in the window, in saved frames and in previews. Their greens and grays were off in MKV, AVI and TS files.
+- Fixed: Interlaced MP4 and MOV files, such as camcorder videos, no longer show comb-like edges around moving things.
+- Fixed: Videos whose pixel shape is stored only in the file, such as some VP9, AV1 and ProRes videos, are no longer shown too narrow. A turned video with such pixels has the right shape too.
+- Fixed: Remove Black Bars now takes the bars off right up to the picture, and also finds narrow ones.
+- Changed: Loud scenes that are made louder (Normalize Volume, volume above 100%) are turned down for a moment instead of being distorted.
+- Fixed: Subtitle lines that their author put at the top or in the middle of the picture are shown there, also when burned in with Convert or GIF.
+- Fixed: In an MP4 that was cut without converting, the second subtitle track, the transcript, translation and Sync Subtitles use the right times.
+- Changed: In such cut files Reel now draws the subtitles itself, so size, color, place and delay from Settings apply.
+- Added: SRT files with text before the first number or without numbers can be opened, and MPL2 subtitle files that end in .txt.
+- Fixed: A SAMI subtitle file with two languages shows one of them and offers the other as its own entry.
+- Fixed: Subtitles over an upright phone video have smaller letters, so that lines do not break into many rows.
+- Fixed: A chosen sound or subtitle track stays the same track when Reel changes its playback engine during a film.
+- Fixed: Using one set of picture sliders for every video no longer erases the sliders a film had of its own. They come back when you turn that off.
+- Fixed: Turning the picture sliders for every video off and on in Settings with no film open no longer resets them.
+- Fixed: Dragging an equalizer slider no longer stops the film again and again, and a song begins with its equalizer setting already applied.
+- Fixed: Swap and the other stereo modes now handle the back speakers of 7.1 sound in MP4 and MOV files.
+- Fixed: Convert and Export Clip keep the day and time of filming, the names of sound and subtitle tracks and the 360-degree mark.
+- Changed: The place where a video was filmed is no longer copied into converted files, and Reel says so before converting.
+- Added: When the original video ends early, the finished conversion says how much of it could be read.
+- Added: A cut without re-encoding says how much earlier than asked it begins, before you export and when it is done.
+- Fixed: A GIF now begins with the picture that was on screen at the start time you chose.
+- Fixed: The player window can no longer be dragged down to a tiny size once a video is showing.
+- Fixed: A picture adjustment made right before pausing now shows in the paused picture.
+- Fixed: Small preview and library pictures no longer have a faded line at the edge.
+- Fixed: Jumping in a TV recording (TS file) on a slow server no longer makes Reel read the film again from its beginning, which could take very long.
+- Fixed: An A-B loop stays in place after Edit Details.
+- Fixed: Commands that cannot do anything are now off for a video that failed to open, and Next Chapter is off in the last chapter.
+- Fixed: Forget Saved Logins now asks first when you are signed in to your server.
+- Fixed: Turning on "Shuffle plays whole albums" in Settings now applies to the list that is playing.
+- Changed: The next-episode switches in Settings are gray while remembering choices per video is off, and several explanations there now say exactly what happens.
+- Changed: Statistics shows late pictures only for files Reel plays with its own engine. Delivered and dropped pictures are shown for both.
+- Fixed: The diagnostic report now lists changed sound, subtitle, network and recording settings.
+
 ## 2.0.9 — 2026-12-31
 
 - Changed: Text subtitles inside an MP4 are now drawn by Reel: they stay above the control bar and follow your size, color, place and delay settings.

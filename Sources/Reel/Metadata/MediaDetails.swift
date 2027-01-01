@@ -179,7 +179,7 @@ struct MediaDetails: Equatable {
             }
             add("Scan", fieldOrder)
             if par.width > 0, par.height > 0 {
-                let sar = par.sample_aspect_ratio
+                let sar = PixelShape.stated(by: s) ?? par.sample_aspect_ratio
                 let ratio = (sar.num > 0 && sar.den > 0 ? Double(sar.num) / Double(sar.den) : 1) * Double(par.width) / Double(par.height)
                 add("Display aspect", aspectText(ratio))
             }

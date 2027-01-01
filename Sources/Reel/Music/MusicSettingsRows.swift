@@ -16,6 +16,7 @@ struct MusicSettingsRows: View {
         .accessibilityLabel("Crossfade between songs")
         Toggle("Shuffle plays whole albums", isOn: $music.shuffleByAlbum)
             .accessibilityLabel("Shuffle plays whole albums")
+            .onChange(of: music.shuffleByAlbum) { _, on in if on { WindowManager.shared.controllers.forEach { $0.model.applyAlbumShuffle() } } }   // the list that plays, as the menu does it
         Toggle("Audiobooks remember their own speed", isOn: $music.remembersBookSpeed)
             .accessibilityLabel("Audiobooks remember their own speed")
     }

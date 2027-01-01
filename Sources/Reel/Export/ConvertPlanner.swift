@@ -107,6 +107,8 @@ enum ConvertPlanner {
     /// Longest picture side an encoder gets (8K). Anything larger is capped.
     static let largestSide = 8192
 
+    static let keyFrameNote = "Cutting without re-encoding can only start at a key frame, so the new file may begin a little before the start time you chose."
+
     static func plan(info whole: MediaInfo, request: ConvertRequest, sourceBytes: Int64? = nil) -> ConvertPlan {
         // Only one program of a broadcast, or one quality of a list (ProgramStreams.swift): its picture, its sound, its subtitles.
         let elsewhere = whole.streamsOfOtherPrograms(request.program)
@@ -293,7 +295,7 @@ enum ConvertPlanner {
 
         if trimStart != nil || trimEnd != nil {
             if preset.isStreamCopy {
-                notes.append("Cutting without re-encoding can only start at a key frame, so the new file may begin a little before the start time you chose.")
+                notes.append(keyFrameNote)
             } else {
                 notes.append("The cut is exact to the frame.")
             }
@@ -303,6 +305,10 @@ enum ConvertPlanner {
         }
         if request.hasAdjustments, !preset.reencodesVideo, !preset.isAudioOnly {
             notes.append("Video Adjustments change the picture, so they need a preset that re-encodes it. They are not applied here.")
+        }
+        if info.tags.keys.contains(where: MediaConverter.isPlaceTag) { notes.append("The place where this was filmed is left out of the new file.") }
+        if container == .mov, !preset.isAudioOnly, let v = info.primaryVideo, v.isSpherical, !v.sphereFitsQuickTime {
+            notes.append("QuickTime (MOV) files cannot carry this film's 360-degree mark. MP4 keeps it.")
         }
         tracks.sort { $0.sourceIndex < $1.sourceIndex }
 

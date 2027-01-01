@@ -18,7 +18,7 @@ extension MenuReasons {
 extension PlayerModel {
     var isLive: Bool { live != nil }
     /// A timeline exists: seeking, skipping, loops, speed and bookmarks make sense (a live source has none of them).
-    var hasTimeline: Bool { hasMedia && live == nil }
+    var hasTimeline: Bool { hasMedia && !isFailed && live == nil }
     var liveEngine: LiveEngine? { engine as? LiveEngine }
     var liveFrameAvailable: Bool { liveEngine?.hasPicture == true && status == .ready }
 

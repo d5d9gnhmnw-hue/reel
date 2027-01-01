@@ -171,7 +171,7 @@ public enum PosterExtractor {
             let base = stream.pointee.time_base
             return Double(frame.pointee.pts) * Double(base.num) / Double(base.den)
         }()
-        let image = try convert(frame, parameters: parameters, maxDimension: dimension)
+        let image = try convert(frame, parameters: parameters, stated: stream.pointee.sample_aspect_ratio, maxDimension: dimension)
         hooks?.beforeReturn()
         return Poster(image: image, seconds: max(0, frameSeconds), videoSize: CGSize(width: width, height: height), packetsRead: packets,
                       elapsed: Date().timeIntervalSince(started), container: containerName)
@@ -186,10 +186,11 @@ public enum PosterExtractor {
 
     /// The decoded frame as a picture no larger than `maxDimension` on its longer side, with non-square pixels made square. What the frame
     /// leaves unsaid about its colors comes from the container.
-    private static func convert(_ frame: UnsafeMutablePointer<AVFrame>, parameters: UnsafeMutablePointer<AVCodecParameters>, maxDimension: Int) throws -> CGImage {
+    private static func convert(_ frame: UnsafeMutablePointer<AVFrame>, parameters: UnsafeMutablePointer<AVCodecParameters>, stated: AVRational, maxDimension: Int) throws -> CGImage {
         let sourceWidth = Int(frame.pointee.width), sourceHeight = Int(frame.pointee.height)
         guard sourceWidth > 0, sourceHeight > 0 else { throw Failure.noPicture }
-        let aspect = parameters.pointee.sample_aspect_ratio
+        // The container's own word goes first (VP9 and AV1 pictures have none).
+        let aspect = stated.num > 0 && stated.den > 0 && stated.num != stated.den ? stated : parameters.pointee.sample_aspect_ratio
         let squareWidth = aspect.num > 0 && aspect.den > 0 ? Double(sourceWidth) * Double(aspect.num) / Double(aspect.den) : Double(sourceWidth)
         let scale = min(1, Double(maxDimension) / max(squareWidth, Double(sourceHeight)))
         let outWidth = max(2, Int((squareWidth * scale).rounded())), outHeight = max(2, Int((Double(sourceHeight) * scale).rounded()))

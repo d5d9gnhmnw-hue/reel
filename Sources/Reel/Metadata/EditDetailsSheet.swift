@@ -414,7 +414,9 @@ extension PlayerModel {
         guard let url, hasMedia else { return }
         let position = currentTime
         let wasPlaying = playIsWanted
+        let loop = abLoop
         open(url, playlist: playlist, autoplay: wasPlaying)
+        abLoop = loop   // the same film: an A–B loop is not what was edited
         Task { @MainActor [weak self] in
             for _ in 0..<50 {
                 try? await Task.sleep(for: .milliseconds(100))

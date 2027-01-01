@@ -1,13 +1,17 @@
 import AVFoundation
 import Foundation
+import IOSurface
 import QuartzCore
 
 /// Dropped and late pictures for the native engine.
 ///
 /// The system gives AVPlayerLayer no counter for a local file: the item's access log is empty for files (measured), and the one real counter in the
 /// SDK, `AVSampleBufferVideoRenderer.videoPerformanceMetrics`, belongs to the sample-buffer path the extended engine uses. So while somebody is
-/// reading the statistics and the file is playing, an `AVPlayerItemVideoOutput` is added to the item (no pixel format requested, so the hardware
-/// decoder's own format is kept and nothing is converted or copied) and every new picture it announces is noted here.
+/// reading the statistics and the file is playing, the layer is asked every few milliseconds which picture it shows, and every new one is noted here.
+/// (Nothing is added to the item then: adding an output to a playing item, and taking it away, each stopped the picture for about a tenth of a
+/// second.) The layer says which picture it shows and not when it was due, so no picture is called late then; the time of a picture is taken from
+/// the clock at the moment it came up. Only where the layer shows nothing for half a second (the picture is somewhere else, or the system no longer
+/// answers while playing) is an `AVPlayerItemVideoOutput` added as before, which also says how late a picture was.
 ///
 /// A picture is "dropped" only when the file itself has it: its time is read from the file's sample table (`NativePictureTimes`) and it was never
 /// announced. A long gap between two pictures of a variable frame rate file is therefore nothing. Without the file's times (a stream, a track that
@@ -43,6 +47,14 @@ final class FrameGapCounter: @unchecked Sendable {
     private var seeking = false
     /// Pictures that may still be left over from before the last jump.
     private var leftovers = 2
+    /// For pictures seen on the layer (`noteShown`): where the count began, how many came up since, how far behind the clock they stood at the
+    /// start, and the shortfall that is being watched.
+    private var tally: (from: Double, last: Double, seen: Int, usual: Double, known: Bool, over: Int, excess: Double, blind: Double)?
+    /// The first pictures of a count give the usual distance, and a shortfall that lasts this many pictures is real.
+    static let proof = 8
+    /// Without a shortfall the count begins anew, with the same usual distance, after this many pictures: the file is asked about short stretches only
+    /// (`NativePictureTimes` answers nothing about more than 400 pictures).
+    static let stretch = 64
 
     var readout: Readout { lock.lock(); defer { lock.unlock() }; return counts }
 
@@ -63,16 +75,63 @@ final class FrameGapCounter: @unchecked Sendable {
 
     /// A pause, a restart, a jump: the next picture does not follow the last one.
     func reset() {
-        lock.lock(); previous = nil; runningSince = nil; leftovers = 2; lock.unlock()
+        lock.lock(); previous = nil; runningSince = nil; leftovers = 2; tally = nil; lock.unlock()
     }
 
     /// A seek was asked for: pictures from the old place may still arrive until it lands, so nothing is compared until `endSeek`.
     func beginSeek() {
-        lock.lock(); previous = nil; runningSince = nil; seeking = true; lock.unlock()
+        lock.lock(); previous = nil; runningSince = nil; seeking = true; tally = nil; lock.unlock()
     }
 
     func endSeek() {
-        lock.lock(); previous = nil; runningSince = nil; seeking = false; leftovers = 2; lock.unlock()
+        lock.lock(); previous = nil; runningSince = nil; seeking = false; leftovers = 2; tally = nil; lock.unlock()
+    }
+
+    /// A new picture came up on the layer, which does not say which one it is: `clock` is the item time then, `into` how far behind it the picture
+    /// is surely on screen. A few milliseconds decide which picture that was, and they cannot be had; so the pictures that came up are counted
+    /// against the time that went by. A shortfall that stays, and that the file's own pictures bear out, is pictures that were not shown.
+    func noteShown(clock: Double, into: Double, rate: Float, blind: Double) {
+        guard clock.isFinite else { return }
+        lock.lock(); defer { lock.unlock() }
+        counts.frames += 1
+        // At more than normal speed the player legitimately skips pictures.
+        guard !seeking, rate > 0, rate <= 1.05, let length = nominal else { tally = nil; return }
+        let fresh = (from: clock, last: clock, seen: 0, usual: 0.0, known: false, over: 0, excess: 0.0, blind: 0.0)
+        // (A second without a picture is a still screen or a jump.)
+        guard var t = tally, clock > t.last, clock - t.last <= Self.longestGap else { tally = fresh; return }
+        t.last = clock
+        t.seen += 1
+        let behind = (clock - t.from) / length - Double(t.seen)
+        // Goes on from here, and what is still missing stays missing: a usual distance found anew would take in what is being lost just now.
+        func goOn(_ accounted: Int) { t = (clock, clock, 0, t.usual + Double(accounted) - behind, true, 0, 0, 0) }
+        if !t.known {
+            t.usual += behind / Double(Self.proof)
+            t.known = t.seen >= Self.proof
+        } else if behind - t.usual > 0.5 {
+            t.over += 1
+            t.excess += behind - t.usual
+            t.blind = max(t.blind, blind)
+            if t.over >= Self.proof {
+                let short = Int((t.excess / Double(t.over)).rounded())
+                // What the file holds over that many pictures' time: a picture the file itself leaves out is not one the player dropped.
+                let start = t.from + into
+                var missing = 0
+                if short > 0, let between = times?.pictures(between: start, and: start + Double(t.seen + short) * length) {
+                    missing = min(short, max(0, between.count + 1 - t.seen))
+                    // Looked away for longer than a picture or two: they may have come and gone.
+                    if t.blind > length * 1.5 { counts.unchecked += missing } else { counts.dropped = (counts.dropped ?? 0) + missing }
+                }
+                // A hole of the file's own (or no answer) is settled as a whole. Otherwise what went missing meanwhile is still to be counted.
+                goOn(missing * 2 < short ? Int((behind - t.usual).rounded()) : short)
+            }
+        } else if behind - t.usual < -0.75 {
+            tally = fresh
+            return
+        } else {
+            t.over = 0; t.excess = 0; t.blind = 0
+            if t.seen >= Self.stretch { goOn(0) }
+        }
+        tally = t
     }
 
     /// A new picture: `display` is its time in the item, `clock` the item time when it was noticed, `rate` the player's rate, `blind` the longest
@@ -108,56 +167,70 @@ final class FrameGapCounter: @unchecked Sendable {
     }
 }
 
-/// The output and the timer that reads it.
+/// The timer that looks at the layer.
 ///
 /// It runs only while somebody is looking: each read of the statistics keeps it for `lease` seconds (`keepAlive`), and it is let go at once when
 /// the reader says it stopped (the panel closed, the window hidden), when playback pauses and when the engine goes away.
+///
+/// Everything here but the counter belongs to the main thread.
 final class NativeFrameMeter: @unchecked Sendable {
     /// Longer than the panel's half-second reads by a wide margin, so a busy main thread does not drop the meter.
     static let lease: TimeInterval = 3
 
     let counter = FrameGapCounter()
-    private let lock = NSLock()
-    private var output: AVPlayerItemVideoOutput?
+    private weak var layer: AVPlayerLayer?
     private weak var item: AVPlayerItem?
     private var timer: DispatchSourceTimer?
     private var rate: Float = 0
     private var expires = 0.0
     private var lastPoll = 0.0
     private var blind = 0.0
+    /// The picture last seen on the layer, and when the layer last showed one at all.
+    private var shown: IOSurfaceID = 0
+    private var lastShown = 0.0
+    /// The output that stands in where the layer shows nothing.
+    private var output: AVPlayerItemVideoOutput?
+    /// That output was added to or taken off an item that was at this place, which throws the player to another one (see `NativeEngine.holdPlace`).
+    var outputChanged: ((AVPlayerItem, CMTime) -> Void)?
+    /// How long the layer may show nothing before the output is added.
+    static let patience: TimeInterval = 0.5
+    /// The pictures counted came from the layer, which does not say when they were due.
+    private(set) var countsFromLayer = false
+    /// A picture comes up within a few milliseconds of its time, early or late: this much after that moment it is the one on screen.
+    private var intoPicture = 0.01
     /// The item whose picture times were asked for (read once, kept across pauses).
     private weak var timedItem: AVPlayerItem?
     private var timesTask: Task<Void, Never>?
 
-    /// An output is on the item.
-    var isAttached: Bool { lock.lock(); defer { lock.unlock() }; return output != nil }
+    /// The layer is being looked at.
+    var isAttached: Bool { layer != nil }
     /// The polling timer exists (tests: nothing polls unless somebody is looking).
-    var isPolling: Bool { lock.lock(); defer { lock.unlock() }; return timer != nil }
+    var isPolling: Bool { timer != nil }
 
-    /// Somebody is looking: counts `item`'s pictures from now on (a second call for the same item only renews the lease).
-    func attach(to item: AVPlayerItem, frameRate: Double) {
+    /// Somebody is looking: counts `item`'s pictures on `layer` from now on (a second call for the same item only renews the lease).
+    @MainActor
+    func attach(to item: AVPlayerItem, on layer: AVPlayerLayer, frameRate: Double) {
         readPictureTimes(of: item)
-        lock.lock(); defer { lock.unlock() }
         expires = CACurrentMediaTime() + Self.lease
-        guard self.item !== item || output == nil else { return }
-        detachLocked()
+        guard self.item !== item || self.layer == nil else { return }
+        detach()
         counter.setFrameRate(frameRate)
-        let out = AVPlayerItemVideoOutput(pixelBufferAttributes: CVPixelBufferAttributes(rawAttributes: [:]))
-        out.suppressesPlayerRendering = false
-        item.add(out)
-        output = out
+        countsFromLayer = false
+        intoPicture = frameRate > 1 ? min(0.5 / frameRate, 0.021) : 0.01
+        self.layer = layer
         self.item = item
+        shown = 0
         lastPoll = CACurrentMediaTime()
+        lastShown = lastPoll
         blind = 0
-        let source = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "reel.frame-meter", qos: .userInteractive))
+        let source = DispatchSource.makeTimerSource(queue: .main)
         source.schedule(deadline: .now() + 0.004, repeating: 0.004, leeway: .milliseconds(1))
-        source.setEventHandler { [weak self] in self?.poll() }
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.poll() } }
         timer = source
         source.resume()
     }
 
     private func readPictureTimes(of item: AVPlayerItem) {
-        lock.lock(); defer { lock.unlock() }
         guard timedItem !== item else { return }
         timedItem = item
         timesTask?.cancel()
@@ -169,53 +242,67 @@ final class NativeFrameMeter: @unchecked Sendable {
         }
     }
 
-    func detach() { lock.lock(); detachLocked(); lock.unlock() }
-
-    private func detachIfExpired() {
-        lock.lock(); defer { lock.unlock() }
-        if CACurrentMediaTime() > expires { detachLocked() }
-    }
-
-    private func detachLocked() {
+    func detach() {
         timer?.cancel()
         timer = nil
-        if let out = output, let item { item.remove(out) }
+        let left = output == nil ? nil : item, place = left?.currentTime()
+        if let output, let left { left.remove(output) }
         output = nil
+        layer = nil
         item = nil
         counter.reset()
+        if let left, let place { outputChanged?(left, place) }
     }
 
     func setRate(_ value: Float) {
-        lock.lock()
         let changed = rate != value
         rate = value
-        lock.unlock()
         // The pictures around a change of speed are not compared with each other.
         if changed || value <= 0 { counter.reset() }
     }
 
+    @MainActor
     private func poll() {
-        lock.lock()
         let now = CACurrentMediaTime()
-        // Nobody has read for a while: let go, on the main thread, where the item's outputs are added and removed.
-        if now > expires {
-            lock.unlock()
-            DispatchQueue.main.async { [weak self] in self?.detachIfExpired() }
+        // Nobody has read for a while: let go.
+        guard now <= expires, let layer, let item else { return detach() }
+        blind = max(blind, now - lastPoll)
+        lastPoll = now
+        if let output { return read(output, now: now) }
+        // (The headers promise an answer only while paused; on macOS 27 the layer answers while playing too, and HuntSM210StatsTests says so if
+        // that ends.)
+        guard let id = layer.displayedReadOnlyPixelBuffer()?.withUnsafeBuffer({ picture in CVPixelBufferGetIOSurface(picture).map { IOSurfaceGetID($0.takeUnretainedValue()) } }) ?? nil else {
+            if now - lastShown > Self.patience { addOutput(to: item) }
             return
         }
-        let out = output
-        let current = rate
-        blind = max(blind, now - lastPoll)
-        let unwatched = blind
-        lastPoll = now
-        lock.unlock()
-        guard let out else { return }
-        let time = out.itemTime(forHostTime: now)
-        guard time.isValid, out.hasNewPixelBuffer(forItemTime: time) else { return }
-        let result = out.pixelBufferAndDisplayTime(forItemTime: time)
+        lastShown = now
+        guard id != shown else { return }
+        shown = id
+        countsFromLayer = true
+        let clock = item.currentTime().seconds
+        counter.noteShown(clock: clock, into: intoPicture, rate: rate, blind: blind)
+        blind = 0
+    }
+
+    private func addOutput(to item: AVPlayerItem) {
+        let made = AVPlayerItemVideoOutput(pixelBufferAttributes: CVPixelBufferAttributes(rawAttributes: [:]))
+        made.suppressesPlayerRendering = false
+        let place = item.currentTime()
+        item.add(made)
+        output = made
+        countsFromLayer = false
+        counter.reset()
+        blind = 0
+        outputChanged?(item, place)
+    }
+
+    private func read(_ output: AVPlayerItemVideoOutput, now: Double) {
+        let time = output.itemTime(forHostTime: now)
+        guard time.isValid, output.hasNewPixelBuffer(forItemTime: time) else { return }
+        let result = output.pixelBufferAndDisplayTime(forItemTime: time)
         guard result.pixelBuffer != nil else { return }
-        lock.lock(); blind = 0; lock.unlock()
-        counter.note(display: result.itemTimeForDisplay.seconds, clock: time.seconds, rate: current, blind: unwatched)
+        counter.note(display: result.itemTimeForDisplay.seconds, clock: time.seconds, rate: rate, blind: blind)
+        blind = 0
     }
 }
 

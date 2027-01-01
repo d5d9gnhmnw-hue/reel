@@ -77,6 +77,7 @@ final class VideoDecoder {
     private let deinterlaceMethod: DeinterlaceMethod
     private var deinterlacer: Deinterlacer?
     private var deinterlaceFailed = false
+    private var pixelShape: PixelShape
     /// The stream's field_order tag is a hint only; the frames' own flags decide.
     private let streamTaggedInterlaced: Bool
     /// Timestamp (in `timeBase`) fed to the deinterlacer last, to number frames that arrive without one.
@@ -237,7 +238,9 @@ final class VideoDecoder {
     init(parameters: UnsafeMutablePointer<AVCodecParameters>, timeBase: AVRational, frameRate: Double,
          startOffsetSeconds: Double, hardware: Bool, containerColor: HDRMetadata? = nil,
          simulateHardwareFailure: Bool = false, threadLimit: Int? = nil, applyRotation: Bool = true,
-         deinterlace: DeinterlaceMode = .fromEnvironment, deinterlaceMethod: DeinterlaceMethod = .bwdif, systemDolbyVision: Bool = false) throws {
+         deinterlace: DeinterlaceMode = .fromEnvironment, deinterlaceMethod: DeinterlaceMethod = .bwdif, systemDolbyVision: Bool = false,
+         pixelShape: PixelShape = PixelShape()) throws {
+        self.pixelShape = pixelShape
         deinterlaceMode = deinterlace
         self.deinterlaceMethod = deinterlaceMethod
         let order = parameters.pointee.field_order
@@ -698,6 +701,7 @@ final class VideoDecoder {
         // Before the two-view branch: its software pictures must not inherit "hardware" from the last one-view picture.
         inputIsHardware = f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
         gavePicture = true
+        pixelShape.apply(to: f)
         if stereoActive { ingestStereo(f); return }
         let interlaced = reel_frame_interlaced(f) != 0
         let topFirst = reel_frame_top_field_first(f) != 0
@@ -815,6 +819,7 @@ final class VideoDecoder {
         }
         // Color primaries, transfer, matrix, chroma siting and HDR metadata travel with the pixel buffer.
         av_vt_pixbuf_set_attachments(nil, pixelBuffer, f)
+        if quarterTurns % 2 == 1 { Self.turnPixelShape(of: pixelBuffer) }
         if f.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue, let tag = converter.matrixTag { CVBufferSetAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, tag, .shouldPropagate) }
         Self.ensureHDRAttachments(on: pixelBuffer, from: f)
         attachDynamicMetadata(to: pixelBuffer, from: f)
@@ -826,6 +831,7 @@ final class VideoDecoder {
             withDiagnostics { $0.observedColor = observed; $0.attachmentSummary = summary }
         }
 
+        Self.completeColor(of: pixelBuffer)
         if formatDescription == nil || !CMVideoFormatDescriptionMatchesImageBuffer(formatDescription!, imageBuffer: pixelBuffer) {
             var description: CMVideoFormatDescription?
             CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &description)
@@ -855,6 +861,23 @@ final class VideoDecoder {
                                                               sampleBufferOut: &sampleBuffer)
         guard status == noErr, let sampleBuffer else { return nil }
         return Output(sampleBuffer: sampleBuffer, presentationTime: pts, duration: duration)
+    }
+
+    /// Told nothing, the layer reads every size as BT.601; the system's player and Reel's own pictures of the film do not. And the same three names are
+    /// drawn darker when the color space they make is not with them (FFmpeg adds it only for what the picture itself names).
+    private static func completeColor(of buffer: CVPixelBuffer) {
+        FrameImaging.tagIfUntagged(buffer)
+        guard CVBufferCopyAttachment(buffer, kCVImageBufferCGColorSpaceKey, nil) == nil, CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) != nil,
+              CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) != nil, let tags = CVBufferCopyAttachments(buffer, .shouldPropagate),
+              let space = CVImageBufferCreateColorSpaceFromAttachments(tags)?.takeRetainedValue() else { return }
+        CVBufferSetAttachment(buffer, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+    }
+
+    /// Pixels that were wider than high are higher than wide in a picture on its side.
+    private static func turnPixelShape(of buffer: CVPixelBuffer) {
+        guard let shape = CVBufferCopyAttachment(buffer, kCVImageBufferPixelAspectRatioKey, nil) as? [CFString: Any],
+              let x = shape[kCVImageBufferPixelAspectRatioHorizontalSpacingKey], let y = shape[kCVImageBufferPixelAspectRatioVerticalSpacingKey] else { return }
+        CVBufferSetAttachment(buffer, kCVImageBufferPixelAspectRatioKey, [kCVImageBufferPixelAspectRatioHorizontalSpacingKey: y, kCVImageBufferPixelAspectRatioVerticalSpacingKey: x] as CFDictionary, .shouldPropagate)
     }
 
     /// A copy of `source` turned by the display matrix, or nil when the system cannot do it (the frame then shows unturned).

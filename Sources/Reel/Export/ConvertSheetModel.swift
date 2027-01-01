@@ -264,6 +264,40 @@ final class ConvertSheetModel {
 
     var currentPlan: ConvertPlan? { plan() }
 
+    /// Where a copied cut would really begin, once it has been looked up: the question and how many seconds early the answer is.
+    private(set) var cutStartFound: (key: String, seconds: Double)?
+
+    /// What the look-up depends on; nil when no picture is copied from a time later than the start.
+    var cutStartKey: String? {
+        guard let plan = currentPlan, plan.blocker == nil, let trim = plan.trimStart, trim > 0, let video = info?.primaryVideo, 
+              plan.keptTracks.contains(where: { track in
+                  guard track.sourceIndex == video.index else { return false }
+                  if case .copy = track.action { return true }
+                  if case .copyRetagged = track.action { return true }
+                  return false
+              }) else { return nil }
+        return "\(source.absoluteString)|\(video.index)|\(trim)"
+    }
+
+    func findCutStart() async {
+        guard let key = cutStartKey, cutStartFound?.key != key, let plan = currentPlan, let trim = plan.trimStart, let index = info?.primaryVideo?.index else { return }
+        // Not for every letter typed into the From field.
+        try? await Task.sleep(for: .milliseconds(250))
+        if Task.isCancelled { return }
+        let url = source
+        let found = await Task.detached(priority: .userInitiated) { MediaConverter.earlierStart(of: url, videoIndex: index, trim: trim) }.value
+        if let found, cutStartKey == key { cutStartFound = (key, found) }
+    }
+
+    /// The plan's notes, with the general warning about a copied cut replaced by the figure once it is known.
+    func notes(of plan: ConvertPlan) -> [String] {
+        guard let found = cutStartFound, found.key == cutStartKey else { return plan.notes }
+        return plan.notes.compactMap { note in
+            guard note == ConvertPlanner.keyFrameNote else { return note }
+            return found.seconds >= 0.1 ? String(format: "The new file begins %.1f seconds earlier than asked, at the nearest complete picture.", found.seconds) : nil
+        }
+    }
+
     /// What happens to the source's closed captions in the file the current choices make (nil without any, or when only sound is kept).
     var captionPlan: CaptionCarrying.Plan? {
         guard mode != .extractAudio, let info, let plan = currentPlan, plan.blocker == nil else { return nil }

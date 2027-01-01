@@ -285,6 +285,7 @@ enum GifExportPresenter {
 extension PlayerModel {
     /// Why File ▸ Export ▸ Animated GIF… is off (nil when it is on).
     var gifExportReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia, live == nil else { return MenuReasons.noVideo }
         if isPresentingSheet { return MenuReasons.busy }
         if let fromSourceReason { return fromSourceReason }

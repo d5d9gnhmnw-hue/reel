@@ -83,6 +83,10 @@ struct StreamInfo: Equatable, Identifiable {
     var sampleAspectRatio = 1.0
     /// Degrees counterclockwise the display matrix turns the picture to make it upright; 0 when none.
     var rotation = 0.0
+    /// The file marks the picture as a 360-degree (or other spherical) one.
+    var isSpherical = false
+    /// QuickTime (MOV) has a mark for this kind of sphere: a whole or half one in one picture, not a cube or a part of one.
+    var sphereFitsQuickTime = false
     /// The display matrix swaps width and height.
     var isRotatedSideways: Bool { (((Int((rotation / 90).rounded()) % 2) + 2) % 2) == 1 }
     var frameRate = 0.0
@@ -95,6 +99,8 @@ struct StreamInfo: Equatable, Identifiable {
     /// The container's field_order tag: "progressive", "tff", "bff" or nil when it says nothing. A hint only;
     /// the decoder's per-frame flags decide what gets deinterlaced.
     var fieldOrderHint: String?
+    /// The pictures of a file on this Mac were looked at when it was opened (`EngineSelector.lookingForTeeth`): the two fields show two moments.
+    var fieldsLieApart = false
     var bitDepth = 8
     /// Color tags and HDR metadata (from the container, refined from the first decoded frame).
     var hdr = HDRMetadata()

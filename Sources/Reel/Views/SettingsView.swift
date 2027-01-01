@@ -151,10 +151,11 @@ struct SettingsView: View {
             Section {
                 labeledToggle("Play the next file when one ends", $prefs.autoAdvance)
                 labeledToggle("Queue the following files from the same folder", $prefs.queueNextEpisodes)
-                labeledToggle("Remember audio and subtitle choices per video", $prefs.rememberTracks)
+                labeledToggle("Remember audio, subtitle and picture choices per video", $prefs.rememberTracks)
                 labeledToggle("Carry audio, subtitle and picture choices to the next episode", $prefs.carrySeriesChoices)
+                    .disabled(!prefs.rememberTracks)
                 labeledToggle("Carry the playback speed too", $prefs.carrySeriesSpeed)
-                    .disabled(!prefs.carrySeriesChoices)
+                    .disabled(!prefs.carrySeriesChoices || !prefs.rememberTracks)
             } header: {
                 Text("Next Episode").hdrControl(words: true)
             } footer: {
@@ -188,7 +189,7 @@ struct SettingsView: View {
             } header: {
                 Text("Statistics").hdrControl(words: true)
             } footer: {
-                Text("View ▸ Show Playback Statistics (⌘1) shows what the display is delivering. HDR video always plays at the display's full brightness.")
+                Text("View ▸ Show Playback Statistics shows what the display is delivering. HDR video always plays at the display's full brightness.")
                     .foregroundStyle(.hdrSecondary)
             }
             Section {
@@ -272,13 +273,16 @@ struct SettingsView: View {
         Form {
             Section {
                 labeledToggle("Use the Video Adjustments sliders for every video", $prefs.pictureForEveryVideo)
-                    .onChange(of: prefs.pictureForEveryVideo) { _, on in if on { WindowManager.shared.current.map { prefs.everyVideoPicture = $0.look.picture } } }
+                    .onChange(of: prefs.pictureForEveryVideo) { _, on in
+                        if !on { WindowManager.shared.controllers.forEach { $0.model.takeOwnPictureBack() } }
+                        else if let front = WindowManager.shared.current, front.hasMedia { prefs.everyVideoPicture = front.look.picture }   // (with nothing open the last set comes back)
+                    }
                 Button("Forget All Saved Video Adjustments") { prefs.forgetAllVideoLooks() }
                     .accessibilityLabel("Forget all saved video adjustments")
             } header: {
                 Text("Video Adjustments").hdrControl(words: true)
             } footer: {
-                Text("Video ▸ Video Adjustments (⌥⌘V) sets the picture. Reel remembers it for each video. With the first switch on, one set of sliders applies to every video. Rotation, flips and crop always stay with each video. Adjusting moves a native-engine file to the extended engine.")
+                Text("Video ▸ Video Adjustments sets the picture. Reel remembers it, rotation, flips and crop for each video. With the first switch on, one set of sliders applies to every video. Adjusting moves a native-engine file to the extended engine.")
                     .foregroundStyle(.hdrSecondary)
             }
             Section {
@@ -306,7 +310,7 @@ struct SettingsView: View {
             } header: {
                 Text("Subtitle Files").hdrControl(words: true)
             } footer: {
-                Text("Generate, Translate and Sync are in the Subtitles menu. The style applies to text subtitles in both engines. The system may draw them in its own style instead: for films from a server, for some cut MP4 files, in Picture in Picture and on an Apple TV.")
+                Text("Generate, Translate and Sync are in the Subtitles menu. The style applies to text subtitles in both engines. The system may draw them in its own style instead: for films from a server, in Picture in Picture and on an Apple TV.")
                     .foregroundStyle(.hdrSecondary)
             }
             Section {
@@ -316,7 +320,7 @@ struct SettingsView: View {
                 labeledToggle("Show forced subtitles when the sound is in that language", $prefs.forcedSubtitleRule)
                     .disabled(prefs.preferredSubtitleLanguage == "off")
                 labeledToggle("Translate the next episode's subtitles the same way", $prefs.carrySeriesTranslation)
-                    .disabled(!prefs.carrySeriesChoices)
+                    .disabled(!prefs.carrySeriesChoices || !prefs.rememberTracks)
                     .help("After you translate a track with Subtitles ▸ Translate Subtitles…, the next episode in the same folder is translated the same way if that language pair is on this Mac. Off: it starts with the original track.")
             } header: {
                 Text("Languages").hdrControl(words: true)
@@ -458,7 +462,7 @@ struct SettingsView: View {
         } header: {
             Text("Second Subtitle Track").hdrControl(words: true)
         } footer: {
-            Text("Applies to text subtitles drawn by Reel (extended engine and subtitle files). Bitmap subtitles keep the disc's own look, and AVFoundation styles its own subtitles in the native engine.")
+            Text("Applies to text subtitles in both engines. Bitmap subtitles keep the disc's own look.")
                 .foregroundStyle(.hdrSecondary)
         }
     }

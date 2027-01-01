@@ -175,7 +175,7 @@ final class BugHunt22VolumeTests: XCTestCase {
         e.load()
         e.play()
         spin(4) { e.currentTime > 1.0 }
-        for (from, to, tap) in [(0.6, 1.6, true), (1.6, 0.6, false), (0.9, 1.1, true), (1.1, 1.0, false)] {
+        for (from, to, tap) in [(0.6, 1.6, true), (1.6, 0.6, true), (0.9, 1.1, true), (1.1, 1.0, true)] {
             let before = e.currentTime
             for i in 0...60 {
                 e.volume = Float(from + (to - from) * Double(i) / 60)

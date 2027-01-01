@@ -208,10 +208,10 @@ extension PlayerModel {
             return generated.cues.prefix(200).map(\.text)
         case .embedded(let index):
             guard let url else { return [] }
-            let interrupt = newSubtitleRead("language")
+            let interrupt = newSubtitleRead("language"), systemClock = engineKind == .native
             return await Task.detached(priority: .utility) {
                 let cues: [SubtitleCue]
-                do { cues = try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) }
+                do { cues = try SubtitleFile.$systemClock.withValue(systemClock) { try SubtitleFile.loadEmbedded(of: url, streamIndex: index, interrupt: interrupt) } }
                 catch { cues = (error as? PartialSubtitleTrack)?.cues ?? [] }
                 return Array(cues.compactMap(\.text).prefix(200))
             }.value

@@ -57,6 +57,8 @@ enum MenuTitles {
 /// appears); the Subtitles and Audio items that already carry a line of text keep it.
 enum MenuReasons {
     static let noVideo = "Open a video first"
+    static let failed = "This video could not be opened"
+    static let lastChapter = "This is the last chapter"
     static let noChapters = "This video has no chapters"
     static let noBookmarks = "This video has no bookmarks yet"
     static let noBookmarkHere = "No bookmark at this point in the video"
@@ -94,6 +96,7 @@ enum MenuToolTips {
         if let airPlay = AirPlayMenuReasons.reason(for: title, model: model) { return airPlay }
         if let own = ownReason(for: title, model: model) { return own }
         guard let model, model.hasMedia else { return MenuReasons.noVideo }
+        if model.isFailed { return MenuReasons.failed }
         if path.contains("Bookmarks") {
             switch title {
             case "Next Bookmark", "Previous Bookmark", "Export Bookmarks…", "Remove All Bookmarks…": return model.bookmarks.isEmpty ? MenuReasons.noBookmarks : MenuReasons.busy
@@ -119,7 +122,8 @@ enum MenuToolTips {
         case "Start Recording": return RecordingRegistry.shared.unavailableReason(for: model) ?? MenuReasons.busy
         case "Keep the Last 30 Seconds of This Stream": return model.fromSourceReason ?? (model.url?.isFileURL == false ? MenuReasons.busy : notAStream)
         case "Record from 30 Seconds Ago": return keepFirst
-        case "Previous Chapter", "Next Chapter": return model.chapters.isEmpty ? MenuReasons.noChapters : MenuReasons.busy
+        case "Previous Chapter": return model.chapters.isEmpty ? MenuReasons.noChapters : MenuReasons.busy
+        case "Next Chapter": return model.chapters.isEmpty ? MenuReasons.noChapters : model.isInLastChapter ? MenuReasons.lastChapter : MenuReasons.busy
         case "Play Next", "Add to Queue": return model.queueUnavailableReason ?? MenuReasons.busy
         case "Clear": return model.playlist.count < 2 ? MenuReasons.noPlaylist : MenuReasons.busy
         case "Find Next", "Find Previous": return model.transcript.matches.isEmpty ? searchFirst : MenuReasons.busy

@@ -13,7 +13,9 @@ struct PlaybackStatistics: Equatable {
     var deliveryRate: Double?        // frames/s over the last sampling interval
     var droppedFrames: Int?          // native: the frame meter's count against the file's picture times, else a stream's access log; nil when not known; extended: the system renderer's count
     var uncheckedFrames: Int?        // native: pictures the frame meter could not tell about; nil when there are none
-    var lateFrames: Int?             // native: pictures noticed late by the frame meter; extended: frames enqueued after their presentation time
+    var lateFrames: Int?             // native: not known while the layer is what is counted (see NativeFrameMeter); extended: frames enqueued after their presentation time
+    /// The native engine's pictures were counted from the layer, which has no figure for late ones.
+    var countsFromLayer = false
     var audioUnderruns: Int?         // extended engine only: times the sound ran dry while playing (clock past the end of the sound handed to the renderer)
     var audioUnderrunSeconds: Double?  // extended engine only: total seconds of that silence
     var sourceWaits = 0              // extended engine only: times the film stood because its drive or server did not answer

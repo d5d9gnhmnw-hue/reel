@@ -1036,7 +1036,7 @@ final class HybridEngine: NSObject, PlaybackEngine {
                                             hardware: options.hardwareDecoding,
                                             containerColor: info?.streams.first(where: { $0.index == v })?.hdr,
                                             deinterlace: deinterlaceSettings.mode, deinterlaceMethod: deinterlaceSettings.method,
-                                            systemDolbyVision: systemDecodeAllowed && !baseLayerForAdjustments)
+                                            systemDolbyVision: systemDecodeAllowed && !baseLayerForAdjustments, pixelShape: PixelShape(demuxer.stream(v)))
         }
         videoDecoder?.setStereoViews(wantsStereoViews)
         if let a = audioStreamIndex {

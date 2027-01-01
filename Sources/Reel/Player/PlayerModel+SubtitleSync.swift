@@ -104,6 +104,7 @@ extension PlayerModel {
 
     /// Why Sync Subtitles to Sound is not available, nil when it is. Every line is short (the Subtitles menu never widens for it).
     var syncSubtitlesUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         guard url?.isFileURL == true else { return SubtitleMenuReason.notAFile }
         if info?.audioStreams.isEmpty == true { return "This file has no sound" }
@@ -335,9 +336,9 @@ extension PlayerModel {
         guard let url, let stream = selectedEmbeddedSubtitleStream, let embeddedID = selectedEmbeddedSubtitleID else { return }
         let generation = loadGeneration
         let title = embeddedSubtitleTracks.first { $0.id == embeddedID }?.title ?? stream.displayName
-        let interrupt = newSubtitleRead("restore")
+        let interrupt = newSubtitleRead("restore"), systemClock = engineKind == .native
         Task.detached(priority: .utility) {
-            let cues = (try? SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? []
+            let cues = SubtitleFile.$systemClock.withValue(systemClock) { (try? SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? [] }
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == generation, self.activeSubtitleSyncKey == key, self.activeExternalSubtitleID == nil, !interrupt.isCancelled, !cues.isEmpty else { return }
                 self.subtitleSync.applied = AppliedSubtitleSync(key: key, offset: remembered.offset, rate: remembered.rate, method: .words, snappedRatio: Self.syncRatioName(remembered.rate),
@@ -393,6 +394,7 @@ extension PlayerModel {
         let deliver: @Sendable (Int, Int) -> Void = { [weak self] done, total in
             Task { @MainActor in self?.syncProgress(done: done, total: total, token: token) }
         }
+        let systemClock = engineKind == .native
         syncTask = Task.detached(priority: .utility) { [weak self] in
             do {
                 if SpeechPermission.isDenied {
@@ -402,7 +404,7 @@ extension PlayerModel {
                 switch source {
                 case .cues(let list): loaded = (list, nil, "", nil)
                 case .embedded(let index, let name, let id):
-                    let read = try SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: index, interrupt: interrupt)
+                    let read = try SubtitleFile.$systemClock.withValue(systemClock) { try SubtitleFile.loadEmbeddedForSync(of: url, streamIndex: index, interrupt: interrupt) }
                     loaded = (read.compactMap { c in c.text.map { SyncCue(start: c.start, end: c.end, text: $0) } }, read, name, id)
                 }
                 let cues = loaded.cues
@@ -573,9 +575,9 @@ extension PlayerModel {
         } else if let stream = selectedEmbeddedSubtitleStream {
             // A track inside the video (no factor to carry): read whole, then saved with the delay in its times.
             let generation = loadGeneration
-            let interrupt = newSubtitleRead("save")
+            let interrupt = newSubtitleRead("save"), systemClock = engineKind == .native
             Task.detached(priority: .userInitiated) {
-                let cues = ((try? SubtitleFile.loadEmbedded(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? []).compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } }
+                let cues = SubtitleFile.$systemClock.withValue(systemClock) { (try? SubtitleFile.loadEmbedded(of: url, streamIndex: stream.index, interrupt: interrupt)) ?? [] }.compactMap { c in c.text.map { GeneratedCue(start: c.start, end: c.end, text: $0) } }
                 await MainActor.run { [weak self] in
                     guard let self, self.loadGeneration == generation, !interrupt.isCancelled else { return }
                     if cues.isEmpty { self.flash(symbol: "exclamationmark.triangle", text: "This subtitle track could not be read", duration: 3) } else { self.presentSyncedSavePanel(name: name, cues: cues) }

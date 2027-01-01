@@ -44,7 +44,7 @@ extension NativeEngine {
     }
 
     func refreshLines() {
-        let id = isClosed ? nil : selectedSubtitleTrackID
+        let id = isClosed || !choiceIsMade ? nil : selectedSubtitleTrackID
         if id != lines.id {
             lines.forget()
             lines.id = id
@@ -65,23 +65,13 @@ extension NativeEngine {
         delegate?.engine(self, timeDidChange: currentTime)
     }
 
-    /// Whether the text of the film lies at the times that are written in it. In a part cut out of a film without converting, an edit list says where it begins;
-    /// ffmpeg moves whole lines there, seconds too early when the cut fell between two of them. The system player has the times right and keeps its lines then.
-    private nonisolated static func keepsFileTimes(_ asset: AVURLAsset) async -> Bool {
-        for type in [AVMediaType.text, .subtitle] {
-            for track in (try? await asset.loadTracks(withMediaType: type)) ?? [] {
-                guard let parts = try? await track.load(.segments), parts.count <= 1 else { return false }
-                if let part = parts.first, part.isEmpty || part.timeMapping.source.start != .zero || part.timeMapping.target.start != .zero { return false }
-            }
-        }
-        return true
-    }
-
     private func readLines(_ stream: Int, for id: String) {
-        let interrupt = IOInterruptToken(), film = self.url, asset = self.asset
+        let interrupt = IOInterruptToken(), film = self.url
         lines.interrupt = interrupt
         Task.detached(priority: .userInitiated) { [weak self] in
-            let cues = await Self.keepsFileTimes(asset) ? (try? SubtitleFile.loadEmbedded(of: film, streamIndex: stream, interrupt: interrupt, onlyFromZero: true)) ?? [] : []
+            // (An edit list that Reel cannot follow: the system player keeps its lines, it has the times right.)
+            let canPlace = SubtitleFile.canPlaceLines(film, streamIndex: stream, interrupt: interrupt)
+            let cues = canPlace ? (try? SubtitleFile.loadEmbedded(of: film, streamIndex: stream, interrupt: interrupt, onlyFromZero: true)) ?? [] : []
             await MainActor.run { [weak self] in
                 guard let self, self.lines.interrupt === interrupt || self.lines.lateRead === interrupt else { return }
                 self.lines.interrupt = nil; self.lines.lateRead = nil

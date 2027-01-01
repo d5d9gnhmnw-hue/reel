@@ -167,8 +167,7 @@ final class FileStreamProducer: @unchecked Sendable {
                 if !plan.burnStreams.isEmpty {
                     var parts: [BurnInSource] = []
                     for (n, index) in plan.burnStreams.enumerated() {
-                        var style = plan.subtitleStyle
-                        if n == 1 { style.bottomMargin = 0.84 }
+                        let style = plan.burnStreams.count > 1 ? plan.subtitleStyle.ofTwo(second: n == 1) : plan.subtitleStyle
                         parts.append(try SubtitleBurner.load(url: url, streamIndex: index, style: style, interrupt: interrupt, joined: demuxer.usesTimeline))
                     }
                     burner = parts.count == 1 ? parts[0] : CompositeBurn(parts)
@@ -597,7 +596,7 @@ final class VideoTranscoder {
         targetFormat = tenBit && codec == .hevc ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12
         // With a turn or a crop in the picture the stream has the new shape, at the source's own scale.
         // Anamorphic video (pixels that are not square): untouched, the encoder carries the pixel shape; with the picture changed the new one has square pixels.
-        let sar = par.pointee.sample_aspect_ratio.num > 0 && par.pointee.sample_aspect_ratio.den > 0 ? par.pointee.sample_aspect_ratio : AVRational(num: 1, den: 1)
+        let sar = PixelShape.stated(by: stream) ?? (par.pointee.sample_aspect_ratio.num > 0 && par.pointee.sample_aspect_ratio.den > 0 ? par.pointee.sample_aspect_ratio : AVRational(num: 1, den: 1))
         var changed = !(look.isNeutral && burn == nil) || toneMap
         func shownSize() -> (Int, Int) {
             OutputPictureStage.shownSize(sourceWidth: Int(par.pointee.width), sourceHeight: Int(par.pointee.height),

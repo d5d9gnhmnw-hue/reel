@@ -238,6 +238,8 @@ class HDR1Case: XCTestCase {
         _ = NSApplication.shared
         saved = Preferences.shared.interfaceHDR
         HDRInterface.simulatedHeadroom = Self.headroom
+        // (A window that another test left in a size of its own would open once in that size and once in the usual one, and the two pictures could not be compared.)
+        for name in ["ReelLibraryWindow", "ReelLogWindow", "ReelConversionsWindow"] { NSWindow.removeFrame(usingName: name) }
         Preferences.shared.interfaceHDR = .maximum
     }
 

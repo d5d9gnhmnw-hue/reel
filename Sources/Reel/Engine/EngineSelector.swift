@@ -39,6 +39,16 @@ enum EngineSelector {
         return decideAutomatically(info) && !needsPicturePipeline ? .native : .extended
     }
 
+    /// The marking alone does not say it: cameras and television also write whole pictures as fields, and those are sharpest as they are.
+    /// Takes a moment, and only in a file the system's player would get and that is marked. Not on the main thread.
+    static func lookingForTeeth(_ info: MediaInfo, interrupt: IOInterruptToken? = nil) -> MediaInfo {
+        guard info.url.isFileURL, let video = info.primaryVideo, let order = video.fieldOrderHint, order != "progressive", decideAutomatically(info),
+              let at = info.streams.firstIndex(where: { $0.index == video.index }) else { return info }
+        var info = info
+        info.streams[at].fieldsLieApart = InterlaceDetector.fieldsLieApart(url: info.url, streamIndex: video.index, interrupt: interrupt)
+        return info
+    }
+
     static func decideAutomatically(_ info: MediaInfo) -> Bool {
         // libavformat reports "mov,mp4,m4a,3gp,3g2,mj2" for the QuickTime family.
         let containers = Set(info.container.split(separator: ",").map { String($0).lowercased() })
@@ -47,6 +57,8 @@ enum EngineSelector {
         guard info.videoStreams.count <= 1 else { return false }
         for video in info.videoStreams {
             if let tag = video.codecTag, tagsShownBlack.contains(tag) { return false }
+            // The system's player shows both fields of an interlaced picture at once, with teeth at every moving edge.
+            if video.fieldsLieApart { return false }
             switch video.codecName {
             case "av1":
                 // Only Macs with an AV1 decoder block play it natively; FFmpeg has dav1d for the rest.

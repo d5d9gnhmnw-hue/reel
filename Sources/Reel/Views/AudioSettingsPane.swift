@@ -39,7 +39,7 @@ struct AudioSettingsPane<Sound: View, Language: View>: View {
             } header: {
                 Text("Sound").hdrControl(words: true)
             } footer: {
-                Text("Night Mode and Dialogue Boost are also in the Audio menu. Downmix applies to newly opened files.")
+                Text("Night Mode and Dialogue Boost are also in the Audio menu. Downmix applies to files you open from now on. In the native engine, which plays most MP4 and MOV files, macOS decides by itself.")
                     .foregroundStyle(.hdrSecondary)
             }
             Section {

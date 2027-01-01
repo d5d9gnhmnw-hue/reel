@@ -14,7 +14,7 @@ enum BarDetectionState: Equatable {
 /// right for one file, not for the next episode. Settings ▸ Playback can apply the sliders to every video instead.
 extension PlayerModel {
     /// A picture to adjust: a video with a picture, not a sound file.
-    var canChangeVideo: Bool { hasMedia && !isAudioOnly }
+    var canChangeVideo: Bool { hasMedia && !isFailed && !isAudioOnly }
 
     // MARK: Availability
 
@@ -161,9 +161,17 @@ extension PlayerModel {
                 switchToExtendedEngineForPicture()
             }
             engine?.setPictureAdjustments(pictureUnavailableReason == nil ? active : nil)
+            pictureChangedWhilePlaying = isPlaying ? ProcessInfo.processInfo.systemUptime : nil
             refreshPausedFrame()
         }
         rememberVideoSoon()
+    }
+
+    /// Paused right after a slider moved: the standing picture is one from before the change.
+    func refreshPausedFrameIfChangedJustNow() {
+        guard let at = pictureChangedWhilePlaying else { return }
+        pictureChangedWhilePlaying = nil
+        if ProcessInfo.processInfo.systemUptime - at < 1 { refreshPausedFrame() }
     }
 
     /// A paused picture is shown again through the stage: the engine decodes the frame at the playhead once more.
@@ -181,11 +189,17 @@ extension PlayerModel {
 
     func loadRememberedVideo(_ remembered: RememberedTracks?) {
         var loaded = remembered?.video ?? VideoLook()
-        // The picture sliders for every video apply to a file that has none of its own.
+        // While one set of sliders is used for every video, it stands in for the file's own, which are kept.
         if preferences.pictureForEveryVideo { loaded.picture = preferences.everyVideoPicture }
         if let override = Self.debugLookOverride { loaded = override }
         look = loaded
         barDetection = .idle
+    }
+
+    /// The switch for every video went off: a film that has sliders of its own shows them again. (One that has none keeps what is seen.)
+    func takeOwnPictureBack() {
+        guard canChangeVideo, preferences.rememberTracks, let url, let own = preferences.rememberedTracks(for: url)?.video?.picture, !own.isNeutral else { return }
+        setPicture(own)
     }
 
     func rememberVideoSoon() {
@@ -200,9 +214,9 @@ extension PlayerModel {
     func rememberVideo() {
         rememberVideoTask?.cancel()
         guard preferences.rememberTracks, let url else { return }
-        // With the sliders set for every video, the file keeps only what is its own: rotation, flips, crop, deinterlacing.
+        // With the sliders set for every video, the file keeps only what is its own: rotation, flips, crop, deinterlacing, and the sliders it had before.
         var stored = look
-        if preferences.pictureForEveryVideo { stored.picture = PictureAdjustments() }
+        if preferences.pictureForEveryVideo { stored.picture = preferences.rememberedTracks(for: url)?.video?.picture ?? PictureAdjustments() }
         // A video left at neutral and never changed has nothing to store.
         if stored.isDefault, preferences.rememberedTracks(for: url) == nil { return }
         preferences.updateRememberedTracks(for: url) { entry in
@@ -238,19 +252,24 @@ extension PlayerModel {
         flash(symbol: "crop", text: "Looking for black bars…", duration: 1.5)
         let generation = loadGeneration
         barDetectionTask = Task { @MainActor [weak self] in
-            var frames: [LumaImage] = []
+            var frames: [LumaImage] = [], lines: [LumaLines] = []
             let fractions = [0.08, 0.17, 0.26, 0.35, 0.44, 0.53, 0.62, 0.71, 0.80, 0.89]
             for fraction in fractions {
                 guard !Task.isCancelled, let self, self.loadGeneration == generation else { return }
                 let seconds = duration > 0 ? duration * fraction : 0
-                if let frame = try? await TimeLimit.run("sampling a frame", seconds: 6, { try await FrameExporter.measuringFrame(url: url, info: info, engine: kind, seconds: seconds, maxDimension: 240) }),
-                   let luma = LumaImage(frame.image, limit: 192) {
-                    frames.append(luma)
+                if let frame = try? await TimeLimit.run("sampling a frame", seconds: 6, { try await FrameExporter.measuringFrame(url: url, info: info, engine: kind, seconds: seconds, maxDimension: 7680) }),
+                   let seen = await Task.detached(priority: .userInitiated, operation: { LumaImage(frame.image, limit: 192).map { ($0, LumaLines(frame.image)) } }).value {
+                    frames.append(seen.0)
+                    if let whole = seen.1 { lines.append(whole) }
                 }
             }
             guard let self, self.loadGeneration == generation, !Task.isCancelled else { return }
             self.barDetectionTask = nil
-            self.finishBarDetection(BarDetector.detect(frames), sampled: frames.count)
+            var outcome = BarDetector.detect(frames)
+            if case .found(let rect) = outcome, let first = frames.first {
+                outcome = .found(BarDetector.refined(rect, lines, rowsMeasured: first.height, columnsMeasured: first.width))
+            }
+            self.finishBarDetection(outcome, sampled: frames.count)
         }
     }
 

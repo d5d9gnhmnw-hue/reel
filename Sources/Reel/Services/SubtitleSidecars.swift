@@ -141,7 +141,7 @@ enum SubtitleSidecars {
             if ext == "sub", indexed.contains(stem(url)), isProgramStream(url) { continue }
             let info = nameInfo(of: url, video: video)
             let plain = File(url: url, language: info.language, isForced: info.forced, isHearingImpaired: info.hearingImpaired, tag: tag(of: url, video: video))
-            if ext == "idx" { files += tracks(of: plain) } else { files.append(plain) }
+            if ext == "idx" || ext == "smi" { files += tracks(of: plain) } else { files.append(plain) }
             if files.count >= maximumFiles { break }
         }
         return Array(files.prefix(maximumFiles))
@@ -149,6 +149,7 @@ enum SubtitleSidecars {
 
     /// One entry per language of a VobSub index; the index as it is when it cannot be read (its load then fails quietly).
     static func tracks(of index: File) -> [File] {
+        if index.url.pathExtension.lowercased() == "smi" { return languages(ofSami: index) }
         guard let demuxer = try? Demuxer(url: index.url) else { return [index] }
         let streams = demuxer.info.subtitleStreams
         guard streams.count > 1 else {
@@ -163,6 +164,19 @@ enum SubtitleSidecars {
             let label = SeriesMatching.languageName(file.language) ?? "track \(number + 1)"
             file.title = "\(index.url.lastPathComponent) (\(label))"
             return file
+        }
+    }
+
+    /// One entry per language of a SAMI file that has several; the file as it is otherwise.
+    private static func languages(ofSami file: File) -> [File] {
+        let languages = SubtitleRepairs.samiLanguages(SubtitleFile.decodedText(of: file.url)?.text ?? "")
+        guard languages.count > 1 else { return [file] }
+        return languages.prefix(maximumFiles).enumerated().map { number, language in
+            var one = file
+            one.stream = number
+            one.language = language.language
+            one.title = "\(file.url.lastPathComponent) (\(SeriesMatching.languageName(language.language) ?? language.className))"
+            return one
         }
     }
 

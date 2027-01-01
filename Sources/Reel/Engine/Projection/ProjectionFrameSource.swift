@@ -207,7 +207,7 @@ final class NativeProjectionSource: ProjectionFrameSource {
     }
 
     private func detach() {
-        if let output, let item = attachedItem { item.remove(output) }
+        if let output, let item = attachedItem { let place = item.currentTime(); item.remove(output); engine?.holdPlace(of: item, at: place) }
         if twoViewOutput != nil, let player = twoViewPlayer ?? engine?.player { player.videoOutput = nil }
         twoViewOutput = nil
         twoViewPlayer = nil
@@ -280,11 +280,13 @@ final class NativeProjectionSource: ProjectionFrameSource {
         ]
         let output = AVPlayerItemVideoOutput(pixelBufferAttributes: CVPixelBufferAttributes(rawAttributes: attributes))
         output.suppressesPlayerRendering = false
+        let place = item.currentTime()
         item.add(output)
         self.output = output
         attachedItem = item
+        if engine.isPlaying { engine.holdPlace(of: item, at: place) }
         // Attached while paused, the output has nothing until the item produces a picture again: ask for the current one.
-        if !engine.isPlaying { engine.player.seek(to: item.currentTime(), toleranceBefore: .zero, toleranceAfter: .zero) }
+        if !engine.isPlaying { engine.player.seek(to: place, toleranceBefore: .zero, toleranceAfter: .zero) }
     }
 
     func projectionFrame() -> ProjectionFrame? {

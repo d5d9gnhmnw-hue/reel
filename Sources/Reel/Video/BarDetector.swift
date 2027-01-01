@@ -29,6 +29,20 @@ struct LumaImage: Sendable {
     }
 }
 
+/// How bright each row and column of a picture is on average, at the picture's own size: where a bar ends, to the row.
+struct LumaLines: Sendable {
+    let rows: [Double], columns: [Double]
+
+    init?(_ image: CGImage) {
+        guard let all = LumaImage(image, limit: image.width) else { return nil }
+        var rowSum = [Int](repeating: 0, count: all.height), columnSum = [Int](repeating: 0, count: all.width)
+        all.pixels.withUnsafeBufferPointer { p in
+            for y in 0..<all.height { for x in 0..<all.width { let v = Int(p[y * all.width + x]); rowSum[y] += v; columnSum[x] += v } }
+        }
+        rows = rowSum.map { Double($0) / Double(all.width) }; columns = columnSum.map { Double($0) / Double(all.height) }
+    }
+}
+
 /// Finds the black bars of a letterboxed, pillarboxed or windowboxed picture from a few frames, and refuses to answer when it cannot be sure.
 ///
 /// A frame votes only when it has enough picture in it (a fade, a dark scene or a black frame does not). Each side's bar is the value that most
@@ -81,6 +95,27 @@ enum BarDetector {
         guard let vertical = edges(rows), let horizontal = edges(columns) else { return nil }
         return Extents(top: Double(vertical.first) / Double(h), bottom: Double(h - 1 - vertical.last) / Double(h),
                        left: Double(horizontal.first) / Double(w), right: Double(w - 1 - horizontal.last) / Double(w))
+    }
+
+    /// The found rectangle moved to where the picture begins, to the row. `rect` was measured on small pictures, one row of which is about ten of a
+    /// 1080 one, so only the lines beside each of its edges are asked; an edge most frames do not agree on stays where it was.
+    static func refined(_ rect: NormalizedRect, _ frames: [LumaLines], rowsMeasured: Int, columnsMeasured: Int) -> NormalizedRect {
+        func edge(_ bar: Double, _ measured: Int, _ lines: [[Double]]) -> Double {
+            guard bar > 0 else { return 0 }
+            let found = lines.compactMap { means -> Double? in
+                let n = means.count, threshold = max(2, means.sorted()[min(n - 1, n * 3 / 4)] * 0.2), step = Double(n) / Double(max(1, measured))
+                let from = max(0, Int((bar * Double(n) - step * 2).rounded())), to = min(n - 3, Int((bar * Double(n) + step * 2).rounded()))
+                guard from < to, means[from] <= threshold else { return nil }
+                return (from...to).first { means[$0] > threshold && means[$0 + 1] > threshold && means[$0 + 2] > threshold }.map { Double($0) / Double(n) }
+            }.sorted()
+            guard found.count * 2 > lines.count else { return bar }
+            return found[min(found.count - 1, Int(Double(found.count) * 0.35))]
+        }
+        var top = edge(rect.y, rowsMeasured, frames.map(\.rows)), bottom = edge(1 - rect.y - rect.height, rowsMeasured, frames.map { $0.rows.reversed() })
+        var left = edge(rect.x, columnsMeasured, frames.map(\.columns)), right = edge(1 - rect.x - rect.width, columnsMeasured, frames.map { $0.columns.reversed() })
+        if abs(top - bottom) <= 0.005 { top = min(top, bottom); bottom = top }
+        if abs(left - right) <= 0.005 { left = min(left, right); right = left }
+        return NormalizedRect(x: left, y: top, width: 1 - left - right, height: 1 - top - bottom)
     }
 
     static func detect(_ frames: [LumaImage]) -> Outcome {

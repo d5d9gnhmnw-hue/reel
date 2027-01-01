@@ -233,7 +233,7 @@ final class VolumeBoostEngineTests: XCTestCase {
         engine.volume = 2
         XCTAssertEqual(engine.volume, 2)
         engine.volume = 1
-        XCTAssertFalse(engine.hasEnhancementTap, "removed again at 100 %")
+        XCTAssertTrue(engine.hasEnhancementTap, "it stays while the film plays: taking it off is heard")
         XCTAssertEqual(engine.statistics().audioVolumeBoost, nil)
         // With Night Mode on, the tap stays when the volume comes back down.
         engine.setAudioEnhancement(night: true, dialogue: false)

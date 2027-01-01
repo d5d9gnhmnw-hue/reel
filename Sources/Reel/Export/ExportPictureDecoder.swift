@@ -30,10 +30,12 @@ final class ExportPictureDecoder {
     private var videoMemory: UnsafeMutablePointer<AVBufferRef>?
     private var scratch: UnsafeMutablePointer<AVFrame>?
     private let scaler = RangeScaler()
+    private var pixelShape: PixelShape
 
     init(_ codec: UnsafePointer<AVCodec>, stream: UnsafeMutablePointer<AVStream>, interrupt: IOInterruptToken) throws {
         self.stream = stream
         self.interrupt = interrupt
+        pixelShape = PixelShape(stream)
         (context, isHardware) = try Self.open(codec, stream: stream, hardware: true)
     }
 
@@ -145,6 +147,7 @@ final class ExportPictureDecoder {
                 continue
             }
             defer { frame.unref() }
+            pixelShape.apply(to: frame.pointer)
             decodedAny = true
             decoded = true
             refusedInARow = 0

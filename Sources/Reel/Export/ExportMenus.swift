@@ -11,7 +11,7 @@ struct ExportFileMenuItems: View {
 
     private var hasMedia: Bool { model?.hasMedia ?? false }
     private var keysFree: Bool { !(model?.isPresentingSheet ?? false) }
-    /// The film comes from a source that is played and not copied.
+    /// The film comes from a source that is played and not copied. (A film that could not be played can still be converted: these read the file themselves.)
     var sourceReason: String? { hasMedia ? model?.fromSourceReason : nil }
     private var gifReason: String? { model.map { $0.gifExportReason } ?? MenuReasons.noVideo }
 

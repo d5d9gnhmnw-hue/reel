@@ -406,7 +406,7 @@ final class ConversionQueue {
         switch job.state {
         case .finished:
             content.title = "Conversion finished"
-            content.body = job.savedAs ?? job.title
+            content.body = [job.savedAs ?? job.title, job.result?.endsEarlyNote, job.result?.beganEarlierNote].compactMap { $0 }.joined(separator: "\n")
         case .failed(let why):
             content.title = "Conversion failed"
             content.body = "\(job.title): \(why)"

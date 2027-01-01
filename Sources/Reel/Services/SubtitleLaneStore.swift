@@ -37,7 +37,7 @@ final class SecondSubtitleSettings {
     var background: SubtitleStyle.Background { didSet { defaults.set(background.rawValue, forKey: "secondSubtitleBackground") } }
     var style: SubtitleStyle { SubtitleStyle(textColor: textColor, background: background, bottomMargin: SubtitleStyle.defaultMargin) }
 
-    var isDefault: Bool { position == .top && scale == Self.defaultScale && textColor == .yellow && background == .box }
+    var isDefault: Bool { position == .top && abs(scale - Self.defaultScale) < 0.001 && textColor == .yellow && background == .box }
 
     func reset() {
         position = .top; scale = Self.defaultScale; textColor = .yellow; background = .box

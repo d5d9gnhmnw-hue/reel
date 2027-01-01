@@ -52,6 +52,11 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate, AV
 
     var isActive: Bool { controller?.isPictureInPictureActive ?? false }
 
+    /// The small window is up, or on its way: the film opened next goes into it.
+    var isWanted: Bool { resume || startTask != nil || isActive || justAsked }
+
+    private var justAsked: Bool { askedAt.map { $0.duration(to: .now) < .seconds(1) } ?? false }
+
     func toggle() {
         // Pressed again while it was still on the way: that is the "off".
         if resume || startTask != nil { resume = false; cancelStart(); return }
@@ -64,9 +69,9 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate, AV
     func engineWillClose() {
         guard let controller else { return }
         // Another file has another layer: the small window of the old one would keep its last picture.
-        let justAsked = askedAt.map { $0.duration(to: .now) < .seconds(1) } ?? false
+        let stillOnItsWay = justAsked
         askedAt = nil
-        if controller.isPictureInPictureActive || startTask != nil || justAsked {
+        if controller.isPictureInPictureActive || startTask != nil || stillOnItsWay {
             resume = true
             cancelStart()
             controller.stopPictureInPicture()

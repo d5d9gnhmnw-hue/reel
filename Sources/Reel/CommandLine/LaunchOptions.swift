@@ -198,7 +198,7 @@ enum LaunchParser {
             case "--subtitle-file":
                 let path = resolved(value)
                 guard exists(path) else { throw LaunchOptionError("--subtitle-file: no file at \"\(value)\".") }
-                guard SubtitleFile.extensions.contains((path as NSString).pathExtension.lowercased()) else {
+                guard SubtitleFile.extensions.contains((path as NSString).pathExtension.lowercased()) || (path as NSString).pathExtension.lowercased() == "txt" else {
                     throw LaunchOptionError("--subtitle-file: \"\(value)\" is not a subtitle file (\(SubtitleFile.extensions.sorted().prefix(6).joined(separator: ", ")) and similar).")
                 }
                 options.subtitleFiles.append(path)

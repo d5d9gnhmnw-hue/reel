@@ -39,6 +39,7 @@ extension PlayerModel {
     /// The native engine hands built-in subtitle tracks to AVFoundation, which draws them with its own timing;
     /// subtitle files and everything in the extended engine are drawn by Reel and shift exactly.
     var subtitleDelayUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         if engineKind == .native, activeExternalSubtitleID == nil, selectedEmbeddedSubtitleID != nil, engine?.embeddedSubtitles == nil {
             return "Built-in subtitles are drawn by AVFoundation here; load the file instead"
@@ -49,6 +50,7 @@ extension PlayerModel {
     /// Why there is no audio delay, or nil when there is one.
     /// Only the extended engine times its own audio buffers. AVPlayer offers no supported way to move audio against video.
     var audioDelayUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return "Open a video first" }
         if engine is HybridEngine { return nil }
         return "AVPlayer has no audio delay; use the Extended engine (Settings)"

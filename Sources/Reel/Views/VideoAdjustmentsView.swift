@@ -92,12 +92,12 @@ struct VideoAdjustmentsView: View {
             HStack {
                 Toggle("Every video", isOn: Binding(get: { Preferences.shared.pictureForEveryVideo }, set: { on in
                     Preferences.shared.pictureForEveryVideo = on
-                    if on { Preferences.shared.everyVideoPicture = model.look.picture }
+                    if on { Preferences.shared.everyVideoPicture = model.look.picture } else { WindowManager.shared.controllers.forEach { $0.model.takeOwnPictureBack() } }
                 }))
                 .hdrControl()
                 .toggleStyle(.checkbox)
                 .foregroundStyle(.hdrWhite(0.85))
-                .help("Use these sliders for every video that has none of its own")
+                .help("Use one set of sliders for every video. What a video had of its own comes back when this is off.")
                 .disabled(!model.canChangeVideo || (disabled && !Preferences.shared.pictureForEveryVideo))
                 .accessibilityLabel("Apply to every video")
                 Spacer(minLength: 0)

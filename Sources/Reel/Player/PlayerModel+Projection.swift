@@ -4,11 +4,12 @@ import Foundation
 /// The player's side of 360 and 3D video (Engine/Projection has the rest): window shape, window dragging, frame export.
 extension PlayerModel {
     /// Video ▸ Projection applies to a picture.
-    var canChangeProjection: Bool { hasMedia && !isAudioOnly && info?.primaryVideo != nil }
+    var canChangeProjection: Bool { hasMedia && !isFailed && !isAudioOnly && info?.primaryVideo != nil }
 
     /// Why the Projection menu is off right now.
     var projectionUnavailableReason: String? {
         if !hasMedia { return MenuReasons.noVideo }
+        if isFailed { return MenuReasons.failed }
         if isAudioOnly || info?.primaryVideo == nil { return MenuReasons.noPicture }
         return nil
     }

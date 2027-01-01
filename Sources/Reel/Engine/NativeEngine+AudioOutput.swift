@@ -48,7 +48,9 @@ extension NativeEngine {
         enhancementGeneration += 1
         let generation = enhancementGeneration
         guard enhancementBox.isActive else {
-            if item.audioMix != nil { item.audioMix = nil }
+            // Taking the tap off a playing item stops it for a tenth of a second and putting it on again once more: it stays as long as the film plays (with nothing to do it touches no sample).
+            // Passing through it has to go at once: with a tap the system decodes the sound.
+            if item.audioMix != nil, !isPlaying || enhancementBox.stage.passThrough { setAudioMix(nil, on: item) }
             setEnhancementUnavailable(nil)
             return
         }
@@ -58,11 +60,22 @@ extension NativeEngine {
             let mix = await AudioDynamicsTap.makeMix(for: asset, box: box)
             await MainActor.run {
                 guard let self, let item, self.item === item, self.enhancementGeneration == generation, box.isActive, item.audioMix == nil else { return }
-                item.audioMix = mix
+                if let mix { self.setAudioMix(mix, on: item) }
                 // No tap could be made: a stream (HLS) hands the system's player no audio track to tap, or there is no sound at all.
                 self.setEnhancementUnavailable(mix == nil ? Self.unavailableText(for: asset.url, features: self.audioFeaturesInUse) : nil)
             }
         }
+    }
+
+    /// A jump interrupts the sound anyway: a tap that has nothing to do goes with it (every jump with one takes a quarter of a second longer, and Dolby Atmos is decoded to plain surround for it).
+    func letIdleTapGo() {
+        if let item, item.audioMix != nil, !enhancementBox.isActive { item.audioMix = nil }
+    }
+
+    private func setAudioMix(_ mix: AVAudioMix?, on item: AVPlayerItem) {
+        let place = item.currentTime()
+        item.audioMix = mix
+        holdPlace(of: item, at: place)
     }
 
     /// Every audio feature that is switched on and works inside the tap: the ones that cannot be applied when no tap can be made (the sound of a

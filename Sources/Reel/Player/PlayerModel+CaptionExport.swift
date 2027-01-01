@@ -39,6 +39,7 @@ extension PlayerModel {
     }
 
     var captionExportUnavailableReason: String? {
+        if isFailed { return MenuReasons.failed }
         guard hasMedia else { return MenuReasons.noVideo }
         if captionExportState.isRunning { return CaptionExportReason.running }
         guard let source = captionExportSource else { return CaptionExportReason.notCaptions }

@@ -409,6 +409,12 @@ final class VideoPipe: ConvertPipe {
         let out = track.stream.pointee.codecpar!
         try FFmpeg.check(avcodec_parameters_from_context(out, ctx), "Could not describe the new picture track")
         for type in carry { Self.copySideData(type, from: source.pointee.codecpar, toParameters: out) }
+        // A 360-degree or 3D film stays marked as one, unless it was turned or cut by hand (the mark would then describe another picture).
+        if request.picture.isNeutral {
+            Self.copySideData(AV_PKT_DATA_SPHERICAL, from: source.pointee.codecpar, toParameters: out)
+            // (Only one view of a spatial video is encoded: marked with two, the new file would promise a second one.)
+            if MediaConverter.stereo(of: source) == .packed { Self.copySideData(AV_PKT_DATA_STEREO3D, from: source.pointee.codecpar, toParameters: out) }
+        }
         // A display matrix (phone video turned by a flag) stays with the picture.
         Self.copySideData(AV_PKT_DATA_DISPLAYMATRIX, from: source.pointee.codecpar, toParameters: out)
         track.stream.pointee.time_base = encoderTimeBase

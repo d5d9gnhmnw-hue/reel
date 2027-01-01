@@ -46,7 +46,8 @@ final class LaunchParserTests: XCTestCase {
         XCTAssertEqual(message(["--rate"]), "--rate needs a value.")
         XCTAssertNotNil(message(["--rate", "9", "a"]))
         XCTAssertNotNil(message(["--window-size", "big", "a"]))
-        XCTAssertNotNil(message(["--subtitle-file", "a.txt", "a"]))
+        XCTAssertNotNil(message(["--subtitle-file", "a.pdf", "a"]))
+        XCTAssertNil(message(["--subtitle-file", "a.txt", "a"]), "some subtitles come as .txt")
     }
 
     func testDoubleDashAndSystemArguments() throws {

@@ -119,7 +119,7 @@ final class ExternalControl {
     }
 
     private func needsTimeline(_ model: PlayerModel) -> ControlOutcome? {
-        model.hasTimeline ? nil : .refused("This is a live source; it has no timeline.")
+        model.hasTimeline ? nil : .refused(model.isFailed ? MenuReasons.failed + "." : "This is a live source; it has no timeline.")
     }
 
     // MARK: - Opening

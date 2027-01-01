@@ -9,6 +9,8 @@ final class StubTranslator: SubtitleTranslating, @unchecked Sendable {
     var languages = ["en", "de", "ja", "fr", "ar", "zh"]
     var installedPairs: Set<String> = ["en>de", "ja>en", "en>ja", "en>ar", "en>zh", "de>en"]
     var delayNanoseconds: UInt64 = 0
+    /// No answer while this says true (for what must have happened first, however long it takes).
+    var holds: (@Sendable () -> Bool)?
     var failAfterBatches: Int?
     /// Return this many words only (to make a merged sentence too short to share).
     var wordsPerAnswer: Int?
@@ -26,6 +28,7 @@ final class StubTranslator: SubtitleTranslating, @unchecked Sendable {
         let n = lock.withLock { batches.append(items); return batches.count }
         if let failAfterBatches, n > failAfterBatches { throw SubtitleTranslationError(message: "stub translation failure") }
         if delayNanoseconds > 0 { try await Task.sleep(nanoseconds: delayNanoseconds) }
+        while holds?() == true { try await Task.sleep(nanoseconds: 20_000_000) }
         try Task.checkCancellation()
         var out: [String: String] = [:]
         for item in items where !dropIDs.contains(item.id) {

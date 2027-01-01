@@ -306,6 +306,7 @@ struct ConvertSheet: View {
         .padding(10)
         .frame(width: 540, height: 98, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(.hdrWhite(0.06)))
+        .task(id: model.cutStartKey) { await model.findCutStart() }
     }
 
     private var headline: String {
@@ -319,7 +320,7 @@ struct ConvertSheet: View {
     private var details: String {
         guard let plan else { return "" }
         if let b = plan.blocker { return b }
-        var lines = plan.notes
+        var lines = model.notes(of: plan)
         if let note = model.captionPlan?.note { lines.append(note) }
         let dropped = plan.tracks.filter { if case .drop(let why) = $0.action { why != "not chosen" && why != "only the main picture is kept" && why != "no use outside the original file" } else { false } }
         for t in dropped.prefix(3) { if case .drop(let why) = t.action { lines.append("Left out: \(t.title) (\(why)).") } }

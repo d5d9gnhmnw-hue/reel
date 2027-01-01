@@ -25,6 +25,8 @@ extension PlayerModel {
     }
 
     var hasChapters: Bool { !chapters.isEmpty }
+    /// Next Chapter has nowhere to go.
+    var isInLastChapter: Bool { !chapters.isEmpty && currentChapterIndex == chapters.count - 1 }
 
     /// The chapter shown at `time` on the hover preview.
     func chapterTitle(at time: Double) -> String? {

@@ -148,8 +148,7 @@ final class GifExporter {
         guard !options.burnStreams.isEmpty else { return nil }
         var parts: [BurnInSource] = []
         for (n, stream) in options.burnStreams.prefix(2).enumerated() {
-            var style = options.subtitleStyle
-            if n == 1 { style.bottomMargin = 0.84 }
+            let style = options.burnStreams.count > 1 ? options.subtitleStyle.ofTwo(second: n == 1) : options.subtitleStyle
             parts.append(try SubtitleBurner.load(url: url, streamIndex: stream, style: style, interrupt: interrupt))
         }
         return parts.count == 1 ? parts[0] : CompositeBurn(parts)
@@ -183,7 +182,7 @@ final class GifExporter {
         // What stands on screen at the two ends of the range (a screen recording) is a picture of the GIF too.
         func ticks(_ seconds: Double) -> Int64 { av_rescale_q(Int64((seconds * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), base) }
         let standing = StandingPicture(start: ticks(options.start + offset), end: fileSeconds > 0 ? ticks(min(endTime, fileSeconds) + offset) : nil, timeBase: base,
-                                       rate: AVRational(num: Int32(options.frameRate), den: 1))
+                                       rate: AVRational(num: Int32(options.frameRate), den: 1), exactStart: true)
 
         func pass(_ picture: UnsafeMutablePointer<AVFrame>) throws {
             guard !done, let seconds = FFmpeg.seconds(picture.pointee.pts, base) else { return }
@@ -276,7 +275,9 @@ final class GifExporter {
         let startAbs = options.start + offset
         let endAbs = startAbs + options.seconds
         // The second trim: the fps filter goes on to the time of the first picture past the range, which a still screen sends long after it.
-        var steps = ["trim=start=\(String(format: "%.6f", startAbs)):end=\(String(format: "%.6f", endAbs))", "setpts=PTS-STARTPTS", "fps=\(options.frameRate)",
+        // Each picture of the GIF is the one on screen at its moment: rounding to the nearest moment let the next one take the first one's place.
+        // (Two milliseconds of give: Matroska keeps times in whole milliseconds, which must not move a picture to the moment after.)
+        var steps = ["trim=start=\(String(format: "%.6f", startAbs)):end=\(String(format: "%.6f", endAbs))", "settb=AVTB", "setpts=PTS-STARTPTS-0.002/TB", "fps=\(options.frameRate):round=up",
                      "trim=end=\(String(format: "%.6f", options.seconds))"]
         if f.pointee.hw_frames_ctx != nil {
             steps.append("hwdownload")

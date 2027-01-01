@@ -46,7 +46,9 @@ final class HuntS16CaptionTests: Hunt8ACase {
         try "1\n00:00:01,000 --> 00:00:02,000\nThis is a line.\n".write(to: srt, atomically: true, encoding: .utf8)
         let store = GeneratedSubtitleStore()
         let slow = StubTranslator()
-        slow.delayNanoseconds = 3_000_000_000
+        // (It answers once the drive is gone, not after some seconds: on a busy Mac taking it away takes longer than that.)
+        let isGone = H16Flag()
+        slow.holds = { !isGone.isSet }
         let model = model()
         model.generatedStore = store
         model.speechTranscriber = StubTranscriber()
@@ -66,8 +68,14 @@ final class HuntS16CaptionTests: Hunt8ACase {
         model.translateSubtitles(from: "en", to: "de")
         await wait(2) { model.translated.isRunning }
         await off { disk.pull() }
-        await wait(60) { !model.translated.isRunning }
-        XCTAssertTrue(model.hud?.text?.contains(PlayerModel.driveNotConnected) == true, model.hud?.text ?? "-")
+        XCTAssertTrue(model.translated.isRunning, "the translation ended before the drive was gone: the test proves nothing")
+        isGone.set()
+        // (The message stays for a few seconds only: it is caught when it comes.)
+        var said = false
+        await wait(60) { said = said || model.hud?.text?.contains(PlayerModel.driveNotConnected) == true; return said }
+        XCTAssertTrue(said, model.hud?.text ?? "-")
+        await wait(5) { !model.translated.isRunning }
+        XCTAssertFalse(model.translated.isRunning)
     }
 }
 
@@ -79,4 +87,12 @@ final class LockedFlag: @unchecked Sendable {
     func take() -> Bool { lock.lock(); defer { lock.unlock() }; if used { return false }; used = true; return true }
     /// True at the nth call.
     func reached(_ n: Int) -> Bool { lock.lock(); defer { lock.unlock() }; count += 1; return count == n }
+}
+
+/// Set once, read from anywhere.
+final class H16Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool { lock.withLock { value } }
+    func set() { lock.withLock { value = true } }
 }

@@ -19,7 +19,11 @@ enum MediaTypes {
     static let all: Set<String> = Set(video + audio)
 
     static func isMedia(_ url: URL) -> Bool { all.contains(url.pathExtension.lowercased()) }
-    static func isSubtitle(_ url: URL) -> Bool { SubtitleFile.extensions.contains(url.pathExtension.lowercased()) || isUnreadableSubtitle(url) }
+    static func isSubtitle(_ url: URL) -> Bool {
+        let ext = url.pathExtension.lowercased()
+        // (A ".txt" only when it holds subtitles.)
+        return SubtitleFile.extensions.contains(ext) || isUnreadableSubtitle(url) || (ext == "txt" && SubtitleFile.isMPL2Text(url))
+    }
     static func isUnreadableSubtitle(_ url: URL) -> Bool { SubtitleFile.unreadableExtensions.contains(url.pathExtension.lowercased()) }
 
     static let discImages = ["iso", "udf", "toast", "cdr"]

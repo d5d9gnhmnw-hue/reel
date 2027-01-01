@@ -24,6 +24,8 @@ struct SubtitleCue: Identifiable, Equatable {
     var runs: [CaptionRun]? = nil
     /// A styled (ASS) line that was put at its own place in the picture: a sign, or one syllable of a song.
     var isPlaced = false
+    /// The edge of the picture the author put the line at.
+    var place = SubtitlePlace.bottom
 
     var isClear: Bool { (text ?? "").isEmpty && bitmaps.isEmpty }
     var isBitmap: Bool { !bitmaps.isEmpty }
@@ -120,7 +122,7 @@ final class SubtitleTrack {
             // No real file shows a thousand lines at one instant, and comparing each with all before it would hold up the window.
             if j >= Self.maximumCuesPerStart - 1, cues[j - (Self.maximumCuesPerStart - 1)].start == cue.start { continue }
             while j >= 0 && cues[j].start == cue.start {
-                if cues[j].text == cue.text && cues[j].bitmaps == cue.bitmaps {
+                if cues[j].text == cue.text && cues[j].bitmaps == cue.bitmaps && cues[j].place == cue.place {
                     isDuplicate = true
                     // The first read may not have reached the cue's end (it stays open until something closes it); a read that knows the end closes it.
                     if cues[j].end == .infinity, cue.end.isFinite, cue.end > cue.start {
