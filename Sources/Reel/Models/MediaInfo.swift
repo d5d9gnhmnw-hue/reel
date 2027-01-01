@@ -141,7 +141,8 @@ struct StreamInfo: Equatable, Identifiable {
         default:
             parts.append(codecName)
         }
-        if isForced { parts.append("forced") }
+        // (Not twice: a track that the file calls "Forced" says it already.)
+        if isForced, title?.localizedCaseInsensitiveContains("forced") != true { parts.append("forced") }
         if isHearingImpaired { parts.append("SDH") }
         return parts.joined(separator: " · ")
     }

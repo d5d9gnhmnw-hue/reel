@@ -26,8 +26,9 @@ final class TrackLocaleTests: XCTestCase {
         func engineTracksDidChange(_ engine: PlaybackEngine) { changes += 1 }
     }
 
-    private func loadedEngine(_ probe: Probe) async throws -> NativeEngine {
-        let engine = NativeEngine(url: Self.fixture, info: nil)
+    /// With the file's own facts, as the player opens a file: the mark "forced" of a track is one the system player does not read.
+    private func loadedEngine(_ probe: Probe, withInfo: Bool = true) async throws -> NativeEngine {
+        let engine = NativeEngine(url: Self.fixture, info: withInfo ? try Demuxer(url: Self.fixture).info : nil)
         engine.delegate = probe
         engine.load()
         try await waitUntil { !engine.subtitleTracks.isEmpty && !engine.audioTracks.isEmpty }
@@ -94,6 +95,17 @@ final class TrackLocaleTests: XCTestCase {
         XCTAssertNil(subs.first { $0.language == nil }, "every subtitle option has a language: \(subs)")
         XCTAssertFalse(subs.filter { $0.language == "fr" }.allSatisfy { !$0.isForced }, "the forced French track is flagged: \(subs)")
         XCTAssertTrue(subs.filter { $0.language == "de" && !$0.isForced }.count >= 1)
+    }
+
+    /// Without them: the same languages, each track once, and none is called forced that nobody can know to be.
+    func testNativeTracksWithoutTheFilesFacts() async throws {
+        let probe = Probe()
+        let engine = try await loadedEngine(probe, withInfo: false)
+        defer { engine.shutdown() }
+        XCTAssertEqual(engine.audioTracks.map(\.language), ["en", "de"])
+        let subs = engine.subtitleTracks
+        XCTAssertEqual(subs.compactMap(\.language).sorted(), ["de", "en", "fr"], "\(subs)")
+        XCTAssertTrue(subs.allSatisfy { !$0.isForced && !$0.title.contains("Forced") }, "\(subs)")
     }
 
     func testPreferredAudioLanguageMatchesNativeLocale() async throws {

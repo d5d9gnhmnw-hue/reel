@@ -306,7 +306,7 @@ struct SettingsView: View {
             } header: {
                 Text("Subtitle Files").hdrControl(words: true)
             } footer: {
-                Text("Generate, Translate and Sync are in the Subtitles menu. Text and bitmap subtitles work in the extended engine; AVFoundation draws its own in the native engine.")
+                Text("Generate, Translate and Sync are in the Subtitles menu. The style applies to text subtitles in both engines. The system may draw them in its own style instead: for films from a server, for some cut MP4 files, in Picture in Picture and on an Apple TV.")
                     .foregroundStyle(.hdrSecondary)
             }
             Section {

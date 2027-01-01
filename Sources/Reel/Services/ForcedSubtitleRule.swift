@@ -1,4 +1,5 @@
 import Foundation
+import MediaAccessibility
 
 /// The forced-subtitle rule: when the sound of a video is in the viewer's language and the file has a forced subtitle track in that language
 /// (the one that only translates foreign speech and on-screen signs), that track is shown without asking. A track counts as forced when the
@@ -33,6 +34,9 @@ enum ForcedSubtitleRule {
     }
 
     static var systemLanguage: String? { Locale.current.language.languageCode?.identifier }
+
+    /// System Settings ▸ Accessibility ▸ Captions asks for captions at all times. (A test puts its own answer here: the Mac's setting is not to be changed.)
+    @MainActor static var captionsAlwaysOn: () -> Bool = { MACaptionAppearanceGetDisplayType(.user) == .alwaysOn }
 
     /// The forced track to show, nil when the rule does not apply (switch off, sound not in the viewer's language or of unknown language,
     /// no forced track in that language).

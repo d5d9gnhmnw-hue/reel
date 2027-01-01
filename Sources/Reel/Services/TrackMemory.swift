@@ -113,7 +113,8 @@ enum TrackMatching {
         if let id = choice.id, let c = candidates.first(where: { $0.id == id && (sameTitle($0) || sameLanguage($0)) }) { return c }
         if let c = candidates.first(where: { sameTitle($0) && (language == nil || sameLanguage($0)) }) { return c }
         let sameLang = candidates.filter(sameLanguage)
-        if sameLang.count == 1 { return sameLang[0] }
+        // (Never the whole text for its forced lines: up to 2.0.8 an MP4 offered an empty "English Forced" beside every "English".)
+        if sameLang.count == 1, choice.title?.localizedCaseInsensitiveContains("forced") != true || ForcedSubtitleRule.looksForced(sameLang[0]) { return sameLang[0] }
         return nil
     }
 

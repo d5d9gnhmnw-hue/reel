@@ -29,6 +29,9 @@ struct SeriesSubtitleChoice: Codable, Equatable {
     var sourceKind: String? = nil
     /// The captions the Mac makes itself were chosen; they are carried only then, and only to a file without a real track.
     var isMachineMade: Bool? = nil
+    /// The track's name, or what a subtitle file's name has after the film's ("pt-br"): it decides between two of the same language and kind
+    /// ("Signs & Songs" and "Dialogue", the Spanish of Spain and of Latin America).
+    var title: String? = nil
 
     static let off = SeriesSubtitleChoice(kind: .off, language: nil, isForced: false, isHearingImpaired: false)
 }
@@ -90,7 +93,7 @@ enum SeriesMatching {
     static func subtitleChoice(from track: TrackCandidate) -> SeriesSubtitleChoice {
         SeriesSubtitleChoice(kind: .track, language: language(of: track),
                              isForced: track.isForced, isHearingImpaired: track.isHearingImpaired || track.title.localizedCaseInsensitiveContains("SDH"),
-                             isMachineMade: track.isMachineMade ? true : nil)
+                             isMachineMade: track.isMachineMade ? true : nil, title: track.title.isEmpty ? nil : track.title)
     }
 
     // MARK: Finding the equivalent
@@ -146,7 +149,9 @@ enum SeriesMatching {
             if !real.isEmpty || previous.isMachineMade != true { sameKind = real }
             guard !sameKind.isEmpty else { return .none }
             func sdh(_ c: TrackCandidate) -> Bool { c.isHearingImpaired || c.title.localizedCaseInsensitiveContains("SDH") }
-            return .select(sameKind.first { sdh($0) == previous.isHearingImpaired } ?? sameKind[0])
+            let sameHearing = sameKind.filter { sdh($0) == previous.isHearingImpaired }
+            if let title = previous.title, let same = sameHearing.first(where: { $0.title.caseInsensitiveCompare(title) == .orderedSame }) { return .select(same) }
+            return .select(sameHearing.first ?? sameKind[0])
         }
     }
 

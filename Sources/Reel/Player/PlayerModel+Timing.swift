@@ -40,7 +40,7 @@ extension PlayerModel {
     /// subtitle files and everything in the extended engine are drawn by Reel and shift exactly.
     var subtitleDelayUnavailableReason: String? {
         guard hasMedia else { return "Open a video first" }
-        if engineKind == .native, activeExternalSubtitleID == nil, selectedEmbeddedSubtitleID != nil {
+        if engineKind == .native, activeExternalSubtitleID == nil, selectedEmbeddedSubtitleID != nil, engine?.embeddedSubtitles == nil {
             return "Built-in subtitles are drawn by AVFoundation here; load the file instead"
         }
         return nil

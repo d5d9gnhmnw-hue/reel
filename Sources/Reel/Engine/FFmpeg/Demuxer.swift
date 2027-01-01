@@ -77,7 +77,8 @@ final class Demuxer {
     /// can be written without it: such a file is opened once more with a longer look (the limits are FFmpeg's `probesize` and `analyzeduration`).
     static func forConverting(_ url: URL, interrupt: IOInterruptToken?) throws -> Demuxer {
         let demuxer = try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: false)
-        guard url.isFileURL, demuxer.info.container == "mpegts", demuxer.info.videoStreams.contains(where: { $0.width == 0 && !$0.isAttachedPicture }) else { return demuxer }
+        guard url.isFileURL, demuxer.info.container == "mpegts",
+              demuxer.info.videoStreams.contains(where: { $0.width == 0 && !$0.isAttachedPicture }) || demuxer.info.audioStreams.contains(where: { $0.sampleRate == 0 }) else { return demuxer }
         return try Demuxer(url: url, interrupt: interrupt, sharesNetworkSession: false, looksLonger: true)
     }
 

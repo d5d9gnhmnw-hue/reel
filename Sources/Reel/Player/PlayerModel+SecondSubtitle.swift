@@ -273,7 +273,9 @@ extension PlayerModel {
                 return true
             }
             if externalSubtitles.contains(where: { $0.id == id }) { applySecondSubtitle("ext:" + id, announce: false); return true }
-            guard let fileURL = URL(string: id), fileURL.isFileURL, !second.requestedFiles.contains(id) else { return true }
+            guard let fileURL = URL(string: id), fileURL.isFileURL else { return true }
+            // Asked for and not here yet (a sleeping drive), while the tracks of the film changed once more: it is still to come.
+            guard !second.requestedFiles.contains(id) else { return false }
             second.requestedFiles.insert(id)
             // The track arrives later and `secondSubtitleSourcesChanged` is called again. A drive that owes its answer is not read from until it gives it.
             let look = subtitleFileAnswer(fileURL)

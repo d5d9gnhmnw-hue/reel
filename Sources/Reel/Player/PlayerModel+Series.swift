@@ -86,7 +86,8 @@ extension PlayerModel {
                 let named = file.flatMap { file in url.map { SubtitleSidecars.nameInfo(of: file.url, video: $0) } }
                 // One of several languages of a VobSub index says which in its stream, not in its name.
                 let inside = file.flatMap { $0.url.pathExtension.lowercased() == "idx" ? sidecarLanguages[$0.id] : nil }
-                choice = SeriesSubtitleChoice(kind: .external, language: inside ?? named?.language, isForced: named?.forced ?? false, isHearingImpaired: named?.hearingImpaired ?? false)
+                choice = SeriesSubtitleChoice(kind: .external, language: inside ?? named?.language, isForced: named?.forced ?? false, isHearingImpaired: named?.hearingImpaired ?? false,
+                                              title: file.flatMap { file in url.flatMap { SubtitleSidecars.tag(of: file.url, video: $0) } })
             } else if let id, let track = seriesCandidates(audio: false).first(where: { $0.id == id }) {
                 choice = SeriesMatching.subtitleChoice(from: track)
             } else if id == nil {

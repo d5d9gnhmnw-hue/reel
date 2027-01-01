@@ -392,8 +392,11 @@ enum SubtitleFile {
 
     /// Every text cue of one subtitle stream of a video, read on a demuxer of its own (the playing session is not touched). Bitmap streams give
     /// nothing. `interrupt` stops a slow read.
-    static func loadEmbedded(of url: URL, streamIndex: Int, interrupt: IOInterruptToken? = nil, isSecondLook: Bool = false) throws -> [SubtitleCue] {
+    static func loadEmbedded(of url: URL, streamIndex: Int, interrupt: IOInterruptToken? = nil, isSecondLook: Bool = false,
+                             onlyFromZero: Bool = false) throws -> [SubtitleCue] {
         let demuxer = try Demuxer(url: url, interrupt: interrupt)
+        // (For the system player's clock: it does not begin at the first picture of a film that begins later, as Reel's does.)
+        if onlyFromZero, abs(demuxer.startOffsetSeconds) > 0.01 { return [] }
         demuxer.joinTimeline(readingThrough: true)
         guard let stream = demuxer.info.subtitleStreams.first(where: { $0.index == streamIndex }) else {
             throw FFmpegError(-1, "\(url.lastPathComponent) has no subtitle track \(streamIndex)")

@@ -164,6 +164,14 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate, AV
         return made
     }
 
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { (attachedEngine as? NativeEngine)?.pictureInPictureChanged(true) }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+        MainActor.assumeIsolated { (attachedEngine as? NativeEngine)?.pictureInPictureChanged(false) }
+    }
+
     /// The small window's return button: a minimized player window comes back, or the sound would go on with no picture anywhere.
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
         MainActor.assumeIsolated {
@@ -176,6 +184,7 @@ final class PictureInPicture: NSObject, AVPictureInPictureControllerDelegate, AV
     nonisolated func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: any Error) {
         MainActor.assumeIsolated {
             askedAt = nil
+            (attachedEngine as? NativeEngine)?.pictureInPictureChanged(false)
             LogStore.shared.record(.warning, "Picture in Picture", "Could not start: " + error.localizedDescription)
             model?.flash(symbol: "pip.exit", text: "Picture in Picture could not start")
         }

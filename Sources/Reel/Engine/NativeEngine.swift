@@ -14,9 +14,10 @@ final class NativeEngine: NSObject, PlaybackEngine {
     let playerLayer = AVPlayerLayer()
     var layer: CALayer { playerLayer }
     let info: MediaInfo?
-    let embeddedSubtitles: SubtitleTrack? = nil
+    var embeddedSubtitles: SubtitleTrack? { lines.drawn }
+    let lines = NativeLines()
 
-    private let url: URL
+    let url: URL
     let asset: AVURLAsset
     private(set) var item: AVPlayerItem?
     private var timeObserver: Any?
@@ -24,6 +25,9 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private var notificationTokens: [NSObjectProtocol] = []
     private var audibleGroup: AVMediaSelectionGroup?
     private var legibleGroup: AVMediaSelectionGroup?
+    /// The positions in it of "Forced" options that are the forced lines of a track that is offered itself too, and those of them that show nothing
+    /// (`forcedOptions`): these are never offered and never chosen.
+    private var twinOptions = Set<Int>(), emptyOptions = Set<Int>()
     /// Subtitles ▸ Off was asked for: if AVPlayer turns a track on by itself afterwards, it is switched off again.
     private var subtitlesPinnedOff = false, soundPinnedOff = false
     private var desiredRate: Float = 1
@@ -252,6 +256,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
         let item = AVPlayerItem(asset: asset)
         Self.allowSpatialization(on: item)
         self.item = item
+        silenceSystemLines()
         updatePitchAlgorithm()   // by the speed already set: a song opened at 1.25× gets the music algorithm
         refreshAudioMix()
         if url.isFileURL {
@@ -317,6 +322,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
                 if player.timeControlStatus == .playing, !player.automaticallyWaitsToMinimizeStalling { player.automaticallyWaitsToMinimizeStalling = true }
             }
         })
+        observers.append(player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] _, _ in Task { @MainActor in self?.refreshLines() } })
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: info?.isAudioOnly == true ? MusicClock.audioOnlyRate : 30), queue: .main) { [weak self] time in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -366,12 +372,15 @@ final class NativeEngine: NSObject, PlaybackEngine {
             try await Self.assetHoldForTests?()
             let (duration, audible, legible) = try await (asset.load(.duration), asset.loadMediaSelectionGroup(for: .audible), asset.loadMediaSelectionGroup(for: .legible))
             loadedDuration = duration.isNumeric ? duration.seconds : 0
+            let forced = await Self.forcedOptions(in: legible, of: asset)
             // Before "ready", which is when the tracks are chosen.
+            (twinOptions, emptyOptions) = forced
             audibleGroup = audible
             legibleGroup = legible
             tracksAreKnown = true
             // The film can be ready, and its sound switched off, before the lists are here.
             takesBackWhatIsOff()
+            refreshLines()
             if let info, let missing = try? await SystemPlayerCheck.ask(asset, choices: audible).missing(from: info, everyLanguage: !alwaysNative) {
                 heardFromAsset(missing)
                 return
@@ -406,6 +415,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     private func mediaSelectionDidChange() {
         if takesBackWhatIsOff() { return }   // posts this notification again, with nothing selected
+        refreshLines()
         delegate?.engineTracksDidChange(self)
     }
 
@@ -454,7 +464,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
     private var waitsForAsset = false
     /// The asset said that something of the file would be missing here; the extended engine takes it.
     private var isRefused = false
-    private var isClosed = false
+    private(set) var isClosed = false
 
     private func becomeReady() {
         waitsForAsset = false
@@ -615,10 +625,16 @@ final class NativeEngine: NSObject, PlaybackEngine {
         subtitlesPinnedOff = id == nil
         select(id, in: legibleGroup, prefix: "l")
     }
+    /// Nothing is on, and that is to stay so: what the system player still chooses by itself is taken back. Nobody is told, for nothing has changed.
+    func keepSubtitlesOff() {
+        subtitlesPinnedOff = true
+        takesBackWhatIsOff()
+    }
 
     func shutdown() {
         EngineCensus.watch?(self, true)
         isClosed = true
+        refreshLines()
         frameMeter.detach()
         driveWatch?.stop()
         driveWatch = nil
@@ -635,19 +651,78 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     private func options(in group: AVMediaSelectionGroup?, prefix: String) -> [TrackOption] {
         guard let group else { return [] }
-        return group.options.enumerated().map { index, option in
+        let isText = prefix == "l"
+        let known = streams(of: group, isText: isText), named = titlesInFile(known)
+        // (The file can say it in a way the system player does not read.)
+        let forced = isText ? Set(known.filter(\.stream.isForced).map(\.index)) : []
+        return group.options.enumerated().filter { !isText || !emptyOptions.contains($0.offset) }.map { index, option in
             var name = option.displayName
             if name.isEmpty || name.localizedCaseInsensitiveContains("unknown language") {
                 // A closed-caption track the system lists without a language (a QuickTime caption track) is still named for what it is.
                 name = prefix == "a" ? "Audio track \(index + 1)" : (option.mediaType == .closedCaption ? "Closed Captions" : "Subtitle track \(index + 1)")
             }
             var parts: [String] = [name]
+            if let title = named[index] {
+                // (The name in the file says "Forced" and the system's does too: once is enough.)
+                if title.localizedCaseInsensitiveContains("forced") { parts[0] = name.replacingOccurrences(of: " Forced", with: "") }
+                parts.insert(title, at: 0)
+            }
             if option.hasMediaCharacteristic(.describesMusicAndSoundForAccessibility) || option.hasMediaCharacteristic(.transcribesSpokenDialogForAccessibility) { parts.append("SDH") }
+            let isForced = isText && (forced.contains(index) || option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+            if isForced, !parts.contains(where: { $0.localizedCaseInsensitiveContains("forced") }) { parts.append("Forced") }
             return TrackOption(id: "\(prefix):\(index)", title: parts.joined(separator: " · "),
                                language: Self.language(of: option),
-                               isForced: prefix == "l" && option.hasMediaCharacteristic(.containsOnlyForcedSubtitles),
+                               isForced: isForced,
                                isMachineMade: prefix == "l" && option.hasMediaCharacteristic(.machineGenerated))
         }
+    }
+
+    /// The options of a group with the streams of the file they are. Only when the two lists are the same tracks: as many, in the same languages.
+    private func streams(of group: AVMediaSelectionGroup, isText: Bool) -> [(index: Int, option: AVMediaSelectionOption, stream: StreamInfo)] {
+        let shown = group.options.enumerated().filter { !isText || (!twinOptions.contains($0.offset) && !$0.element.hasMediaCharacteristic(.machineGenerated)) }
+        guard let streams = isText ? info?.subtitleStreams : info?.audioStreams, streams.count == shown.count,
+              zip(shown, streams).allSatisfy({ Self.language(of: $0.element) == LanguageCodes.normalize($1.language) }) else { return [] }
+        return zip(shown, streams).map { ($0.offset, $0.element, $1) }
+    }
+
+    /// What the file calls the tracks that the system player gives one and the same name ("English" and "English" for the film's sound and its commentary),
+    /// by their positions in the group.
+    private func titlesInFile(_ known: [(index: Int, option: AVMediaSelectionOption, stream: StreamInfo)]) -> [Int: String] {
+        let names = Dictionary(grouping: known, by: \.option.displayName)
+        return Dictionary(uniqueKeysWithValues: known.compactMap { index, option, stream in
+            guard names[option.displayName, default: []].count > 1, let title = stream.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
+                  title.caseInsensitiveCompare(option.displayName) != .orderedSame else { return nil }
+            return (index, title)
+        })
+    }
+
+    /// The stream of the file that a text option shows whole; nil for one that Reel cannot read (a picture track, one that is not in the file) or should
+    /// not (a film from a server, where the read would compete with the film).
+    func textStream(of id: String) -> Int? {
+        guard url.isFileURL, let group = legibleGroup, let known = streams(of: group, isText: true).first(where: { "l:\($0.index)" == id }), !known.stream.isBitmapSubtitle,
+              known.option.mediaType == .subtitle || known.option.mediaType == .text else { return nil }
+        return known.stream.index
+    }
+
+    /// AVFoundation offers every text track of an MP4 twice: the track, and a "Forced" one with those of its lines that are marked as forced. Of an ordinary
+    /// track no line is, and that one shows nothing; it must not pass for the forced subtitles of the film (ForcedSubtitleRule). The track's own flags say
+    /// whether it has such lines. A track of forced lines alone is offered once, as "Forced".
+    static func forcedOptions(in group: AVMediaSelectionGroup?, of asset: AVAsset) async -> (twins: Set<Int>, empty: Set<Int>) {
+        guard let options = group?.options else { return ([], []) }
+        func track(_ option: AVMediaSelectionOption) -> Int? { (option.propertyList() as? [String: Any])?["MediaSelectionOptionsPersistentID"] as? Int }
+        var twins = Set<Int>(), empty = Set<Int>()
+        for (index, option) in options.enumerated() where option.hasMediaCharacteristic(.containsOnlyForcedSubtitles) {
+            guard let id = track(option), options.contains(where: { !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles) && track($0) == id }) else { continue }
+            twins.insert(index)
+            guard let own = try? await asset.loadTrack(withTrackID: CMPersistentTrackID(id)), let descriptions = try? await own.load(.formatDescriptions),
+                  !descriptions.isEmpty, descriptions.allSatisfy({ description in
+                      guard CMFormatDescriptionGetMediaSubType(description) == kCMTextFormatType_3GText else { return false }
+                      let flags = CMFormatDescriptionGetExtension(description, extensionKey: kCMTextFormatDescriptionExtension_DisplayFlags) as? NSNumber
+                      return UInt32(truncating: flags ?? 0) & UInt32(kCMTextDisplayFlag_forcedSubtitlesPresent) == 0
+                  }) else { continue }
+            empty.insert(index)
+        }
+        return (twins, empty)
     }
 
     /// The real language of an option from its locale tags, not from its display name.
@@ -657,7 +732,7 @@ final class NativeEngine: NSObject, PlaybackEngine {
 
     private func selectedID(in group: AVMediaSelectionGroup?, prefix: String) -> String? {
         guard let group, let item, let selected = item.currentMediaSelection.selectedMediaOption(in: group),
-              let index = group.options.firstIndex(of: selected) else { return nil }
+              let index = group.options.firstIndex(of: selected), prefix != "l" || !emptyOptions.contains(index) else { return nil }
         return "\(prefix):\(index)"
     }
 
@@ -665,10 +740,12 @@ final class NativeEngine: NSObject, PlaybackEngine {
         guard let group, let item else { return }
         guard let id, id.hasPrefix("\(prefix):"), let index = Int(id.dropFirst(2)), group.options.indices.contains(index) else {
             if group.allowsEmptySelection { item.select(nil, in: group) }
+            refreshLines()
             delegate?.engineTracksDidChange(self)
             return
         }
         item.select(group.options[index], in: group)
+        refreshLines()
         delegate?.engineTracksDidChange(self)
     }
 }

@@ -1462,6 +1462,10 @@ final class PlayerModel: PlaybackEngineDelegate {
                     if TrackMatching.isPick(selectedEmbeddedSubtitleID, by: decide) { pinShownTrack(audio: false) }
                     let wantsOff = (carriedSubtitleChoice ?? rememberedForFile?.subtitle).map { $0.kind == .off } ?? (preferredSubtitle == "off")
                     if wantsOff, selectedEmbeddedSubtitleID == nil { engine?.selectSubtitleTrack(nil) }
+                    // (A remembered choice that is not to be had here any more has chosen nothing. With nothing on yet, the system player could still put one on.)
+                    if source == nil, forcedPick == nil, !TrackMatching.isPick(selectedEmbeddedSubtitleID, by: decide), needsNoTrack {
+                        if selectedEmbeddedSubtitleID == nil { (engine as? NativeEngine)?.keepSubtitlesOff() } else if showsNeedlessTrack { setSubtitleTrack(nil, announce: false); refreshTracks() }
+                    }
                 case .select(let id):
                     subtitleChosenByPreference = carriedSubtitleChoice == nil && rememberedForFile?.subtitle == nil
                     if source == nil || forcedPick != nil { noteSubtitleWhy(id, forced: forcedPick) } else { subtitleWhy = SubtitleWhy(trackID: id, text: Self.sourceSubtitleWhy) }

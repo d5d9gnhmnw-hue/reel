@@ -201,7 +201,8 @@ enum MediaProbe {
         info.startTime = s.pointee.start_time == REEL_AV_NOPTS_VALUE ? nil : FFmpeg.seconds(s.pointee.start_time, s.pointee.time_base)
         if let profile = avcodec_profile_name(par.codec_id, par.profile) { info.profile = String(cString: profile) }
         info.language = FFmpeg.dictionaryValue(s.pointee.metadata, "language").flatMap { $0 == "und" ? nil : $0 }
-        info.title = FFmpeg.dictionaryValue(s.pointee.metadata, "title")
+        // (An MP4 keeps the name of a track, as HandBrake and Subler write it, in a box called "name".)
+        info.title = FFmpeg.dictionaryValue(s.pointee.metadata, "title") ?? FFmpeg.dictionaryValue(s.pointee.metadata, "name")
         let disposition = s.pointee.disposition
         info.isDefault = disposition & AV_DISPOSITION_DEFAULT != 0
         info.isForced = disposition & AV_DISPOSITION_FORCED != 0

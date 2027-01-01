@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+## 2.0.9 — 2026-12-31
+
+- Changed: Text subtitles inside an MP4 are now drawn by Reel: they stay above the control bar and follow your size, color, place and delay settings.
+- Fixed: Reel no longer chooses an empty "Forced" subtitle track in an MP4, so your preferred language or a subtitle file beside the film shows up again.
+- Fixed: Picture subtitles (Blu-ray and similar) keep their shape over wide and 4:3 films, also when burned into a converted file, and stay above the control bar.
+- Fixed: The next episode takes the same one of two subtitle tracks or files in one language, for example Dialogue and not Signs & Songs.
+- Fixed: A subtitle line of an MP4 no longer stays stuck on the picture when subtitles are off.
+- Fixed: When a subtitle file or track you chose is gone, Reel no longer shows another one you did not ask for.
+- Changed: The subtitle menu of an MP4 lists each track once, with a "Forced" entry only when the track really has forced lines.
+- Fixed: Sound and subtitle tracks of the same language in an MP4 are told apart by their names, and Convert keeps these names in an MKV.
+- Changed: The captions macOS makes from the sound no longer come on by themselves. Choose them in the Subtitles menu, or set captions to always on in System Settings.
+- Fixed: Blu-ray TrueHD sound copied into MKV no longer runs slower than the picture.
+- Fixed: Old films with MP3 or MP2 sound are no longer silent in Apple's players when you save them as MP4. The sound is converted to AAC, and the sheet says so.
+- Added: Convert says before you start when Apple's players will not show a film's picture in an MP4 or MOV.
+- Fixed: When a recording has a gap in its AC-3, E-AC-3, AAC, MP3 or MP2 sound, the sound after the gap stays with the picture in MP4 and MOV.
+- Changed: When such a gap was filled with silence, the finished conversion says so.
+- Fixed: Subtitle lines that overlap no longer slip later and later in MP4 and MOV, and drawings no longer turn into text.
+- Fixed: A recording that lists a sound track with no sound on it can be converted.
+- Fixed: Cover art stays cover art when you save an MKV.
+- Fixed: Audio Only (Opus) no longer reports a failed check for a good file.
+- Fixed: A copied clip no longer begins with a moment without picture.
+- Fixed: For Dolby Vision films, Convert names the picture that really remains, and warns before a profile 5 film would get wrong colors in a MOV.
+
 ## 2.0.8 — 2026-12-31
 
 - Fixed: Live TV and radio play on after the server pauses for a few seconds. Before, the picture or the sound could stay gone.

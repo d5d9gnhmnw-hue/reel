@@ -15,6 +15,21 @@ extension PlayerModel {
                                        candidates: seriesCandidates(audio: false))
     }
 
+    /// The system player has put on a full text track of an MP4 by itself (ffmpeg marks the first one as switched on, wanted or not) over sound in the viewer's
+    /// own language: nobody asked for it, and nothing in Settings does.
+    var showsNeedlessTrack: Bool {
+        guard needsNoTrack, let id = selectedEmbeddedSubtitleID, let shown = seriesCandidates(audio: false).first(where: { $0.id == id }) else { return false }
+        return !ForcedSubtitleRule.looksForced(shown)
+    }
+
+    /// The system player's film has sound in the viewer's own language, and nothing asks for subtitles: not Settings, and not the Mac's own setting for captions
+    /// ("always on"), under which what the system player puts on is wanted.
+    var needsNoTrack: Bool {
+        guard engineKind == .native, preferences.forcedSubtitleRule, preferences.preferredSubtitleLanguage.isEmpty, !ForcedSubtitleRule.captionsAlwaysOn(),
+              let sound = TrackMatching.normalizeLanguage(seriesCandidates(audio: true).first(where: { $0.id == selectedAudioTrackID })?.language) else { return false }
+        return sound == ForcedSubtitleRule.targetLanguage(preferredSubtitle: "", preferredAudio: preferences.preferredAudioLanguage, system: ForcedSubtitleRule.systemLanguage)
+    }
+
     /// Records why `id` was chosen without a pick from the viewer.
     func noteSubtitleWhy(_ id: String, forced: ForcedSubtitleRule.Pick?) {
         if let forced, forced.trackID == id { subtitleWhy = SubtitleWhy(trackID: id, text: forced.why); return }

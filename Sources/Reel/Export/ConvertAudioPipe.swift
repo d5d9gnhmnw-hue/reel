@@ -141,6 +141,7 @@ final class AudioPipe: ConvertPipe {
             break
         }
         try receive()
+        if packet == nil, let waiting = doubted { doubted = nil; try mix(waiting.pointer, silence: holes.settle(next: nil)) }
         if packet == nil, let graphSource {
             _ = av_buffersrc_add_frame_flags(graphSource, nil, 0)
             try drainGraph()
@@ -178,7 +179,57 @@ final class AudioPipe: ConvertPipe {
             refusedInARow = 0
             decodedAny = true
             defer { frame.unref() }
-            let signature = "\(frame.pointer.pointee.format) \(frame.pointer.pointee.sample_rate) \(frame.pointer.pointee.ch_layout.nb_channels)"
+            // Sound that never came (a broadcast with faults) leaves a hole in the times. Players count sound by its samples: without silence in the hole
+            // everything after it would come early, to the end.
+            let f = frame.pointer
+            let time = owner.soundHasTimes && f.pointee.pts != REEL_AV_NOPTS_VALUE ? FFmpeg.seconds(f.pointee.pts, source.pointee.time_base) : nil
+            if let waiting = doubted {
+                doubted = nil
+                try mix(waiting.pointer, silence: holes.settle(next: time, picture: owner.pictureReadTo))
+            }
+            let place = holes.place(time: time, length: Double(f.pointee.nb_samples) / Double(max(1, f.pointee.sample_rate)))
+            if place.hold, let copy = Frame() { av_frame_ref(copy.pointer, f); doubted = copy; continue }
+            try mix(f, silence: place.silence)
+        }
+    }
+
+    private var holes = SoundHoles()
+    /// A piece whose time is far from where it was expected: the next one tells whether it is right.
+    private var doubted: Frame?
+
+    /// Where the last piece ended, in the source's times.
+    private var soundEnd: Double?
+
+    private func mix(_ frame: UnsafeMutablePointer<AVFrame>, silence: Double) throws {
+        let base = source.pointee.time_base
+        if frame.pointee.pts == REEL_AV_NOPTS_VALUE {
+            // (Of the pieces of one packet only the first has a time: Monkey's Audio, WMA Pro.)
+            soundEnd = soundEnd.map { $0 + Double(frame.pointee.nb_samples) / Double(max(1, frame.pointee.sample_rate)) }
+        } else if owner.soundHasTimes, frame.pointee.sample_rate > 0, let time = FFmpeg.seconds(frame.pointee.pts, base) {
+            // A wrong time (nothing was missing, and the clock did not start over): the piece follows the one before it, or all sound after it would be late.
+            let due = (soundEnd ?? time) + silence, wrong = abs(time - due) >= SoundHoles.jump && abs(time - due) <= SoundHoles.longest
+            if wrong { frame.pointee.pts = av_rescale_q(Int64((due * 1_000_000).rounded()), AVRational(num: 1, den: 1_000_000), base) }
+            soundEnd = (wrong ? due : time) + Double(frame.pointee.nb_samples) / Double(frame.pointee.sample_rate)
+        }
+        var left = Int64((silence * Double(frame.pointee.sample_rate)).rounded())
+        while left > 0, let quiet = Frame() {
+            let q = quiet.pointer, count = min(left, 8192)
+            q.pointee.format = frame.pointee.format
+            q.pointee.sample_rate = frame.pointee.sample_rate
+            av_channel_layout_copy(&q.pointee.ch_layout, &frame.pointee.ch_layout)
+            q.pointee.nb_samples = Int32(count)
+            try FFmpeg.check(av_frame_get_buffer(q, 0), "Out of memory")
+            av_samples_set_silence(q.pointee.extended_data, 0, Int32(count), q.pointee.ch_layout.nb_channels, AVSampleFormat(rawValue: q.pointee.format))
+            q.pointee.pts = frame.pointee.pts - av_rescale_q(left, AVRational(num: 1, den: frame.pointee.sample_rate), source.pointee.time_base)
+            try mix(q)
+            left -= count
+        }
+        try mix(frame)
+    }
+
+    private func mix(_ frame: UnsafeMutablePointer<AVFrame>) throws {
+        do {
+            let signature = "\(frame.pointee.format) \(frame.pointee.sample_rate) \(frame.pointee.ch_layout.nb_channels)"
             if graph == nil || signature != graphSignature {
                 if graph != nil, let graphSource {
                     _ = av_buffersrc_add_frame_flags(graphSource, nil, 0)
@@ -187,11 +238,11 @@ final class AudioPipe: ConvertPipe {
                     avfilter_graph_free(&g)
                     graph = nil
                 }
-                try buildGraph(sample: frame.pointer)
+                try buildGraph(sample: frame)
                 graphSignature = signature
             }
-            let added = av_buffersrc_add_frame_flags(graphSource, frame.pointer, 0)
-            if added == REEL_AVERROR_EOF { continue }   // the cut's end was passed
+            let added = av_buffersrc_add_frame_flags(graphSource, frame, 0)
+            if added == REEL_AVERROR_EOF { return }   // the cut's end was passed
             try FFmpeg.check(added, "Could not mix the sound")
             try drainGraph()
         }
@@ -367,10 +418,61 @@ final class SubtitlePipe: ConvertPipe {
         if let cutEnd = owner.cutEndSeconds, start >= cutEnd { return }
         if let cutEnd = owner.cutEndSeconds { end = min(end, cutEnd) }
         start = max(start, owner.cutStart)
+        if String(cString: encoder.pointee.codec.pointee.name) == "mov_text" {
+            let texts = (0..<Int(sub.num_rects)).compactMap { sub.rects[$0]?.pointee.ass.map { String(cString: $0) } }.filter(Self.hasWords)
+            guard !texts.isEmpty else { return }
+            try flush(until: start)
+            lines.append((start, end, texts.map { Line(ass: $0, words: Self.words($0)) }))
+            return
+        }
+        try write(&sub, start: start, end: end)
+    }
+
+    /// Lines still waiting for the ones that show at the same time. An MP4 holds one after the other: two that overlap would push each other along.
+    private struct Line { let ass: String, words: String }
+    private var lines: [(start: Double, end: Double, texts: [Line])] = []
+
+    /// What a line says, without what it says about its looks.
+    private static func words(_ ass: String) -> String {
+        String(ass.split(separator: ",", maxSplits: 8, omittingEmptySubsequences: false).last ?? "").replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
+    }
+
+    /// Drawings are written as text too ("m 0 0 l 100 0").
+    private static func hasWords(_ ass: String) -> Bool { ass.range(of: #"\\p[1-9]"#, options: .regularExpression) == nil }
+
+    /// Writes what stands on screen before `time`, a new line of text whenever one comes or goes.
+    private func flush(until time: Double) throws {
+        while let start = lines.map(\.start).min(), start < time {
+            let next = min(time, lines.map(\.end).min() ?? time, lines.map(\.start).filter { $0 > start }.min() ?? time)
+            // (A drawn sign is often several lines of the same words over each other: they are one here.)
+            var said = Set<String>()
+            let shown = lines.filter { $0.start <= start }.flatMap(\.texts).filter { said.insert($0.words).inserted }.map(\.ass)
+            try write(shown, start: start, end: next)
+            lines = lines.compactMap { $0.end <= next ? nil : (max($0.start, next), $0.end, $0.texts) }
+        }
+    }
+
+    /// Lines that show together, one under the other, each with its own look (which would run on into the next one in one long line).
+    private func write(_ texts: [String], start: Double, end: Double) throws {
+        let chars = texts.enumerated().map { strdup($1 + ($0 < texts.count - 1 ? "\\N" : "")) }
+        defer { chars.forEach { free($0) } }
+        var rects = chars.map { text in var rect = AVSubtitleRect(); rect.type = SUBTITLE_ASS; rect.ass = text; return rect }
+        try rects.withUnsafeMutableBufferPointer { all in
+            var list = all.indices.map { UnsafeMutablePointer<AVSubtitleRect>?.some(all.baseAddress! + $0) }
+            try list.withUnsafeMutableBufferPointer {
+                var sub = AVSubtitle()
+                sub.num_rects = UInt32(all.count)
+                sub.rects = $0.baseAddress
+                try write(&sub, start: start, end: end)
+            }
+        }
+    }
+
+    private func write(_ sub: UnsafePointer<AVSubtitle>, start: Double, end: Double) throws {
         let size = 32 * 1024
         guard let buffer = av_malloc(size) else { return }
         defer { av_free(buffer) }
-        let n = avcodec_encode_subtitle(encoder, buffer.assumingMemoryBound(to: UInt8.self), Int32(size), &sub)
+        let n = avcodec_encode_subtitle(encoder, buffer.assumingMemoryBound(to: UInt8.self), Int32(size), sub)
         if n <= 0 { return }
         guard let out = Packet() else { return }
         try FFmpeg.check(av_new_packet(out.pointer, n), "Out of memory")
@@ -382,5 +484,5 @@ final class SubtitlePipe: ConvertPipe {
         try owner.emit(out.pointer, base: AVRational(num: 1, den: 1000), track: track)
     }
 
-    func finish() throws {}
+    func finish() throws { try flush(until: .infinity) }
 }

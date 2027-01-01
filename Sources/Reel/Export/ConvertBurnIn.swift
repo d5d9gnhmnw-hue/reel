@@ -65,12 +65,11 @@ final class SubtitleBurner: BurnInSource {
                                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.clear(CGRect(x: 0, y: 0, width: width, height: height))
         for cue in cues where cue.isBitmap {
-            let canvas = cue.canvasSize ?? size
-            let kx = size.width / max(canvas.width, 1), ky = size.height / max(canvas.height, 1)
-            for bitmap in cue.bitmaps {
+            // As the player shows them (a page keeps its shape over a film whose black bars were cut off).
+            let frames = PictureSubtitleLayout.frames(cue.bitmaps.map(\.rect), canvas: cue.canvasSize ?? size, picture: CGRect(origin: .zero, size: size), view: size, staysInView: false)
+            for (bitmap, frame) in zip(cue.bitmaps, frames) {
                 // Picture subtitle positions are from the top left; the context draws from the bottom left.
-                let r = CGRect(x: bitmap.rect.minX * kx, y: size.height - (bitmap.rect.maxY * ky), width: bitmap.rect.width * kx, height: bitmap.rect.height * ky)
-                context.draw(bitmap.image, in: r)
+                context.draw(bitmap.image, in: CGRect(x: frame.minX, y: size.height - frame.maxY, width: frame.width, height: frame.height))
             }
         }
         let text = cues.filter { !$0.isBitmap }.compactMap(\.text).joined(separator: "\n")

@@ -151,7 +151,7 @@ enum ConvertVerify {
         // Audio codec as planned.
         for planned in kept where planned.kind == .audio {
             if case .encodeAudio(let a) = planned.action {
-                let want = a.encoder == "aac_at" ? "aac" : a.encoder == "libmp3lame" ? "mp3" : a.encoder.hasPrefix("pcm") ? a.encoder : a.encoder
+                let want = ["aac_at": "aac", "libmp3lame": "mp3", "libopus": "opus"][a.encoder] ?? a.encoder
                 let found = out.audioStreams.map(\.codecName)
                 checks.append(Check(name: "Sound codec", passed: found.contains(want), detail: "expected \(want), found \(found.joined(separator: ", "))"))
             }

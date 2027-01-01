@@ -111,11 +111,12 @@ enum ConvertCLI {
             print(String(format: "result: wall=%.2fs media=%.2fs speed=%.1fx cpu=%.0f%% (of one core) size=%@", Date().timeIntervalSince(started), result.mediaSeconds, result.speed, cpu, ConvertEstimate.describe(bytes: result.bytes)))
             print("frames: \(result.videoFrames)")
             if result.leftOutPictures { print("note: Damaged pictures were left out.") }
+            if result.rewroteSound { print("note: Some of the sound is missing in the original. There is silence there now, and that track was converted.") }
             if let d = result.hardwareDecode { print("hardware decode: \(d ? "yes" : "no")") }
             if let e = result.hardwareEncode { print("hardware encode: \(e ? "yes" : "no")") }
             if !result.pathDescription.isEmpty { print("path: \(result.pathDescription)") }
             if result.hardwareDecode != nil { print("zero-copy decode to encode: \(result.zeroCopy ? "yes" : "no")") }
-            var checks = ConvertVerify.verify(plan: plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
+            var checks = ConvertVerify.verify(plan: converter.plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
             if let changed = ConvertVerify.sourceChangedCheck(before: stampBefore, source: request.source) { checks.append(changed) }
             if let missing = ConvertVerify.missingPartsCheck(result) { checks.append(missing) }
             let captions = ConvertCaptions.finish(info: info, convertPlan: plan, request: request, output: result.url)

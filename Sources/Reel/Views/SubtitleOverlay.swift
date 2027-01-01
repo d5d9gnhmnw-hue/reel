@@ -28,8 +28,9 @@ struct SubtitleOverlay: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             ForEach(cues.filter(\.isBitmap)) { cue in
-                ForEach(Array(cue.bitmaps.enumerated()), id: \.offset) { _, bitmap in
-                    let frame = place(bitmap.rect, canvas: cue.canvasSize)
+                let frames = place(cue)
+                ForEach(Array(cue.bitmaps.enumerated()), id: \.offset) { index, bitmap in
+                    let frame = frames[index]
                     Image(decorative: bitmap.image, scale: 1)
                         .resizable()
                         .interpolation(.high)
@@ -104,18 +105,56 @@ struct SubtitleOverlay: View {
     }
 
     /// Bitmap rects come in canvas pixels; map them onto the displayed video rect.
-    private func place(_ rect: CGRect, canvas: CGSize?) -> CGRect {
-        let canvas = canvas ?? CGSize(width: max(rect.maxX, 720), height: max(rect.maxY, 480))
-        let picture = pictureRect ?? videoRect
-        let sx = picture.width / canvas.width
-        let sy = picture.height / canvas.height
-        var frame = CGRect(x: picture.minX + rect.minX * sx, y: picture.minY + rect.minY * sy, width: rect.width * sx, height: rect.height * sy)
-        guard pictureRect != nil else { return frame }
-        // The view is the centered picture's visible part's box: keep a subtitle that the crop would cut off inside it.
-        let view = CGSize(width: videoRect.maxX + videoRect.minX, height: videoRect.maxY + videoRect.minY)
-        if frame.width <= view.width { frame.origin.x = min(max(frame.minX, 0), view.width - frame.width) }
-        if frame.height <= view.height { frame.origin.y = min(max(frame.minY, 0), view.height - frame.height) }
-        return frame
+    private func place(_ cue: SubtitleCue) -> [CGRect] {
+        PictureSubtitleLayout.frames(cue.bitmaps.map(\.rect), canvas: cue.canvasSize, picture: pictureRect ?? videoRect,
+                                     view: CGSize(width: videoRect.maxX + videoRect.minX, height: videoRect.maxY + videoRect.minY),
+                                     staysInView: pictureRect != nil, bottomInset: bottomInset)
+    }
+}
+
+/// Where subtitles that are pictures (PGS, VobSub, DVB) go.
+enum PictureSubtitleLayout {
+    /// `rects` (pixels of `canvas`) in a view of `view`, over a film that lies at `picture`.
+    ///
+    /// The page of a Blu-ray is the whole 16:9 picture. When the black bars of the film were cut off afterwards, the page is larger than the film: it
+    /// keeps its shape, lies centered over the film, and what then falls outside the view is moved inside. Every other page (a DVD's has no square pixels)
+    /// fills the picture.
+    static func frames(_ rects: [CGRect], canvas: CGSize?, picture: CGRect, view: CGSize, staysInView: Bool, bottomInset: CGFloat = 0) -> [CGRect] {
+        let union = rects.reduce(CGRect.null) { $0.union($1) }
+        let canvas = canvas ?? CGSize(width: max(union.maxX, 720), height: max(union.maxY, 480))
+        guard canvas.width > 0, canvas.height > 0, picture.width > 0, picture.height > 0 else { return rects }
+        var sx = picture.width / canvas.width, sy = picture.height / canvas.height
+        let isCut = canvas.height >= 720 && abs(canvas.width / canvas.height - 16 / 9) < 0.02 && abs(sx / sy - 1) > 0.01
+        if isCut { sx = max(sx, sy); sy = sx }
+        let page = CGPoint(x: picture.midX - canvas.width * sx / 2, y: picture.midY - canvas.height * sy / 2)
+        var frames = rects.map { CGRect(x: page.x + $0.minX * sx, y: page.y + $0.minY * sy, width: $0.width * sx, height: $0.height * sy) }
+        // A line wider than what is left of the picture gets smaller, not cut off.
+        if isCut, let widest = frames.map(\.width).max(), widest > view.width {
+            let k = view.width / widest
+            frames = frames.map { CGRect(x: $0.midX - $0.width * k / 2, y: $0.midY - $0.height * k / 2, width: $0.width * k, height: $0.height * k) }
+        }
+        if staysInView || isCut {
+            // A subtitle that the crop would cut off is kept inside; the pictures of one cue in the same half keep their places to each other.
+            let margin = isCut ? view.height * 0.02 : 0
+            move(&frames, where: { $0.midY > view.height / 2 }) { min(0, view.height - margin - $0.maxY) }
+            move(&frames, where: { $0.midY <= view.height / 2 }) { max(0, margin - $0.minY) }
+            for i in frames.indices {
+                if frames[i].width <= view.width { frames[i].origin.x = min(max(frames[i].minX, 0), view.width - frames[i].width) }
+                if frames[i].height <= view.height { frames[i].origin.y = min(max(frames[i].minY, 0), view.height - frames[i].height) }
+            }
+        }
+        // The control bar lifts what lies under it, as it lifts text.
+        if bottomInset > 0 {
+            move(&frames, where: { $0.midY > view.height / 2 }) { max(min(0, view.height - bottomInset - $0.maxY), min(0, -$0.minY)) }
+        }
+        return frames
+    }
+
+    private static func move(_ frames: inout [CGRect], where belongs: (CGRect) -> Bool, by distance: (CGRect) -> CGFloat) {
+        let together = frames.indices.filter { belongs(frames[$0]) }
+        guard !together.isEmpty else { return }
+        let dy = distance(together.reduce(CGRect.null) { $0.union(frames[$1]) })
+        for i in together { frames[i].origin.y += dy }
     }
 }
 

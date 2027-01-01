@@ -17,6 +17,8 @@ struct ConvertResult: Sendable {
     var leftOutPictures = false
     /// Parts of a film from a web server could not be loaded and are missing from the new file.
     var missesParts = false
+    /// Sound that was to be copied had a hole, so it was written anew with silence in it.
+    var rewroteSound = false
     var pathDescription = ""
     var cpuPercent: Double?
     var speed: Double { wallSeconds > 0 ? mediaSeconds / wallSeconds : 0 }
@@ -85,7 +87,7 @@ protocol ConvertPipe: AnyObject {
 /// hardware encoders. Runs on the calling thread until it ends; `cancel()` may come from any thread.
 final class MediaConverter: @unchecked Sendable {
     let request: ConvertRequest
-    let plan: ConvertPlan
+    private(set) var plan: ConvertPlan
     let info: MediaInfo
     let interrupt: IOInterruptToken
     /// Set by the queue: a paused job waits here between packets.
@@ -112,6 +114,8 @@ final class MediaConverter: @unchecked Sendable {
     private var queued: [(packet: UnsafeMutablePointer<AVPacket>, base: AVRational, track: OutTrack)] = []
     private var tempURL: URL?
     private var started = Date()
+    /// When this round of the work began, and how long the job had been paused by then.
+    private var roundStarted = Date(), pausedBefore = 0.0
     private var lastProgress = Date.distantPast
     private(set) var processedSeconds = 0.0
     /// How far the first picture's presentation time lies after its decode time (the frame reordering delay). A file's stated length
@@ -119,12 +123,19 @@ final class MediaConverter: @unchecked Sendable {
     private var videoReorderDelay: Double?
     private var leftOutPictures = false
     private var missesParts = false
+    private var rewroteSound = false
     /// Seconds of the source timeline (absolute stream time) where the output begins.
     private(set) var cutStart = 0.0
     private var cutEnd: Double?
     var cutEndSeconds: Double? { cutEnd }
     /// Where the last thing read from the source ends, in its own times.
     private(set) var readTo: Double?
+    /// The newest picture read, in the same times (nil without one).
+    private(set) var pictureReadTo: Double?
+    /// A picture track that is read for its times only.
+    private var guide: Int?
+    /// An AVI stores no times, only counts: what looks like a hole in its sound is variable MP3 described as even.
+    var soundHasTimes: Bool { !info.container.split(separator: ",").contains("avi") }
     private var videoFrames = 0
     /// Some picture or sound that plays was written (not only an encoder's lead-in).
     private var wroteContent = false
@@ -194,6 +205,7 @@ final class MediaConverter: @unchecked Sendable {
         awake = KeepAwake.shared.hold()
         defer { awake?.release(); awake = nil }
         started = Date()
+        roundStarted = started
         let temp = folder.appendingPathComponent(".\(dest.lastPathComponent).reel-partial-\(UUID().uuidString.prefix(8))")
         tempURL = temp
         // Listed while it exists, so that the next start can remove it if this process never gets to.
@@ -204,7 +216,19 @@ final class MediaConverter: @unchecked Sendable {
         let original = SourceGuard(request.source)
         let saved: URL
         do {
-            try execute(to: temp)
+            // (Each round takes one or more tracks off the copied ones, so it ends.)
+            try lookForHoles()
+            while true {
+                do { try execute(to: temp); break } catch let holes as HolesInCopiedSound {
+                    // An MP4 cannot hold a hole in copied sound (Apple's players go on at once with what follows): the file is made again with that track
+                    // written anew, silence where nothing came.
+                    teardown()
+                    (tracks, order, headerWritten, processedSeconds, videoReorderDelay, readTo, pictureReadTo, videoFrames, wroteContent) = ([:], [], false, 0, nil, nil, nil, 0, false)
+                    writeAnew(holes.tracks)
+                    // The first round says nothing about how fast this one is.
+                    (roundStarted, pausedBefore) = (Date(), pauseGate?.pausedSeconds ?? 0)
+                }
+            }
             if !original.isStillWhole { throw ConvertError.failed(SourceGuard.message) }
             if interrupt.isCancelled { throw ConvertError.cancelled }
             saved = try target.moveIntoPlace(temp, as: dest, replaceable: replaceable)
@@ -217,8 +241,59 @@ final class MediaConverter: @unchecked Sendable {
         teardown()
         let bytes = (try? saved.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
         return ConvertResult(url: saved, wallSeconds: Date().timeIntervalSince(started), mediaSeconds: max(0, processedSeconds - (videoReorderDelay ?? 0)), bytes: bytes,
-                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures, missesParts: missesParts,
+                             videoFrames: videoFrames, hardwareDecode: hardwareDecode, hardwareEncode: hardwareEncode, zeroCopy: zeroCopy, leftOutPictures: leftOutPictures, missesParts: missesParts, rewroteSound: rewroteSound,
                              pathDescription: pathDescription + (adjustmentSummary.isEmpty ? "" : " · " + adjustmentSummary))
+    }
+
+    private struct HolesInCopiedSound: Error { let tracks: Set<Int> }
+
+    private func writeAnew(_ holed: Set<Int>) {
+        for i in plan.tracks.indices where plan.tracks[i].action == .copy && holed.contains(plan.tracks[i].sourceIndex) {
+            guard let stream = info.streams.first(where: { $0.index == plan.tracks[i].sourceIndex }) else { continue }
+            plan.tracks[i].action = .encodeAudio(ConvertPlanner.writtenAnew(stream, container: plan.container))
+            rewroteSound = true
+        }
+    }
+
+    /// Reads a recorded broadcast once before its picture is written anew: a hole in the copied sound found on the way would throw away what may be hours of work.
+    /// (Only there: a copy is quick to make again, and other films have no such holes.)
+    private func lookForHoles() throws {
+        let copied = plan.keptTracks.filter { $0.kind == .audio && $0.action == .copy }.map(\.sourceIndex)
+        guard info.container == "mpegts", request.source.isFileURL, plan.reencodesVideo, plan.container.isAppleBox, !copied.isEmpty, let picture = info.primaryVideo?.index else { return }
+        demuxer = try Demuxer.forConverting(request.source, interrupt: interrupt)
+        defer { demuxer = nil }
+        demuxer.joinTimeline(readingThrough: true)
+        demuxer.setActiveStreams(Set(copied + [picture]))
+        let ic = demuxer.context, start = demuxer.startOffsetSeconds + (plan.trimStart ?? 0), end = plan.trimEnd.map { $0 + demuxer.startOffsetSeconds } ?? .infinity
+        if let trim = plan.trimStart { try demuxer.seek(to: trim) }
+        var holes: [Int: SoundHoles] = [:], holed = Set<Int>(), shown: Double?
+        while holed.count < copied.count, !interrupt.isCancelled, let (packet, code) = readSource(ic), code >= 0 {
+            let p = packet.pointer.pointee, index = packet.streamIndex
+            guard let stream = ic.pointee.streams[index], let par = stream.pointee.codecpar else { continue }
+            let time = FFmpeg.seconds(p.pts != REEL_AV_NOPTS_VALUE ? p.pts : p.dts, stream.pointee.time_base)
+            if index == picture {
+                shown = max(shown ?? time ?? 0, time ?? 0)
+                if let time, time > end + 2 { break }
+            } else if copied.contains(index), !holed.contains(index), time.map({ $0 >= start && $0 < end }) ?? true,
+                      Self.hasHole(&holes[index, default: SoundHoles()], packet.pointer, par, time: time, picture: shown) { holed.insert(index) }
+        }
+        writeAnew(holed)
+    }
+
+    /// Whether sound is missing in front of this packet of copied sound (or of the one before it).
+    private static func hasHole(_ holes: inout SoundHoles, _ packet: UnsafeMutablePointer<AVPacket>, _ par: UnsafeMutablePointer<AVCodecParameters>, time: Double?, picture: Double?) -> Bool {
+        // (Not the stated length: Matroska rounds it to a millisecond, which adds up. HE-AAC's own count can be half of what is played.)
+        let samples = samples(packet, par)
+        guard samples > 0, par.pointee.sample_rate > 0, par.pointee.codec_id != AV_CODEC_ID_AAC || par.pointee.profile == 1 else { return false }
+        let settled = holes.settle(next: time, picture: picture)
+        return holes.place(time: time, length: Double(samples) / Double(par.pointee.sample_rate)).silence > 0 || settled > 0
+    }
+
+    /// How many samples a packet of copied sound holds (0: not known). libavcodec does not say it for E-AC-3: the frame does (1, 2, 3 or 6 blocks of 256).
+    private static func samples(_ packet: UnsafeMutablePointer<AVPacket>, _ par: UnsafeMutablePointer<AVCodecParameters>) -> Int32 {
+        guard par.pointee.codec_id == AV_CODEC_ID_EAC3 else { return av_get_audio_frame_duration2(par, packet.pointee.size) }
+        guard packet.pointee.size > 4, let data = packet.pointee.data, data[0] == 0x0B, data[1] == 0x77 else { return 0 }
+        return data[4] >> 6 == 3 ? 1536 : [256, 512, 768, 1536][Int(data[4] >> 4 & 3)]
     }
 
     private func teardown() {
@@ -279,9 +354,9 @@ final class MediaConverter: @unchecked Sendable {
 
         try FFmpeg.check(avio_open2(&oc.pointee.pb, temp.path, AVIO_FLAG_WRITE, &oc.pointee.interrupt_callback, nil), "Could not write \(request.destination.lastPathComponent)")
         // Everything read must come from what was chosen.
-        demuxer.setActiveStreams(Set(order.map(\.inIndex)))
-
-        demuxer.setActiveStreams(Set(order.map(\.inIndex)))
+        // (Of a broadcast the picture too, when only the sound is written: it tells a wrong time from sound that is missing.)
+        guide = info.container == "mpegts" && plan.trimStart == nil && !order.contains { $0.kind == .video } ? info.primaryVideo?.index : nil
+        demuxer.setActiveStreams(Set(order.map(\.inIndex) + [guide].compactMap { $0 }))
         if !chained, let trim = plan.trimStart { try demuxer.seek(to: trim + programOffset) }
         let needsEncoderFirst = order.contains { $0.pipe is VideoPipe }
         if !needsEncoderFirst { try writeHeader() }
@@ -315,13 +390,13 @@ final class MediaConverter: @unchecked Sendable {
         return s.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0
     }
 
-    /// Time of the first packet of a stream from the current read position (decode time when it has one).
+    /// Time of the first packet of a stream from the current read position (the time it is shown, when it has one).
     private func firstPacketSeconds(of index: Int) -> Double? {
         for _ in 0..<4000 {
             guard case .packet(let p) = demuxer.readPacket() else { return nil }
             guard p.streamIndex == index else { continue }
             let tb = demuxer.timeBase(index)
-            let t = p.pointer.pointee.dts != REEL_AV_NOPTS_VALUE ? p.pointer.pointee.dts : p.pointer.pointee.pts
+            let t = p.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? p.pointer.pointee.pts : p.pointer.pointee.dts
             return FFmpeg.seconds(t, tb)
         }
         return nil
@@ -347,6 +422,21 @@ final class MediaConverter: @unchecked Sendable {
             out.pointee.time_base = src.pointee.time_base
             out.pointee.avg_frame_rate = src.pointee.avg_frame_rate
             out.pointee.r_frame_rate = src.pointee.r_frame_rate
+            if self.plan.container.isMatroska, src.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0, src.pointee.attached_pic.size > 0,
+               let data = av_mallocz(Int(src.pointee.attached_pic.size) + Int(AV_INPUT_BUFFER_PADDING_SIZE)) {
+                // Matroska holds its cover as an attached file: as a track it would be a second film.
+                let png = src.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_PNG
+                memcpy(data, src.pointee.attached_pic.data, Int(src.pointee.attached_pic.size))
+                av_freep(&out.pointee.codecpar.pointee.extradata)
+                out.pointee.codecpar.pointee.extradata = data.assumingMemoryBound(to: UInt8.self)
+                out.pointee.codecpar.pointee.extradata_size = src.pointee.attached_pic.size
+                out.pointee.codecpar.pointee.codec_type = AVMEDIA_TYPE_ATTACHMENT
+                out.pointee.disposition = 0
+                // (From another Matroska file it brings its own name, which tells players a small or a wide one.)
+                av_dict_set(&out.pointee.metadata, "filename", png ? "cover.png" : "cover.jpg", AV_DICT_DONT_OVERWRITE)
+                av_dict_set(&out.pointee.metadata, "mimetype", png ? "image/png" : "image/jpeg", 0)
+                return
+            }
             if src.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC != 0 {
                 av_packet_unref(&out.pointee.attached_pic)
                 if src.pointee.attached_pic.size > 0 { av_packet_ref(&out.pointee.attached_pic, &src.pointee.attached_pic) }
@@ -459,7 +549,9 @@ final class MediaConverter: @unchecked Sendable {
             }
             if packet.pointee.dts == REEL_AV_NOPTS_VALUE { packet.pointee.dts = packet.pointee.pts }
             if packet.pointee.pts == REEL_AV_NOPTS_VALUE { packet.pointee.pts = packet.pointee.dts }
-            if packet.pointee.dts != REEL_AV_NOPTS_VALUE, track.lastDTS != Int64.min, packet.pointee.dts <= track.lastDTS {
+            if packet.pointee.dts != REEL_AV_NOPTS_VALUE, track.lastDTS != Int64.min,
+               packet.pointee.dts < track.lastDTS || (packet.pointee.dts == track.lastDTS && oc.pointee.oformat.pointee.flags & AVFMT_TS_NONSTRICT == 0) {
+                // (Matroska takes equal times, and TrueHD needs them there: its pieces are shorter than a millisecond.)
                 let fixed = track.lastDTS + 1
                 if packet.pointee.pts != REEL_AV_NOPTS_VALUE, packet.pointee.pts < fixed { packet.pointee.pts = fixed }
                 packet.pointee.dts = fixed
@@ -497,7 +589,7 @@ final class MediaConverter: @unchecked Sendable {
         let now = Date()
         guard force || now.timeIntervalSince(lastProgress) > 0.2 else { return }
         lastProgress = now
-        onProgress?(ConvertProgress(seconds: processedSeconds, total: plan.duration, wall: max(0.001, now.timeIntervalSince(started) - (pauseGate?.pausedSeconds ?? 0))))
+        onProgress?(ConvertProgress(seconds: processedSeconds, total: plan.duration, wall: max(0.001, now.timeIntervalSince(roundStarted) - (pauseGate?.pausedSeconds ?? 0) + pausedBefore)))
     }
 
     func check(_ code: Int32, _ context: String) throws {
@@ -551,6 +643,11 @@ final class MediaConverter: @unchecked Sendable {
         var firstKey: [Int: Double] = [:]
         var held: [Int: [Packet]] = [:]
         var farPast: [Int: Int] = [:]
+        var holes: [Int: SoundHoles] = [:]
+        // The copied sound tracks in which a hole was found, and where the first was: what took one track's sound took the others' too, a moment later in the file.
+        var holed = Set<Int>(), holedAt = 0.0
+        // (Sound alone has no picture to stay with.)
+        let looksForHoles = plan.container.isAppleBox && soundHasTimes && order.contains { $0.kind == .video && $0.stream.pointee.disposition & AV_DISPOSITION_ATTACHED_PIC == 0 }
         // A copy cut at the end: the newest picture waits for the one after it, so that the last one can be told how long it stands.
         var waiting: [Int: (packet: Packet, time: Double)] = [:]
         var shownUntil: [Int: Double] = [:]
@@ -617,9 +714,12 @@ final class MediaConverter: @unchecked Sendable {
             if !announcedFirst { announcedFirst = true; stageHook?(.firstPacket) }
             if count == 200 { stageHook?(.midway) }
             let index = Int(pkt.pointer.pointee.stream_index)
-            guard let track = tracks[index], !demuxer.leavesOut(pkt) else { continue }
+            guard tracks[index] != nil || index == guide, !demuxer.leavesOut(pkt) else { continue }
             let tb = ic.pointee.streams[index]!.pointee.time_base
             let time = FFmpeg.seconds(pkt.pointer.pointee.pts != REEL_AV_NOPTS_VALUE ? pkt.pointer.pointee.pts : pkt.pointer.pointee.dts, tb)
+            if let time, index == guide || tracks[index]?.kind == .video { pictureReadTo = max(pictureReadTo ?? time, time) }
+            guard let track = tracks[index] else { continue }
+            if !holed.isEmpty, let time, time > holedAt + 5 { throw HolesInCopiedSound(tracks: holed) }
             if let time { readTo = max(readTo ?? time, time + (FFmpeg.seconds(pkt.pointer.pointee.duration, tb) ?? 0)) }
             // Matroska keeps the order in which packets come, and its writer sorts no more than 10 s of them: a picture that waited longer would lie behind
             // the sound it goes with, and a jump to it would lose that sound. (An MP4 has a table for the order.)
@@ -685,8 +785,14 @@ final class MediaConverter: @unchecked Sendable {
                     continue
                 }
             }
+            if looksForHoles, track.kind == .audio, !holed.contains(index), let par = track.stream.pointee.codecpar,
+               Self.hasHole(&holes[index, default: SoundHoles()], pkt.pointer, par, time: time, picture: pictureReadTo) {
+                if holed.isEmpty { holedAt = time ?? 0 }
+                holed.insert(index)
+            }
             try copy(pkt, track: track, tb: tb, time: time)
         }
+        if !holed.isEmpty { throw HolesInCopiedSound(tracks: holed) }
         // The last picture of each copied track. Where a later one was read, it stood on screen until then, so it stays up to the cut (a Matroska file
         // states no such length).
         for (index, last) in waiting.sorted(by: { $0.key < $1.key }) {

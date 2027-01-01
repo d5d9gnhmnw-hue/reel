@@ -137,9 +137,12 @@ final class HuntK15CopyTests: XCTestCase {
             XCTAssertEqual(made.failed.map(\.name), [])
             // (In an MP4 the time between two lines is a line without words.)
             let lines = try K15.packets(out, "s:0").filter { $0.size > 2 }
-            XCTAssertEqual(lines.map(\.pts), [1, 3, 3], "\(container)")
+            // Matroska: the late line follows the one before it (3.0 s) and ends at 3.38 s. An MP4 holds lines that show together as one piece:
+            // line one at 1.0 s, line three alone from its true 2.38 s, both lines from 3.0 to 3.38 s, then line two alone until 4.0 s.
+            let mp4 = container == .mp4
+            XCTAssertEqual(lines.map(\.pts), mp4 ? [1, 2.38, 3, 3.38] : [1, 3, 3], "\(container)")
             let last = try XCTUnwrap(lines.last)
-            XCTAssertEqual(last.pts + last.duration, 3.38, accuracy: 0.002, "the late line ends when it should: \(container)")
+            XCTAssertEqual(last.pts + last.duration, mp4 ? 4 : 3.38, accuracy: 0.002, "the last piece ends when it should: \(container)")
             for line in ["Line one", "Line two", "Line three"] { XCTAssertNotNil(try Data(contentsOf: out).range(of: Data(line.utf8)), "\(line) in \(container)") }
         }
     }

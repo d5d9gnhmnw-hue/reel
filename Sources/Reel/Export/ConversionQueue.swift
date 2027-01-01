@@ -301,7 +301,7 @@ final class ConversionQueue {
                 let stampBefore = ConvertVerify.SourceStamp(request.source)
                 let info = try prober(request.source, interrupt)
                 let size = (try? request.source.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)
-                let plan = ConvertPlanner.plan(info: info, request: request, sourceBytes: size)
+                var plan = ConvertPlanner.plan(info: info, request: request, sourceBytes: size)
                 let converter = MediaConverter(request: request, info: info, plan: plan, interrupt: interrupt)
                 converter.pauseGate = job.pauseGate
                 let activityID = job.id
@@ -314,12 +314,13 @@ final class ConversionQueue {
                     }
                 }
                 let encoderText = EncoderReport.forConvert(plan)
-                Task { @MainActor in job.set(plan: plan); ConversionActivity.shared.setEncoder(id: activityID, encoderText) }
+                Task { @MainActor [plan] in job.set(plan: plan); ConversionActivity.shared.setEncoder(id: activityID, encoderText) }
                 // A copy needs no encoder; a job that does would only queue up behind the one that never came back.
                 if noEncoder, plan.reencodesVideo { throw ConvertError.failed(ConversionQueue.encoderStuckMessage) }
                 let result = try runner(snapshot, converter)
                 returned.set()
                 job.written.set()
+                plan = converter.plan   // (sound with a hole was written anew)
                 var checks = ConvertVerify.verify(plan: plan, source: info, request: request, output: result.url, measuredSeconds: result.mediaSeconds)
                 if let missing = ConvertVerify.missingPartsCheck(result) { checks.append(missing) }
                 // Closed captions inside the picture: checked when they stay, saved beside the file as a .srt when this conversion cannot keep them.

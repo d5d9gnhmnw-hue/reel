@@ -15,7 +15,7 @@ extension PlayerModel {
         guard let id = selectedEmbeddedSubtitleID else { return nil }
         if embeddedSubtitleTracks.first(where: { $0.id == id })?.isBitmapSubtitle == true
             || engine?.embeddedSubtitles?.all.first(where: { !$0.isClear })?.isBitmap == true { return Self.pictureSizeReason }
-        if engineKind == .native { return "Built-in subtitles are drawn by AVFoundation here; load the file instead" }
+        if engineKind == .native, engine?.embeddedSubtitles == nil { return "Built-in subtitles are drawn by AVFoundation here; load the file instead" }
         return nil
     }
 

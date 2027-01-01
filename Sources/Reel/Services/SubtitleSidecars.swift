@@ -12,6 +12,8 @@ enum SubtitleSidecars {
         var isHearingImpaired = false
         /// What the menu shows instead of the file name (one of several languages of a .idx).
         var title: String?
+        /// What its name has after the film's ("es-419").
+        var tag: String?
 
         var reference: URL { SubtitleSidecars.reference(url, stream: stream) }
     }
@@ -21,6 +23,7 @@ enum SubtitleSidecars {
         var carried: String?
         var carriedForced = false
         var carriedHearingImpaired = false
+        var carriedTag: String?
         var preferred: String?
 
         init(series: SeriesSubtitleChoice?, preferred: String) {
@@ -28,6 +31,7 @@ enum SubtitleSidecars {
                 carried = language
                 carriedForced = series.isForced
                 carriedHearingImpaired = series.isHearingImpaired
+                if series.kind == .external { carriedTag = series.title }
             }
             if preferred != "off" { self.preferred = LanguageCodes.normalize(preferred) }
         }
@@ -85,6 +89,13 @@ enum SubtitleSidecars {
         return (language, forced, hearingImpaired)
     }
 
+    /// What the name of a subtitle file has after the film's ("Movie.es-419.srt": "es-419"); nil for one not named after it.
+    static func tag(of subtitle: URL, video: URL) -> String? {
+        let name = subtitle.deletingPathExtension().lastPathComponent.lowercased(), base = video.deletingPathExtension().lastPathComponent.lowercased()
+        guard name.hasPrefix(base), name.count > base.count else { return nil }
+        return String(name.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: ".-_ []()"))
+    }
+
     // MARK: Finding them
 
     /// Why a folder cannot be listed. macOS says "not permitted" for its own privacy setting and "denied" for the folder's permissions.
@@ -129,7 +140,7 @@ enum SubtitleSidecars {
             let ext = url.pathExtension.lowercased()
             if ext == "sub", indexed.contains(stem(url)), isProgramStream(url) { continue }
             let info = nameInfo(of: url, video: video)
-            let plain = File(url: url, language: info.language, isForced: info.forced, isHearingImpaired: info.hearingImpaired)
+            let plain = File(url: url, language: info.language, isForced: info.forced, isHearingImpaired: info.hearingImpaired, tag: tag(of: url, video: video))
             if ext == "idx" { files += tracks(of: plain) } else { files.append(plain) }
             if files.count >= maximumFiles { break }
         }
@@ -169,7 +180,11 @@ enum SubtitleSidecars {
     static func ordered(_ files: [File], wanted: Wanted) -> [File] {
         func rank(_ file: File) -> Int {
             let carriesOn = wanted.carried != nil && file.language == wanted.carried
-            if carriesOn, file.isForced == wanted.carriedForced { return file.isHearingImpaired == wanted.carriedHearingImpaired ? 0 : 1 }
+            if carriesOn, file.isForced == wanted.carriedForced {
+                guard file.isHearingImpaired == wanted.carriedHearingImpaired else { return 1 }
+                // Of several files of one language (the Spanish of Spain and of Latin America) the one named like the last episode's.
+                return wanted.carriedTag != nil && file.tag == wanted.carriedTag ? -1 : 0
+            }
             guard wanted.carried != nil || wanted.preferred != nil else { return 0 }
             if let preferred = wanted.preferred, file.language == preferred { return file.isForced ? 6 : (file.isHearingImpaired ? 4 : 3) }
             if carriesOn { return file.isForced ? 6 : 4 }

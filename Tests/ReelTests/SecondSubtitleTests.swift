@@ -150,8 +150,8 @@ final class SecondSubtitleModelTests: XCTestCase {
         defer { m.shutdown() }
         try reelSkipUnless(m.status == .ready, "fixture did not load")
         try reelSkipUnless(m.engineKind == .native, "this build opened the file in the extended engine")
-        // AVFoundation lists every text track twice: the track and a synthesized "Forced" variant of it.
-        XCTAssertEqual(m.embeddedSubtitleTracks.count, 4, "\(m.embeddedSubtitleTracks.map(\.title))")
+        // AVFoundation lists every text track twice: the track and a "Forced" variant of it, which has no line in these.
+        XCTAssertEqual(m.embeddedSubtitleTracks.count, 2, "\(m.embeddedSubtitleTracks.map(\.title))")
         // The stream behind the picked option is found (Translate and Sync Subtitles need it on this engine too).
         let german = try XCTUnwrap(m.embeddedSubtitleTracks.first { $0.language == "de" && !$0.isForced })
         m.selectSubtitleTrack(german.id)
@@ -164,9 +164,6 @@ final class SecondSubtitleModelTests: XCTestCase {
         await waitUntil { m.second.track != nil }
         m.refreshCues(at: 1)
         XCTAssertEqual(m.secondCues.compactMap(\.text), ["Hallo zusammen"])
-        // The synthesized forced variant has no stream of its own: it is refused plainly, not read wrongly.
-        let forced = try XCTUnwrap(m.embeddedSubtitleTracks.first { $0.isForced })
-        XCTAssertNotNil(m.secondSubtitleUnavailableReason(for: forced.id))
     }
 
     func testTwoEmbeddedTracksAtOnce() async throws {

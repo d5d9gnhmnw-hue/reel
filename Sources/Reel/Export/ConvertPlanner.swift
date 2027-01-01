@@ -8,7 +8,8 @@ enum ContainerFit {
     static let mp4Video: Set<String> = ["h264", "hevc", "av1", "mpeg4", "mpeg2video", "vp9", "mjpeg", "png"]
     /// AV1 is not here: FFmpeg's MOV muxer refuses it ("av1 only supported in MP4 and AVIF"), so a copy into MOV would fail after it started.
     static let movVideo: Set<String> = ["h264", "hevc", "prores", "mpeg4", "mpeg2video", "mjpeg", "png", "dnxhd"]
-    static let mp4Audio: Set<String> = ["aac", "ac3", "eac3", "mp3", "mp2", "alac", "flac", "opus"]
+    /// MP3 and MP2 are not here: Apple's players leave that track out, and the film is silent.
+    static let mp4Audio: Set<String> = ["aac", "ac3", "eac3", "alac", "flac", "opus"]
     /// FLAC and Opus are not here: the MOV muxer refuses them as it does AV1.
     static let movAudio: Set<String> = ["aac", "ac3", "eac3", "mp3", "alac",
                                         "pcm_s16le", "pcm_s16be", "pcm_s24le", "pcm_s24be", "pcm_s32le", "pcm_f32le"]
@@ -180,8 +181,16 @@ enum ConvertPlanner {
                         action = .copyRetagged(tag)
                         notes.append(tag == "dvh1" ? "HEVC is tagged for Apple devices (Dolby Vision)." : "HEVC is tagged so Apple devices play it.")
                         if video.hdr.dolbyVisionProfile != nil, container == .mov {
-                            notes.append("QuickTime (MOV) files cannot carry the Dolby Vision layer: the HDR10 picture stays, and the Dolby Vision layer is left out. MP4 and Matroska keep it.")
+                            if video.hdr.dolbyVisionProfile == 5 {
+                                notes.append("QuickTime (MOV) files cannot carry the Dolby Vision information, and this film (profile 5) has no ordinary picture under it: its colors would come out wrong. MP4 and Matroska (MKV) keep it.")
+                            } else {
+                                notes.append("QuickTime (MOV) files cannot carry the Dolby Vision layer: the \(pictureUnder(video.hdr)) picture stays, and the Dolby Vision layer is left out. MP4 and Matroska keep it.")
+                            }
                         }
+                    }
+                    // It goes in all the same: VLC and Reel play it from there.
+                    if container.isAppleBox, ["vp9", "av1"].contains(video.codecName) || (video.codecName == "mpeg4" && video.profile != "Simple Profile") {
+                        notes.append("\(video.codecName == "av1" ? "Older Macs and iPhones" : "QuickTime Player, iPhone and iPad") cannot show this picture (\(video.codecDisplayName)). For a file that plays there, choose Apple Devices (HEVC).")
                     }
                     tracks.append(TrackPlan(sourceIndex: video.index, kind: .video, title: video.displayName, action: action))
                     estimatedBitsPerSecond += Double(max(video.bitRate, 0))
@@ -212,6 +221,11 @@ enum ConvertPlanner {
             let name = Locale(identifier: "en_US").localizedString(forLanguageCode: wanted)?.capitalized ?? wanted
             if info.audioStreams.contains(where: { LanguageCodes.normalize($0.language) == wanted }) { notes.append("Only the \(name) sound is kept.") }
             else { notes.append("This file has no \(name) sound; its default sound track is kept.") }
+        }
+        // A broadcast can name a sound track on which nothing comes: it has no rate and no channels, and no file can be started with it.
+        for silent in audio where silent.sampleRate <= 0 && silent.channels <= 0 && audio.contains(where: { $0.sampleRate > 0 }) {
+            tracks.append(TrackPlan(sourceIndex: silent.index, kind: .audio, title: silent.displayName, action: .drop("no sound was found on it")))
+            audio.removeAll { $0.index == silent.index }
         }
         if audio.isEmpty, info.audioStreams.isEmpty, preset.isAudioOnly { blocker = blocker ?? "This file has no sound." }
         if container == .mp3 || container == .flac || container == .ac3 || container == .eac3 || container == .opus || container == .adts || container == .ipod {
@@ -324,6 +338,15 @@ enum ConvertPlanner {
 
     // MARK: Video
 
+    /// What a Dolby Vision film (not profile 5) shows without its Dolby Vision information.
+    private static func pictureUnder(_ hdr: HDRMetadata) -> String {
+        switch hdr.format {
+        case .hlg: "HLG"
+        case .sdr: "standard-range"
+        default: "HDR10"
+        }
+    }
+
     private static func planVideoEncode(video: StreamInfo, request: ConvertRequest, container: OutputContainer, tracks: inout [TrackPlan],
                                         notes: inout [String], blocker: inout String?, bitsPerSecond: inout Double) {
         let preset = request.preset
@@ -350,7 +373,8 @@ enum ConvertPlanner {
         default:
             encoder = "hevc_videotoolbox"
             tenBit = video.bitDepth >= 10 || isHDR
-            if isHDR { notes.append("HDR is kept: HEVC Main 10 with the same HDR color tags and brightness data." + (video.hdr.dolbyVisionProfile != nil ? " The Dolby Vision layer is dropped; the HDR10 picture stays." : "")) }
+            // (Profile 5 is not converted at all, and the sheet says why: nothing of it is "kept".)
+            if isHDR, video.hdr.dolbyVisionProfile != 5 { notes.append("HDR is kept: HEVC Main 10 with the same HDR color tags and brightness data." + (video.hdr.dolbyVisionProfile != nil ? " The Dolby Vision layer is dropped; the \(pictureUnder(video.hdr)) picture stays." : "")) }
         }
         if isHDR, request.hdrHandling == .toneMap, !toneMap {
             toneMap = true
@@ -439,6 +463,16 @@ enum ConvertPlanner {
             let scale = stereoOnly ? 0.75 : 1.0
             return (.encodeAudio(AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: ch, scale: scale), channels: ch)), nil)
         }
+    }
+
+    /// What a copied sound track becomes that cannot stay as it is because some of it is missing: lossless sound stays lossless.
+    static func writtenAnew(_ a: StreamInfo, container: OutputContainer) -> AudioEncode {
+        let channels = max(1, a.channels)
+        if ["flac", "alac"].contains(a.codecName) || a.codecName.hasPrefix("pcm_") {
+            return AudioEncode(encoder: losslessEncoder(a, container: container).encoder, bitRate: Int(max(a.bitRate, 700_000)), channels: min(channels, 8))
+        }
+        if channels > 2 { return AudioEncode(encoder: "eac3", bitRate: 640_000, channels: min(channels, 6)) }
+        return AudioEncode(encoder: "aac_at", bitRate: aacRate(channels: channels, scale: 1.2), channels: channels)
     }
 
     /// Apple Lossless has one arrangement for each number of channels; sound in another one is mixed into it. Whether every channel of `a` keeps its place.
